@@ -1,0 +1,158 @@
+/**
+ * §5.7 WebSocket forwarding over a real socket pair.
+ *
+ * The node's real upgrade path is `/api/remote.mux`. The fake upstream accepts the
+ * upgrade, records what it saw, and echoes bytes back. The test drives the center
+ * with a raw `net` socket, so it sees the 101 handshake and the echoed payload the
+ * way a browser's WebSocket client would.
+ */
+
+import { afterEach, describe, expect, it } from 'vitest'
+import { createServer, type IncomingHttpHeaders } from 'node:http'
+import { connect, type Socket } from 'node:net'
+import { switchAndGetCookie, registerNode, startCenter } from './live-support.ts'
+
+type UpgradeSeen = { url: string; headers: IncomingHttpHeaders }
+
+const closers: Array<() => Promise<void>> = []
+
+afterEach(async () => {
+  for (const close of closers.reverse()) await close()
+  closers.length = 0
+})
+
+/** A fake node: a cookie exchange on `/`, an upgrade handler on everything else. */
+async function startUpstream(): Promise<{ port: number; upgrades: UpgradeSeen[] }> {
+  const upgrades: UpgradeSeen[] = []
+  const server = createServer((req, res) => {
+    if ((req.url ?? '').startsWith('/?token=')) {
+      res.writeHead(303, { 'set-cookie': 'node_session=abc; Path=/' })
+      res.end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('plain')
+  })
+  server.on('upgrade', (req, socket) => {
+    upgrades.push({ url: req.url ?? '', headers: req.headers })
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\n'
+      + 'connection: Upgrade\r\n'
+      + 'upgrade: websocket\r\n'
+      + 'x-upstream: yes\r\n\r\n',
+    )
+    socket.on('data', chunk => socket.write(chunk))
+    // Upgraded sockets are half-open by default: a FIN from the client shows up as
+    // `end` and the server side stays writable. End it so `server.close()` finishes.
+    socket.on('end', () => socket.destroy())
+  })
+  const port = await new Promise<number>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (typeof address !== 'object' || address === null) reject(new Error('no address'))
+      else resolve(address.port)
+    })
+  })
+  closers.push(() => new Promise(resolve => server.close(() => resolve())))
+  return { port, upgrades }
+}
+
+/** A raw client socket plus a tiny text buffer with `waitFor`. */
+function openRaw(port: number): Promise<{ socket: Socket; waitFor: (needle: string, timeoutMs?: number) => Promise<void>; text: () => string }> {
+  return new Promise((resolve, reject) => {
+    const socket = connect({ host: '127.0.0.1', port })
+    let buffer = ''
+    const waiters: Array<{ needle: string; hit: () => void }> = []
+    socket.on('data', (chunk: Buffer) => {
+      buffer += chunk.toString('latin1')
+      for (const waiter of [...waiters]) {
+        if (buffer.includes(waiter.needle)) {
+          waiters.splice(waiters.indexOf(waiter), 1)
+          waiter.hit()
+        }
+      }
+    })
+    socket.once('connect', () => resolve({
+      socket,
+      text: () => buffer,
+      waitFor: (needle, timeoutMs = 3000) => new Promise<void>((done, fail) => {
+        if (buffer.includes(needle)) return done()
+        const timer = setTimeout(() => fail(new Error(`timed out waiting for ${JSON.stringify(needle)}; got ${JSON.stringify(buffer.slice(0, 400))}`)), timeoutMs)
+        waiters.push({ needle, hit: () => { clearTimeout(timer); done() } })
+      }),
+    }))
+    socket.once('error', reject)
+  })
+}
+
+function upgradeRequest(path: string, cookie?: string): string {
+  return [
+    `GET ${path} HTTP/1.1`,
+    'Host: center.example.com',
+    'Connection: Upgrade',
+    'Upgrade: websocket',
+    'Sec-WebSocket-Version: 13',
+    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+    ...(cookie === undefined ? [] : [`Cookie: ${cookie}`]),
+    '',
+    '',
+  ].join('\r\n')
+}
+
+describe('WebSocket 升级', () => {
+  it('升级请求转到节点真实路径 /api/remote.mux，Cookie 与查询串原样，字节双向通', async () => {
+    const upstream = await startUpstream()
+    const center = await startCenter(upstream.port)
+    closers.push(center.close)
+    await registerNode(center.port)
+    const { cookie } = await switchAndGetCookie(center.port, 'mini')
+    expect(cookie).toContain('th_slot=')
+
+    const raw = await openRaw(center.port)
+    closers.push(() => new Promise<void>(resolve => { raw.socket.destroy(); resolve() }))
+    raw.socket.write(upgradeRequest('/h/mini/api/remote.mux?since=1', cookie))
+    await raw.waitFor('101 Switching Protocols')
+    expect(raw.text()).toContain('x-upstream: yes')
+
+    expect(upstream.upgrades).toHaveLength(1)
+    expect(upstream.upgrades[0]!.url).toBe('/api/remote.mux?since=1')
+    expect(upstream.upgrades[0]!.headers.host).toBe('center.example.com')
+    expect(upstream.upgrades[0]!.headers.cookie).toBe(cookie)
+
+    raw.socket.write('ping')
+    await raw.waitFor('ping')
+    expect(raw.text()).toContain('ping')
+  })
+
+  it('没有标记的升级请求返回 401，不转给上游', async () => {
+    const upstream = await startUpstream()
+    const center = await startCenter(upstream.port)
+    closers.push(center.close)
+    await registerNode(center.port)
+
+    const raw = await openRaw(center.port)
+    closers.push(() => new Promise<void>(resolve => { raw.socket.destroy(); resolve() }))
+    raw.socket.write(upgradeRequest('/h/mini/api/remote.mux', 'node_session=abc'))
+    await raw.waitFor('401 Unauthorized')
+    expect(upstream.upgrades).toHaveLength(0)
+  })
+
+  it('升级请求也遵守 404 与 502 两条分支', async () => {
+    const upstream = await startUpstream()
+    const center = await startCenter(upstream.port)
+    closers.push(center.close)
+    await registerNode(center.port, { heartbeat: false })
+
+    const missing = await openRaw(center.port)
+    missing.socket.write(upgradeRequest('/h/ghost/api/remote.mux'))
+    await missing.waitFor('404 Not Found')
+    missing.socket.destroy()
+
+    const offline = await openRaw(center.port)
+    offline.socket.write(upgradeRequest('/h/mini/api/remote.mux'))
+    await offline.waitFor('502 Bad Gateway')
+    offline.socket.destroy()
+    expect(upstream.upgrades).toHaveLength(0)
+  })
+})

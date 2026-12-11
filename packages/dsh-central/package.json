@@ -1,0 +1,19 @@
+{
+  "name": "@goodjin2/dsh-central",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "bin": {
+    "threadharbor-central": "./dist/main.js"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  }
+}
