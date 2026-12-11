@@ -42,6 +42,16 @@ export const zh = {
   'toggle.collapse': '收起侧边栏',
   /** 全局面板列表的 aria 标签。 */
   'panels.label': '全局面板',
+  /** 侧栏主机行：入口与列表的可访问名、当前页标记、离线与切换文案。 */
+  'hostRow.label': '切换主机',
+  'hostRow.listLabel': '主机列表',
+  'hostRow.selfTag': '本机',
+  'hostRow.selfPlaceholder': '本机',
+  'hostRow.offline': '离线',
+  'hostRow.switching': '切换中…',
+  'hostRow.offlineNotice': '「{title}」当前离线，无法切换。',
+  'hostRow.switchFailed': '切换失败，请稍后重试。',
+  'hostRow.stale': '名单可能过期',
   /** 侧栏行名：主机列表面板。 */
   'panel.label': '各主机',
   /** 侧栏底脚的主机切换器：触发按钮与每条主机的注记。 */
@@ -521,6 +531,15 @@ export const en = {
   'toggle.open': 'Open sidebar',
   'toggle.collapse': 'Collapse sidebar',
   'panels.label': 'Global panels',
+  'hostRow.label': 'Switch host',
+  'hostRow.listLabel': 'Hosts',
+  'hostRow.selfTag': 'This host',
+  'hostRow.selfPlaceholder': 'This host',
+  'hostRow.offline': 'Offline',
+  'hostRow.switching': 'Switching…',
+  'hostRow.offlineNotice': '“{title}” is offline; cannot switch to it.',
+  'hostRow.switchFailed': 'Switch failed. Try again.',
+  'hostRow.stale': 'The host list may be out of date',
   'panel.label': 'Hosts',
   /** Answer card: copy button for a turn's final answer. */
   'pairing.label': 'Mobile pairing',

@@ -48,6 +48,7 @@ import type {
   SidebarPanelMetadata, SidebarRootComponentProps, SidebarRootInjected, SidebarSectionOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { RuntimeT } from '../locales.ts'
+import { HostRow } from './HostRow.tsx'
 import css from './ForkSidebar.module.css'
 
 /**
@@ -311,6 +312,12 @@ export function ForkSidebar({
           </span>}
         </button>
       </Tooltip>
+
+      {/* The host row is the shell's own control (design doc §7.2, item 3):
+          it sits between New Session and the official panel rows, and is not
+          an eighth hole. Its data comes from the current node's same-origin
+          central endpoints (§5.9); nothing else in this copied shell changes. */}
+      <HostRow t={t} wide={wide} />
 
       {panels.length > 0 && (
         <nav className={css.panelList} aria-label={t('panels.label')}>
