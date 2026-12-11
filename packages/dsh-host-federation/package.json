@@ -30,6 +30,10 @@
       "types": "./src/federation-sync.ts",
       "default": "./src/federation-sync.ts"
     },
+    "./central-node": {
+      "types": "./src/central-node.ts",
+      "default": "./src/central-node.ts"
+    },
     "./ssh/manager": {
       "types": "./src/ssh/manager.ts",
       "default": "./src/ssh/manager.ts"

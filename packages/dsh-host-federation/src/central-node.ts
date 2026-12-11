@@ -1,0 +1,717 @@
+/**
+ * 节点宿主插件：向中心登记、30 秒心跳，并把浏览器要的几件事代理过去。
+ *
+ * 浏览器只打本节点（设计 §5.9）：页面同源调用 `/api/threadharbor.central.*`，
+ * 本进程加上共享令牌再请求中心。共享令牌与启动令牌都不进设置文档、不进
+ * 浏览器；显示名与 SSH 事实反过来从现有设置槽的 `data` 里读——那是设置页
+ * 写的地方（设计 §6.1）。
+ *
+ * 失败只记日志并按间隔重试：中心没起、令牌错、网络断，都不能拖垮 DSH。
+ * 本步不删旧能力：ssh-deploy / tailscale / federation-sync / host-gateway 的
+ * 组合行与路由原样保留，删除是下一步。
+ */
+
+import Schema from '@deepseek-ai/schemastery'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { HOST_STORE_ENTRY_ID } from './host-store-id.ts'
+import {
+  CENTRAL_CONNECT_PATH,
+  CENTRAL_HEARTBEAT_INTERVAL_MS,
+  CENTRAL_HEARTBEAT_PATH,
+  CENTRAL_LEGACY_CLEANUP_PATH,
+  CENTRAL_LEGACY_KEYS,
+  CENTRAL_NODES_API_PATH,
+  CENTRAL_NODES_PATH,
+  CENTRAL_NODE_ID_PATTERN,
+  CENTRAL_REGISTER_PATH,
+  CENTRAL_SWITCH_API_PATH,
+  CENTRAL_SWITCH_PATH,
+  CENTRAL_SSH_KEY,
+  CENTRAL_TITLE_KEY,
+  CENTRAL_TUNNEL_PATH,
+  hasRequiredSshFacts,
+  parseCentralNodeRow,
+  parseCentralSsh,
+  type CentralConnectData,
+  type CentralNodesResponse,
+  type ConnectMissing,
+} from './central-keys.ts'
+import {
+  LAUNCHD_PLIST_PATH,
+  SYSTEMD_UNIT_PATH,
+  launchdPlist,
+  systemdUnit,
+  tunnelCommand,
+  type TunnelCommandFacts,
+} from './central-command.ts'
+
+export const name = 'threadharbor-central-node'
+
+/** webServer 挂同源路由；connection 过浏览器准入并铸启动令牌。 */
+export const inject = ['webServer', 'connection']
+
+/** 节点配置（设计 §6.2）：进程启动就要，且不能经设置通道进浏览器。 */
+export type Config = {
+  centralBaseUrl: string
+  sharedToken: string
+  nodeId: string
+  dshPort: number
+}
+
+export const Config: Schema = Schema.object({
+  centralBaseUrl: Schema.string().description('中心地址，只含协议、主机、端口，不含路径'),
+  sharedToken: Schema.string().description('与中心同一串共享令牌，只留在配置里'),
+  nodeId: Schema.string().description('节点 id，匹配 ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
+  dshPort: Schema.natural().min(1).max(65_535).description('本机 DSH 端口，与本进程启动参数一致'),
+})
+
+const FETCH_TIMEOUT_MS = 8_000
+const CONNECT_LIMIT_BYTES = 4 * 1024
+const SWITCH_LIMIT_BYTES = 4 * 1024
+
+type Admission = { readonly peer: unknown } | { readonly rejection: 401 | 403 }
+
+type ConnectionFace = {
+  admit(req: IncomingMessage): Admission
+  authenticatedUrl?(baseUrl: string): string
+  /**
+   * 部署声明的可信主机串。DSH 的 connection 上这是运行时字段（TS 里 private，
+   * 但普通属性）；读不到就按设计 §6.3 标成「未能确认」，不假装通过。
+   */
+  trustedHosts?: readonly string[]
+}
+
+type SettingsFace = {
+  describe(): Promise<unknown>
+  mutate(ns: string, ops: readonly unknown[], expectedRevision?: number): Promise<unknown>
+}
+
+type WebServerFace = {
+  register(route: {
+    readonly kind: 'exact'
+    readonly path: string
+    handler(req: IncomingMessage, res: ServerResponse): void | Promise<void>
+  }): () => void
+}
+
+type DocSnapshot = {
+  readonly data: Record<string, string>
+  readonly revision: number | undefined
+}
+
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
+
+type CentralReply =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly status: number; readonly error?: string }
+
+export type CentralNodeState = {
+  readonly listenPort: number | undefined
+  readonly tunnelUp: boolean | null
+  readonly registrationError: string | undefined
+  readonly lastHeartbeatAt: number | undefined
+}
+
+export type CentralNodeDeps = {
+  readonly config: Config
+  settings(): SettingsFace | undefined
+  readonly connection: ConnectionFace
+  readonly fetch?: FetchLike
+  readonly log?: (message: string) => void
+  readonly now?: () => number
+  readonly intervalMs?: number
+}
+
+export type CentralNodeRuntime = {
+  /** 立刻登记一次并开始 30 秒心跳；返回停止函数。 */
+  start(): () => void
+  stop(): void
+  /** 跑一轮（测试与重试都用它）。 */
+  tick(): Promise<void>
+  state(): CentralNodeState
+  handleNodes(req: IncomingMessage, res: ServerResponse): Promise<void>
+  handleSwitch(req: IncomingMessage, res: ServerResponse): Promise<void>
+  handleTunnel(req: IncomingMessage, res: ServerResponse): Promise<void>
+  handleConnect(req: IncomingMessage, res: ServerResponse): Promise<void>
+  handleLegacyCleanup(req: IncomingMessage, res: ServerResponse): Promise<void>
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
+
+/**
+ * 建一个节点运行体。`apply` 用它接线，测试也直接用它——不经过 cordis 才能
+ * 用假设置、假 connection 与短间隔把登记/心跳跑起来。
+ */
+export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
+  const config: Config = {
+    centralBaseUrl: normalizeBaseUrl(deps.config.centralBaseUrl),
+    sharedToken: deps.config.sharedToken.trim(),
+    nodeId: deps.config.nodeId.trim(),
+    dshPort: deps.config.dshPort,
+  }
+  const fetchImpl: FetchLike = deps.fetch ?? ((input, init) => fetch(input, init))
+  const log = deps.log ?? say
+  const now = deps.now ?? Date.now
+  const intervalMs = deps.intervalMs ?? CENTRAL_HEARTBEAT_INTERVAL_MS
+
+  let running = false
+  let timer: ReturnType<typeof setInterval> | undefined
+  let listenPort: number | undefined
+  let tunnelUp: boolean | null = null
+  let registeredToken: string | undefined
+  let registrationError: string | undefined
+  let lastHeartbeatAt: number | undefined
+  let lastLoggedFailure: string | undefined
+
+  function state(): CentralNodeState {
+    return { listenPort, tunnelUp, registrationError, lastHeartbeatAt }
+  }
+
+  function failure(message: string): void {
+    if (lastLoggedFailure === message) return
+    lastLoggedFailure = message
+    log(message)
+  }
+
+  function success(message: string): void {
+    lastLoggedFailure = undefined
+    log(message)
+  }
+
+  function configProblem(): string | undefined {
+    if (config.centralBaseUrl === '') return 'central-base-url-invalid'
+    if (config.sharedToken === '') return 'shared-token-missing'
+    if (config.nodeId === '') return 'node-id-missing'
+    if (!CENTRAL_NODE_ID_PATTERN.test(config.nodeId)) return 'node-id-invalid'
+    if (!Number.isInteger(config.dshPort) || config.dshPort < 1 || config.dshPort > 65_535) return 'dsh-port-invalid'
+    return undefined
+  }
+
+  /** 本进程的启动令牌：只从 connection 的带令牌入口取，不落盘。 */
+  function launchToken(): string | undefined {
+    if (deps.connection.authenticatedUrl === undefined) return undefined
+    let url: URL
+    try {
+      url = new URL(deps.connection.authenticatedUrl(`http://127.0.0.1:${config.dshPort}/`))
+    } catch {
+      return undefined
+    }
+    const token = url.searchParams.get('token')
+    return token === null || token === '' ? undefined : token
+  }
+
+  function registrationBody(token: string, doc: DocSnapshot): Record<string, unknown> {
+    const title = doc.data[CENTRAL_TITLE_KEY]?.trim()
+    const ssh = parseCentralSsh(doc.data[CENTRAL_SSH_KEY])
+    return {
+      nodeId: config.nodeId,
+      title: title === undefined || title === '' ? config.nodeId : title.slice(0, 64),
+      dshPort: config.dshPort,
+      launchToken: token,
+      ssh: {
+        target: ssh.target ?? '',
+        ...(ssh.port === undefined ? {} : { port: ssh.port }),
+        user: ssh.user ?? '',
+        ...(ssh.identityFile === undefined ? {} : { identityFile: ssh.identityFile }),
+        ...(ssh.proxyJump === undefined ? {} : { proxyJump: ssh.proxyJump }),
+      },
+    }
+  }
+
+  async function central(method: 'GET' | 'POST', path: string, body?: unknown): Promise<CentralReply> {
+    const headers: Record<string, string> = {
+      authorization: `Bearer ${config.sharedToken}`,
+      accept: 'application/json',
+    }
+    if (body !== undefined) headers['content-type'] = 'application/json'
+    try {
+      const response = await fetchImpl(`${config.centralBaseUrl}${path}`, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      })
+      if (!response.ok) {
+        const value: unknown = await response.json().catch(() => undefined)
+        const error = isRecord(value) && typeof value['error'] === 'string' && value['error'] !== ''
+          ? value['error']
+          : undefined
+        return { ok: false, status: response.status, ...(error === undefined ? {} : { error }) }
+      }
+      const value: unknown = await response.json().catch(() => undefined)
+      return { ok: true, value }
+    } catch {
+      return { ok: false, status: 0 }
+    }
+  }
+
+  function errorCodeOf(reply: Extract<CentralReply, { ok: false }>): string {
+    // 中心在非 2xx 时回 `{"error":"..."}`；读不到就按状态码说。
+    if (reply.status === 0) return 'central-unreachable'
+    return reply.error ?? `http-${reply.status}`
+  }
+
+  async function register(token: string, doc: DocSnapshot): Promise<void> {
+    const reply = await central('POST', CENTRAL_REGISTER_PATH, registrationBody(token, doc))
+    if (!reply.ok) {
+      const code = errorCodeOf(reply)
+      registrationError = code
+      failure(`register failed: ${code}`)
+      return
+    }
+    const value = reply.value
+    const port = isRecord(value) && typeof value['listenPort'] === 'number' ? value['listenPort'] : undefined
+    if (port === undefined) {
+      registrationError = 'bad-register-response'
+      failure('register failed: response has no listenPort')
+      return
+    }
+    listenPort = port
+    registrationError = undefined
+    registeredToken = token
+    success(`registered with center as ${config.nodeId}, listen port ${String(port)}`)
+  }
+
+  async function heartbeat(token: string): Promise<void> {
+    const body: Record<string, unknown> = { nodeId: config.nodeId }
+    if (token !== registeredToken) body['launchToken'] = token
+    const reply = await central('POST', CENTRAL_HEARTBEAT_PATH, body)
+    if (!reply.ok) {
+      if (reply.status === 404) {
+        // 中心重启后内存里没有这个 id；下一轮重新登记。启动令牌只在登记时送。
+        listenPort = undefined
+        registrationError = 'unknown-node'
+        success('heartbeat says unknown-node — will register again')
+        return
+      }
+      const code = errorCodeOf(reply)
+      registrationError = code
+      // 心跳失败不改 tunnelUp：设计 §8.5 不给「中心不可达」猜成 false。
+      failure(`heartbeat failed: ${code}`)
+      return
+    }
+    const value = isRecord(reply.value) ? reply.value : {}
+    if (typeof value['listenPort'] === 'number') listenPort = value['listenPort']
+    tunnelUp = value['tunnelUp'] === true
+    lastHeartbeatAt = now()
+    registeredToken = token
+    registrationError = undefined
+    if (lastLoggedFailure !== undefined) success('heartbeat recovered')
+  }
+
+  async function tick(): Promise<void> {
+    if (running) return
+    running = true
+    try {
+      const problem = configProblem()
+      if (problem !== undefined) {
+        registrationError = problem
+        failure(`not registering: ${problem}`)
+        return
+      }
+      const settings = deps.settings()
+      if (settings === undefined) {
+        failure('not registering: settings-unavailable')
+        return
+      }
+      const doc = await readDoc(settings).catch(() => undefined)
+      if (doc === undefined) {
+        failure('not registering: settings-unreadable')
+        return
+      }
+      const token = launchToken()
+      if (token === undefined) {
+        registrationError = 'launch-token-unavailable'
+        failure('not registering: launch-token-unavailable')
+        return
+      }
+      if (listenPort === undefined) {
+        await register(token, doc)
+      } else {
+        await heartbeat(token)
+      }
+    } catch (error) {
+      failure(`tick failed: ${messageOf(error)}`)
+    } finally {
+      running = false
+    }
+  }
+
+  function start(): () => void {
+    void tick()
+    timer = setInterval(() => { void tick() }, intervalMs)
+    return stop
+  }
+
+  function stop(): void {
+    if (timer !== undefined) {
+      clearInterval(timer)
+      timer = undefined
+    }
+  }
+
+  /** Only admitted browsers are answered; everything else is rejected as DSH does. */
+  function denied(req: IncomingMessage, res: ServerResponse): boolean {
+    const admission = deps.connection.admit(req)
+    if ('rejection' in admission) {
+      res.writeHead(admission.rejection)
+      res.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden')
+      return true
+    }
+    return false
+  }
+
+  async function handleNodes(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (denied(req, res)) return
+    if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
+    const reply = await central('GET', CENTRAL_NODES_API_PATH)
+    if (!reply.ok) {
+      return json(res, 502, { error: reply.status === 401 ? 'central-unauthorized' : 'central-unreachable' })
+    }
+    const raw = isRecord(reply.value) && Array.isArray(reply.value['nodes']) ? reply.value['nodes'] : []
+    const nodes = raw.flatMap(item => {
+      const row = parseCentralNodeRow(item)
+      return row === undefined ? [] : [row]
+    })
+    const body: CentralNodesResponse = { nodes, pageNodeId: config.nodeId }
+    return json(res, 200, body, true)
+  }
+
+  async function handleSwitch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (denied(req, res)) return
+    if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
+    const body = await readJson(req, SWITCH_LIMIT_BYTES)
+    if (!body.ok) return json(res, body.status, { error: body.error })
+    const nodeId = nonEmpty(body.value['nodeId'])
+    if (nodeId === undefined) return json(res, 400, { error: 'bad-request' })
+    const reply = await central('POST', CENTRAL_SWITCH_API_PATH, { nodeId })
+    if (!reply.ok) return json(res, 502, { error: 'central-unreachable' })
+    const path = isRecord(reply.value) && typeof reply.value['path'] === 'string' ? reply.value['path'] : undefined
+    if (path === undefined) return json(res, 502, { error: 'central-bad-response' })
+    // 应答只回 { path }：中心多给的字段不进浏览器。
+    return json(res, 200, { path }, true)
+  }
+
+  async function handleTunnel(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (denied(req, res)) return
+    if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
+    return json(res, 200, { tunnelUp }, true)
+  }
+
+  async function handleConnect(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (denied(req, res)) return
+    if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
+    const settings = deps.settings()
+    const doc = settings === undefined ? undefined : await readDoc(settings).catch(() => undefined)
+    const data = doc?.data ?? {}
+    const missing: ConnectMissing[] = []
+    const configWhere = 'profile 里该插件的 config，然后重启'
+    if (config.centralBaseUrl === '') missing.push({ key: 'centralBaseUrl', where: configWhere })
+    if (config.sharedToken === '') missing.push({ key: 'sharedToken', where: configWhere })
+    if (config.nodeId === '') missing.push({ key: 'nodeId', where: configWhere })
+    else if (!CENTRAL_NODE_ID_PATTERN.test(config.nodeId)) {
+      missing.push({ key: 'nodeId', where: `${configWhere}（须匹配 ${CENTRAL_NODE_ID_PATTERN.source}）` })
+    }
+    if (!Number.isInteger(config.dshPort) || config.dshPort < 1 || config.dshPort > 65_535) {
+      missing.push({ key: 'dshPort', where: configWhere })
+    }
+    const title = data[CENTRAL_TITLE_KEY]?.trim()
+    if (title === undefined || title === '') missing.push({ key: 'title', where: '设置页' })
+    const ssh = parseCentralSsh(data[CENTRAL_SSH_KEY])
+    if (ssh.target === undefined) missing.push({ key: 'sshTarget', where: '设置页' })
+    if (ssh.user === undefined) missing.push({ key: 'sshUser', where: '设置页' })
+    if (listenPort === undefined) {
+      missing.push({
+        key: 'listenPort',
+        where: registrationError === undefined ? '先看登记错误（还没登记成功）' : `先看登记错误：${registrationError}`,
+      })
+    }
+    const trust = trustedHostState()
+    if (trust !== 'ok') {
+      const host = centralHostname()
+      missing.push({
+        key: 'trustedHost',
+        where: trust === 'unknown'
+          ? `DSH 启动参数（--trusted-host ${host ?? '<中心域名>'}），未能确认`
+          : `DSH 启动参数（--trusted-host ${host ?? '<中心域名>'}）`,
+      })
+    }
+    const ready = missing.length === 0
+    const result = {
+      ready,
+      missing,
+      ...(listenPort === undefined ? {} : { listenPort }),
+      tunnelUp,
+    } as { -readonly [K in keyof CentralConnectData]: CentralConnectData[K] }
+    if (ready && listenPort !== undefined && hasRequiredSshFacts(ssh)) {
+      const facts: TunnelCommandFacts = { listenPort, dshPort: config.dshPort, ssh }
+      result.command = tunnelCommand(facts)
+      if (process.platform === 'linux') {
+        result.systemd = { path: SYSTEMD_UNIT_PATH, content: systemdUnit(facts, runAsUser()) }
+      } else if (process.platform === 'darwin') {
+        result.launchd = { path: LAUNCHD_PLIST_PATH, content: launchdPlist(facts) }
+      }
+    }
+    return json(res, 200, result, true)
+  }
+
+  async function handleLegacyCleanup(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (denied(req, res)) return
+    if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
+    const settings = deps.settings()
+    if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
+    const doc = await readDoc(settings).catch(() => undefined)
+    if (doc === undefined) return json(res, 503, { error: 'settings-unreadable' })
+    const present = CENTRAL_LEGACY_KEYS.filter(key => Object.prototype.hasOwnProperty.call(doc.data, key))
+    if (present.length > 0) {
+      try {
+        await settings.mutate(
+          HOST_STORE_ENTRY_ID,
+          present.map(key => ({ op: 'unset', path: ['data', key] })),
+          doc.revision,
+        )
+      } catch (error) {
+        return json(res, 503, { error: 'settings-write-failed', detail: messageOf(error) })
+      }
+      success(`legacy keys removed after user confirmation: ${present.join(', ')}`)
+    }
+    return json(res, 200, { removed: present }, true)
+  }
+
+  function centralHostname(): string | undefined {
+    try {
+      return new URL(config.centralBaseUrl).hostname
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 配置里的中心域名是否在本机 DSH 的 --trusted-host 里。 */
+  function trustedHostState(): 'ok' | 'unknown' | 'missing' {
+    const hosts = deps.connection.trustedHosts
+    if (!Array.isArray(hosts)) return 'unknown'
+    const host = centralHostname()
+    if (host === undefined) return 'missing'
+    let port = ''
+    try {
+      port = new URL(config.centralBaseUrl).port
+    } catch {
+      return 'missing'
+    }
+    const wanted = host.toLowerCase()
+    const matched = hosts.some(raw => {
+      const entry = raw.trim().toLowerCase()
+      if (entry === '') return false
+      if (entry === wanted) return true
+      if (port !== '' && entry === `${wanted}:${port}`) return true
+      return false
+    })
+    return matched ? 'ok' : 'missing'
+  }
+
+  return {
+    start,
+    stop,
+    tick,
+    state,
+    handleNodes,
+    handleSwitch,
+    handleTunnel,
+    handleConnect,
+    handleLegacyCleanup,
+  }
+}
+
+/** 挂载组合行：五条同源路由、设置槽绑定、登记与心跳。 */
+export function apply(ctx: unknown, rawConfig?: unknown): void {
+  const connection = connectionOf(ctx)
+  const web = webServerOf(ctx)
+  const effect = effectOf(ctx)
+  const holder: { settings?: SettingsFace } = {}
+  const runtime = createCentralNode({
+    config: configOf(rawConfig),
+    settings: () => holder.settings,
+    connection,
+    log: say,
+  })
+
+  const routes = [
+    { path: CENTRAL_NODES_PATH, handler: runtime.handleNodes },
+    { path: CENTRAL_SWITCH_PATH, handler: runtime.handleSwitch },
+    { path: CENTRAL_TUNNEL_PATH, handler: runtime.handleTunnel },
+    { path: CENTRAL_CONNECT_PATH, handler: runtime.handleConnect },
+    { path: CENTRAL_LEGACY_CLEANUP_PATH, handler: runtime.handleLegacyCleanup },
+  ] as const
+  for (const route of routes) {
+    effect(
+      () => web.register({ kind: 'exact', path: route.path, handler: route.handler }),
+      `threadharbor-central-node: ${route.path}`,
+    )
+  }
+
+  bindSettings(ctx, face => {
+    holder.settings = face
+    void runtime.tick()
+  })
+  effect(() => runtime.start(), 'threadharbor-central-node: register and heartbeat')
+  say('mounted: registers with the center, heartbeats every 30s, proxies the browser\'s same-origin calls')
+}
+
+function configOf(value: unknown): Config {
+  const record = isRecord(value) ? value : {}
+  const text = (key: string): string => {
+    const entry = record[key]
+    return typeof entry === 'string' ? entry : ''
+  }
+  const port = record['dshPort']
+  return {
+    centralBaseUrl: normalizeBaseUrl(text('centralBaseUrl')),
+    sharedToken: text('sharedToken'),
+    nodeId: text('nodeId').trim(),
+    dshPort: typeof port === 'number' ? port : Number.NaN,
+  }
+}
+
+/** 中心地址只留协议/主机/端口；末尾斜杠与路径都丢掉（设计 §6.2）。 */
+function normalizeBaseUrl(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed === '') return ''
+  try {
+    const url = new URL(trimmed)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    return url.origin
+  } catch {
+    return ''
+  }
+}
+
+/** Read the host-store document; undefined when the namespace is absent. */
+async function readDoc(settings: SettingsFace): Promise<DocSnapshot | undefined> {
+  const described: unknown = await settings.describe()
+  const rows = Array.isArray(described)
+    ? described
+    : isRecord(described) && Array.isArray(described['namespaces'])
+      ? described['namespaces']
+      : []
+  const view = rows.find(row => isRecord(row) && row['ns'] === HOST_STORE_ENTRY_ID)
+  if (!isRecord(view)) return undefined
+  const value = isRecord(view['value']) ? view['value'] : {}
+  const data = isRecord(value['data']) ? value['data'] : {}
+  const plain: Record<string, string> = {}
+  for (const [key, entry] of Object.entries(data)) {
+    if (typeof entry === 'string') plain[key] = entry
+  }
+  return {
+    data: plain,
+    revision: typeof view['revision'] === 'number' ? view['revision'] : undefined,
+  }
+}
+
+async function readJson(req: IncomingMessage, limit: number): Promise<
+  | { readonly ok: true; readonly value: Record<string, unknown> }
+  | { readonly ok: false; readonly status: 400 | 413; readonly error: string }
+> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    total += (chunk as Buffer).length
+    if (total > limit) return { ok: false, status: 413, error: 'body-too-large' }
+    chunks.push(chunk as Buffer)
+  }
+  try {
+    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    if (!isRecord(parsed)) return { ok: false, status: 400, error: 'body-not-object' }
+    return { ok: true, value: parsed }
+  } catch {
+    return { ok: false, status: 400, error: 'body-not-json' }
+  }
+}
+
+function json(res: ServerResponse, status: number, body: unknown, noStore = false): void {
+  const text = JSON.stringify(body)
+  const headers: Record<string, string | number> = {
+    'content-type': 'application/json',
+    'content-length': Buffer.byteLength(text),
+  }
+  if (noStore) headers['cache-control'] = 'no-store'
+  res.writeHead(status, headers)
+  res.end(text)
+}
+
+function methodNotAllowed(res: ServerResponse, allow: string): void {
+  res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow })
+  res.end('method not allowed')
+}
+
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function runAsUser(): string | undefined {
+  const user = process.env['USER'] ?? process.env['LOGNAME']
+  return user === undefined || user === '' ? undefined : user
+}
+
+function connectionOf(ctx: unknown): ConnectionFace {
+  if (!isRecord(ctx) || !isRecord(ctx['connection']) || typeof ctx['connection']['admit'] !== 'function') {
+    throw new Error('threadharbor-central-node requires the host connection service')
+  }
+  const connection = ctx['connection'] as Record<string, unknown>
+  const face: ConnectionFace = {
+    admit: req => (connection['admit'] as (request: IncomingMessage) => Admission).call(connection, req),
+  }
+  if (typeof connection['authenticatedUrl'] === 'function') {
+    face.authenticatedUrl = (baseUrl: string) =>
+      (connection['authenticatedUrl'] as (url: string) => string).call(connection, baseUrl)
+  }
+  if (Array.isArray(connection['trustedHosts'])) {
+    face.trustedHosts = connection['trustedHosts'] as string[]
+  }
+  return face
+}
+
+function webServerOf(ctx: unknown): WebServerFace {
+  if (!isRecord(ctx) || !isRecord(ctx['webServer']) || typeof ctx['webServer']['register'] !== 'function') {
+    throw new Error('threadharbor-central-node requires the host web server')
+  }
+  return ctx['webServer'] as WebServerFace
+}
+
+function effectOf(ctx: unknown): (run: () => unknown, label?: string) => void {
+  if (!isRecord(ctx) || typeof ctx['effect'] !== 'function') return run => { run() }
+  const effect = ctx['effect'] as (run: () => unknown, label?: string) => void
+  return (run, label) => { effect(run, label) }
+}
+
+function bindSettings(ctx: unknown, accept: (face: SettingsFace) => void): void {
+  if (!isRecord(ctx) || typeof ctx['inject'] !== 'function') {
+    say('settings service not reachable — registration and heartbeats stay closed')
+    return
+  }
+  const inject = ctx['inject'] as (names: readonly string[], run: (child: unknown) => void) => void
+  inject(['settings'], child => {
+    if (!isRecord(child) || !isRecord(child['settings'])) {
+      say('settings service did not arrive — registration and heartbeats stay closed')
+      return
+    }
+    const service = child['settings'] as Record<string, unknown>
+    if (typeof service['describe'] !== 'function' || typeof service['mutate'] !== 'function') {
+      say('settings service lacks describe/mutate — registration and heartbeats stay closed')
+      return
+    }
+    const describe = service['describe'] as () => Promise<unknown>
+    const mutate = service['mutate'] as (ns: string, ops: readonly unknown[], revision?: number) => Promise<unknown>
+    accept({
+      describe: () => describe.call(service),
+      mutate: (ns, ops, revision) => mutate.call(service, ns, ops, revision),
+    })
+  })
+}
+
+function say(message: string): void {
+  process.stderr.write(`[threadharbor] central-node: ${message}\n`)
+}

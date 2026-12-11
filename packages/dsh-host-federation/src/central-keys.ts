@@ -1,0 +1,161 @@
+/**
+ * 中心节点插件的线上词表与页面数据形状：同源路由、中心接口路径、设置槽里
+ * 的键、旧键清单、连接页的缺项与命令输入。
+ *
+ * 单独一个模块的理由同 {@link ./tailscale-keys.ts}：浏览器 bundle 从包根入口
+ * import，行为入口（`./central-node`）拖着 `node:http` 与网络调用，绝不能顺着
+ * 根入口进浏览器。这里只有纯字符串、纯类型与不碰 I/O 的解析/拼装。
+ */
+
+/** 节点浏览器插件的同源路径（挂在节点自己的 DSH 上，不是中心上）。 */
+export const CENTRAL_NODES_PATH = '/api/threadharbor.central.nodes'
+export const CENTRAL_SWITCH_PATH = '/api/threadharbor.central.switch'
+export const CENTRAL_TUNNEL_PATH = '/api/threadharbor.central.tunnel'
+export const CENTRAL_CONNECT_PATH = '/api/threadharbor.central.connect'
+export const CENTRAL_LEGACY_CLEANUP_PATH = '/api/threadharbor.central.legacy-cleanup'
+
+/** 中心服务上的控制接口（见设计 §5）。 */
+export const CENTRAL_REGISTER_PATH = '/central/v1/register'
+export const CENTRAL_HEARTBEAT_PATH = '/central/v1/heartbeat'
+export const CENTRAL_NODES_API_PATH = '/central/v1/nodes'
+export const CENTRAL_SWITCH_API_PATH = '/central/v1/switch'
+
+/** 心跳间隔固定 30 秒；失败按同一间隔重试。 */
+export const CENTRAL_HEARTBEAT_INTERVAL_MS = 30_000
+
+/** 节点 id 的字符集（设计 §5.1，比现有 isValidHostId 更严）。 */
+export const CENTRAL_NODE_ID_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+/** 设置槽 data 里的显示名：改名不必重启，下一次心跳带上新名字。 */
+export const CENTRAL_TITLE_KEY = 'dsh.central.title'
+
+/** 设置槽 data 里的 SSH 事实（JSON）：只存路径，不存私钥正文与密码。 */
+export const CENTRAL_SSH_KEY = 'dsh.central.ssh'
+
+/**
+ * 「旧的主机登记还在」要删的键（设计 §11.1）。
+ *
+ * `dsh.host.accessOrigin` 不在名单里：手机配对还在用它。
+ */
+export const CENTRAL_LEGACY_KEYS = [
+  'dsh.host.registry',
+  'dsh.host.identity',
+  'dsh.host.self',
+  'dsh.tailscale.peers',
+  'dsh.tailscale.refresh',
+  'dsh.tailscale.refreshed',
+  'dsh.tailscale.error',
+] as const
+
+export type CentralLegacyKey = (typeof CENTRAL_LEGACY_KEYS)[number]
+
+/** 连接页要填的 SSH 事实；字段与设计 §5.2 的登记 body 一致。 */
+export type CentralSshFacts = {
+  /** 节点拨过去的主机名或 IP。 */
+  readonly target: string
+  /** SSH 端口；缺省 22。 */
+  readonly port?: number
+  /** SSH 用户。 */
+  readonly user: string
+  /** 节点上的私钥路径；不填则命令里不写 `-i`。 */
+  readonly identityFile?: string
+  /** `ssh -J` 的参数，原样放进命令。 */
+  readonly proxyJump?: string
+}
+
+/** 两个 `{ key, where }` 缺项里的 key：设置页与 profile 各补各的。 */
+export type ConnectMissingKey =
+  | 'centralBaseUrl'
+  | 'sharedToken'
+  | 'nodeId'
+  | 'dshPort'
+  | 'title'
+  | 'sshTarget'
+  | 'sshUser'
+  | 'listenPort'
+  | 'trustedHost'
+
+export type ConnectMissing = {
+  readonly key: ConnectMissingKey
+  readonly where: string
+}
+
+/** 连接页应答：字段按设计 §8.1–§8.4，缺项不猜、命令只在齐了才给。 */
+export type CentralConnectData = {
+  readonly ready: boolean
+  readonly missing: readonly ConnectMissing[]
+  readonly listenPort?: number
+  readonly tunnelUp?: boolean | null
+  readonly command?: string
+  readonly systemd?: { readonly path: string; readonly content: string }
+  readonly launchd?: { readonly path: string; readonly content: string }
+}
+
+/** 节点列表里的一行：只保留设计 §5.4 列的字段，中心多给的都删掉。 */
+export type CentralNodeRow = {
+  readonly nodeId: string
+  readonly title: string
+  readonly online: boolean
+  readonly tunnelUp: boolean
+  readonly lastHeartbeatAt: number | null
+}
+
+/** 节点列表同源应答。 */
+export type CentralNodesResponse = {
+  readonly nodes: readonly CentralNodeRow[]
+  readonly pageNodeId: string
+}
+
+/** 从设置文档里解析 SSH 事实；坏 JSON 或非字符串字段一律当没填。 */
+export function parseCentralSsh(value: string | undefined): Partial<CentralSshFacts> {
+  if (value === undefined || value.trim() === '') return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    return {}
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {}
+  const record = parsed as Record<string, unknown>
+  const target = nonEmpty(record['target'])
+  const user = nonEmpty(record['user'])
+  const port = typeof record['port'] === 'number' && Number.isInteger(record['port']) && record['port'] > 0 && record['port'] <= 65_535
+    ? record['port']
+    : undefined
+  const identityFile = nonEmpty(record['identityFile'])
+  const proxyJump = nonEmpty(record['proxyJump'])
+  return {
+    ...(target === undefined ? {} : { target }),
+    ...(user === undefined ? {} : { user }),
+    ...(port === undefined ? {} : { port }),
+    ...(identityFile === undefined ? {} : { identityFile }),
+    ...(proxyJump === undefined ? {} : { proxyJump }),
+  }
+}
+
+/** 删掉中心应答里不认识的字段；形状不对的行整行丢掉。 */
+export function parseCentralNodeRow(value: unknown): CentralNodeRow | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const nodeId = nonEmpty(record['nodeId'])
+  if (nodeId === undefined) return undefined
+  const title = typeof record['title'] === 'string' ? record['title'] : nodeId
+  const online = record['online'] === true
+  const tunnelUp = record['tunnelUp'] === true
+  const lastHeartbeatAt = typeof record['lastHeartbeatAt'] === 'number' && Number.isFinite(record['lastHeartbeatAt'])
+    ? record['lastHeartbeatAt']
+    : null
+  return { nodeId, title, online, tunnelUp, lastHeartbeatAt }
+}
+
+/**
+ * 设置页/连接页写的 SSH 事实是否齐到能登记。
+ * 中心要求 `ssh.target` 与 `ssh.user`，缺一个登记会被 400 拒掉。
+ */
+export function hasRequiredSshFacts(facts: Partial<CentralSshFacts>): facts is CentralSshFacts {
+  return facts.target !== undefined && facts.user !== undefined
+}
+
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}

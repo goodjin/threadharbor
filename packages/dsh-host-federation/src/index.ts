@@ -35,6 +35,45 @@ export type { FederationMergeResult } from './federation-merge.ts'
 export { parseRemoteReport } from './remote-report.ts'
 export type { RemoteDeployment, RemoteLiveness, RemoteReport } from './remote-report.ts'
 export { HOST_STORE_ENTRY_ID } from './host-store-id.ts'
+// 中心节点插件的同源路由、设置槽键、缺项与连接页数据形状是纯词表：浏览器
+// 侧（主机列表、连接页）与宿主侧共用这一份。行为入口（./central-node）拖着
+// node:http 与网络调用，不能从根入口出（同 tailscale-keys.ts 的先例）。
+export {
+  CENTRAL_CONNECT_PATH,
+  CENTRAL_HEARTBEAT_INTERVAL_MS,
+  CENTRAL_HEARTBEAT_PATH,
+  CENTRAL_LEGACY_CLEANUP_PATH,
+  CENTRAL_LEGACY_KEYS,
+  CENTRAL_NODES_API_PATH,
+  CENTRAL_NODES_PATH,
+  CENTRAL_NODE_ID_PATTERN,
+  CENTRAL_REGISTER_PATH,
+  CENTRAL_SWITCH_API_PATH,
+  CENTRAL_SWITCH_PATH,
+  CENTRAL_SSH_KEY,
+  CENTRAL_TITLE_KEY,
+  CENTRAL_TUNNEL_PATH,
+  hasRequiredSshFacts,
+  parseCentralNodeRow,
+  parseCentralSsh,
+} from './central-keys.ts'
+export type {
+  CentralConnectData,
+  CentralLegacyKey,
+  CentralNodeRow,
+  CentralNodesResponse,
+  CentralSshFacts,
+  ConnectMissing,
+  ConnectMissingKey,
+} from './central-keys.ts'
+export {
+  LAUNCHD_PLIST_PATH,
+  SYSTEMD_UNIT_PATH,
+  launchdPlist,
+  systemdUnit,
+  tunnelCommand,
+} from './central-command.ts'
+export type { TunnelCommandFacts } from './central-command.ts'
 // Tailscale 桥的线上的键与类型只从这里出：行为入口（./tailscale）拖着
 // node:child_process，浏览器侧绝不能顺着根入口把它拖进 bundle。
 export {
