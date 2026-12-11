@@ -12,7 +12,6 @@ import { apply } from '../src/federation-sync.ts'
 import {
   FEDERATION_ANNOUNCE_PATH,
   FEDERATION_PUSH_PATH,
-  FULL_UI_PAIR_PATH,
   HOST_ACCESS_ORIGIN_KEY,
   HOST_SELF_KEY,
   parseSelfRecord,
@@ -129,7 +128,6 @@ describe('报到与推送', () => {
       expect([...harness.routes.keys()].sort()).toEqual([
         FEDERATION_ANNOUNCE_PATH,
         FEDERATION_PUSH_PATH,
-        FULL_UI_PAIR_PATH,
       ].sort())
       expect([...harness.routes.values()].every(route => route.kind === 'exact')).toBe(true)
     } finally {
@@ -226,38 +224,6 @@ describe('报到与推送', () => {
       expect(JSON.parse(reply.body)).toEqual({ ok: true, changed: true, added: 2 })
       const registry = JSON.parse(harness.data.get(HOST_REGISTRY_KEY) ?? '[]') as Array<Record<string, unknown>>
       expect(registry.map(entry => entry['hostId']).sort()).toEqual(['mac2', 'mac3'])
-    } finally {
-      for (const cleanup of harness.cleanups) cleanup()
-    }
-  })
-})
-
-describe('手机配对网址', () => {
-  it('按请求来源铸完整界面的带令牌网址，本机来源标出 loopback', async () => {
-    const harness = createHarness()
-    try {
-      const reply = await invoke(harness, 'GET', FULL_UI_PAIR_PATH, undefined, { host: '127.0.0.1:3080' })
-      expect(reply.status).toBe(200)
-      expect(JSON.parse(reply.body)).toEqual({
-        url: 'http://127.0.0.1:3080/?token=tk',
-        origin: 'http://127.0.0.1:3080',
-        loopback: true,
-      })
-      expect(reply.headers['cache-control']).toBe('no-store')
-    } finally {
-      for (const cleanup of harness.cleanups) cleanup()
-    }
-  })
-
-  it('配了对外访问地址时配对网址用那个源，loopback 为假', async () => {
-    const harness = createHarness({ [HOST_ACCESS_ORIGIN_KEY]: 'https://mac1.example.ts.net' })
-    try {
-      const reply = await invoke(harness, 'GET', FULL_UI_PAIR_PATH, undefined, { host: 'localhost:3080' })
-      expect(JSON.parse(reply.body)).toEqual({
-        url: 'https://mac1.example.ts.net/?token=tk',
-        origin: 'https://mac1.example.ts.net',
-        loopback: false,
-      })
     } finally {
       for (const cleanup of harness.cleanups) cleanup()
     }

@@ -26,10 +26,8 @@ import { HOST_REGISTRY_KEY, normalizeAddress, parseRegistration, type HostRegist
 import {
   FEDERATION_ANNOUNCE_PATH,
   FEDERATION_PUSH_PATH,
-  FULL_UI_PAIR_PATH,
   HOST_ACCESS_ORIGIN_KEY,
   HOST_SELF_KEY,
-  isLoopbackOrigin,
   normalizeAccessOrigin,
   originOfRequest,
   parseSelfRecord,
@@ -115,11 +113,6 @@ export function apply(ctx: unknown): void {
       path: FEDERATION_PUSH_PATH,
       handler: (req, res) => handlePush(req, res, connection, holder.settings, sync),
     },
-    {
-      kind: 'exact',
-      path: FULL_UI_PAIR_PATH,
-      handler: (req, res) => handlePairUrl(req, res, connection, holder.settings),
-    },
   ]
   for (const route of routes) {
     effect(() => web.register(route), `threadharbor-federation-sync: ${route.path}`)
@@ -137,7 +130,7 @@ export function apply(ctx: unknown): void {
       timer = undefined
     }
   }, 'threadharbor-federation-sync: timer')
-  say(`mounted: browsers announce their identity, peers exchange registries, and ${FULL_UI_PAIR_PATH} points at the full UI`)
+  say('mounted: browsers announce their identity and peers exchange registries')
 }
 
 type Sync = {
@@ -306,27 +299,6 @@ async function handlePush(
     sync.wake()
   }
   return json(res, 200, { ok: true, changed: merged.changed, added: merged.added })
-}
-
-async function handlePairUrl(
-  req: IncomingMessage,
-  res: ServerResponse,
-  connection: ConnectionFace,
-  settings: SettingsFace | undefined,
-): Promise<void> {
-  const denial = admit(connection, req, res)
-  if (denial) return
-  if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
-  if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
-  if (connection.authenticatedUrl === undefined) return json(res, 500, { error: 'authenticated-url-unavailable' })
-  const doc = await readDoc(settings).catch(() => undefined)
-  const configured = doc?.data[HOST_ACCESS_ORIGIN_KEY]
-  const access = configured === undefined ? undefined : normalizeAccessOrigin(configured)
-  const origin = access !== undefined && access.ok ? access.origin : originOfRequest(req.headers, socketEncrypted(req))
-  if (origin === undefined) return json(res, 500, { error: 'origin-unknown' })
-  const url = connection.authenticatedUrl(`${origin}/`)
-  // no-store: the URL carries the process token.
-  return json(res, 200, { url, origin, loopback: isLoopbackOrigin(origin) }, true)
 }
 
 /** Only the facts a peer can use; SSH settings and remote reads stay home. */

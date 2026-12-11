@@ -29,6 +29,7 @@ import {
   CENTRAL_SSH_KEY,
   CENTRAL_TITLE_KEY,
   CENTRAL_TUNNEL_PATH,
+  FULL_UI_PAIR_PATH,
   hasRequiredSshFacts,
   parseCentralNodeRow,
   parseCentralSsh,
@@ -44,6 +45,12 @@ import {
   tunnelCommand,
   type TunnelCommandFacts,
 } from './central-command.ts'
+import {
+  HOST_ACCESS_ORIGIN_KEY,
+  isLoopbackOrigin,
+  normalizeAccessOrigin,
+  originOfRequest,
+} from './federation-keys.ts'
 
 export const name = 'threadharbor-central-node'
 
@@ -388,7 +395,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     if (!body.ok) return json(res, body.status, { error: body.error })
     const nodeId = nonEmpty(body.value['nodeId'])
     if (nodeId === undefined) return json(res, 400, { error: 'bad-request' })
-    const reply = await central('POST', CENTRAL_SWITCH_API_PATH, { nodeId })
+    // 中心 §5.8 口径是 fromNodeId/toNodeId：本机发起方在前，浏览器给的 nodeId 在后。
+    const reply = await central('POST', CENTRAL_SWITCH_API_PATH, { fromNodeId: config.nodeId, toNodeId: nodeId })
     if (!reply.ok) return json(res, 502, { error: 'central-unreachable' })
     const path = isRecord(reply.value) && typeof reply.value['path'] === 'string' ? reply.value['path'] : undefined
     if (path === undefined) return json(res, 502, { error: 'central-bad-response' })
@@ -482,6 +490,22 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return json(res, 200, { removed: present }, true)
   }
 
+  async function handlePairUrl(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (denied(req, res)) return
+    if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
+    const settings = deps.settings()
+    if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
+    if (deps.connection.authenticatedUrl === undefined) return json(res, 500, { error: 'authenticated-url-unavailable' })
+    const doc = await readDoc(settings).catch(() => undefined)
+    const configured = doc?.data[HOST_ACCESS_ORIGIN_KEY]
+    const access = configured === undefined ? undefined : normalizeAccessOrigin(configured)
+    const origin = access !== undefined && access.ok ? access.origin : originOfRequest(req.headers, socketEncrypted(req))
+    if (origin === undefined) return json(res, 500, { error: 'origin-unknown' })
+    const url = deps.connection.authenticatedUrl(`${origin}/`)
+    // no-store: the URL carries the process token.
+    return json(res, 200, { url, origin, loopback: isLoopbackOrigin(origin) }, true)
+  }
+
   function centralHostname(): string | undefined {
     try {
       return new URL(config.centralBaseUrl).hostname
@@ -523,6 +547,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     handleTunnel,
     handleConnect,
     handleLegacyCleanup,
+    handlePairUrl,
   }
 }
 
@@ -545,6 +570,7 @@ export function apply(ctx: unknown, rawConfig?: unknown): void {
     { path: CENTRAL_TUNNEL_PATH, handler: runtime.handleTunnel },
     { path: CENTRAL_CONNECT_PATH, handler: runtime.handleConnect },
     { path: CENTRAL_LEGACY_CLEANUP_PATH, handler: runtime.handleLegacyCleanup },
+    { path: FULL_UI_PAIR_PATH, handler: runtime.handlePairUrl },
   ] as const
   for (const route of routes) {
     effect(
@@ -645,6 +671,11 @@ function json(res: ServerResponse, status: number, body: unknown, noStore = fals
 function methodNotAllowed(res: ServerResponse, allow: string): void {
   res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow })
   res.end('method not allowed')
+}
+
+function socketEncrypted(req: IncomingMessage): boolean {
+  const socket = req.socket as { encrypted?: boolean }
+  return socket.encrypted === true
 }
 
 function nonEmpty(value: unknown): string | undefined {

@@ -19,7 +19,9 @@ import {
   CENTRAL_TUNNEL_PATH,
   CENTRAL_SSH_KEY,
   CENTRAL_TITLE_KEY,
+  FULL_UI_PAIR_PATH,
 } from '../src/central-keys.ts'
+import { HOST_ACCESS_ORIGIN_KEY } from '../src/federation-keys.ts'
 import { launchdPlist, systemdUnit, tunnelCommand, LAUNCHD_PLIST_PATH, SYSTEMD_UNIT_PATH } from '../src/central-command.ts'
 
 type Seen = {
@@ -349,7 +351,7 @@ describe('同源代理', () => {
     }
   })
 
-  it('切换：只转发 { nodeId }，应答只回 { path }', async () => {
+  it('切换：浏览器仍发 { nodeId }，转中心发 { fromNodeId, toNodeId }，应答只回 { path }', async () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())
     const runtime = createCentralNode({
@@ -363,7 +365,7 @@ describe('同源代理', () => {
       expect(reply.status).toBe(200)
       expect(jsonBody(reply)).toEqual({ path: '/h/macbook/?switch=one-shot' })
       const forwarded = central.seen.find(entry => entry.path === '/central/v1/switch')
-      expect(forwarded?.body).toEqual({ nodeId: 'remote' })
+      expect(forwarded?.body).toEqual({ fromNodeId: 'macbook', toNodeId: 'remote' })
     } finally {
       runtime.stop()
       await central.close()
@@ -576,8 +578,56 @@ describe('旧键清理', () => {
   })
 })
 
+describe('手机配对网址', () => {
+  it('按请求来源铸完整界面的带令牌网址，本机来源标出 loopback', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handlePairUrl, 'GET', undefined, { host: '127.0.0.1:3080' })
+      expect(reply.status).toBe(200)
+      expect(jsonBody(reply)).toEqual({
+        url: 'http://127.0.0.1:3080/?token=launch-token-1',
+        origin: 'http://127.0.0.1:3080',
+        loopback: true,
+      })
+      expect(reply.headers['cache-control']).toBe('no-store')
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('配了对外访问地址时配对网址用那个源，loopback 为假', async () => {
+    const central = await createCentral()
+    const settings = createSettings({ ...fullSettings(), [HOST_ACCESS_ORIGIN_KEY]: 'https://mac1.example.ts.net' })
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handlePairUrl, 'GET', undefined, { host: 'localhost:3080' })
+      expect(jsonBody(reply)).toEqual({
+        url: 'https://mac1.example.ts.net/?token=launch-token-1',
+        origin: 'https://mac1.example.ts.net',
+        loopback: false,
+      })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+})
+
 describe('组合行接线', () => {
-  it('apply 挂上五条精确同源路由，并在清理时停掉心跳', async () => {
+  it('apply 挂上六条精确同源路由，并在清理时停掉心跳', async () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())
     const routes = new Map<string, string>()
@@ -606,6 +656,7 @@ describe('组合行接线', () => {
         CENTRAL_TUNNEL_PATH,
         CENTRAL_CONNECT_PATH,
         CENTRAL_LEGACY_CLEANUP_PATH,
+        FULL_UI_PAIR_PATH,
       ].sort())
       expect([...routes.values()].every(kind => kind === 'exact')).toBe(true)
     } finally {
