@@ -41,20 +41,18 @@ export function nodePagePath(nodeId: string): string {
  * The raw request target is parsed by hand rather than through `new URL`, because URL
  * normalization silently resolves `..` segments: a request that tries to climb out of
  * the prefix has to be refused with 400 (§5.7), not quietly turned into some other
- * path. Encoded dot segments are decoded first, so `%2e%2e` is refused too.
+ * path. Each segment is decoded only to inspect it — `%2e%2e` is refused like `..` —
+ * while the bytes forwarded upstream stay exactly as the browser sent them, so an
+ * encoded space or slash cannot be turned into a different request line.
  */
 export function parseForwardRequest(rawUrl: string): ForwardRoute {
   const queryAt = rawUrl.indexOf('?')
-  const rawPath = queryAt === -1 ? rawUrl : rawUrl.slice(0, queryAt)
+  const path = queryAt === -1 ? rawUrl : rawUrl.slice(0, queryAt)
   const search = queryAt === -1 ? '' : rawUrl.slice(queryAt)
 
-  let path: string
-  try {
-    path = decodeURIComponent(rawPath)
-  } catch {
-    return { ok: false, status: 400, message: '路径无法解码' }
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('\0')) {
+    return { ok: false, status: 400, message: '路径不合法' }
   }
-  if (!usablePath(path)) return { ok: false, status: 400, message: '路径不合法' }
 
   if (path !== FORWARD_PREFIX && !path.startsWith(`${FORWARD_PREFIX}/`)) {
     return { ok: false, status: 404, message: '要在路径里写节点标识' }
@@ -64,6 +62,7 @@ export function parseForwardRequest(rawUrl: string): ForwardRoute {
   const slash = rest.indexOf('/')
   const nodeId = slash === -1 ? rest : rest.slice(0, slash)
   const tail = slash === -1 ? '' : rest.slice(slash)
+  if (!hasSafeSegments(`/${nodeId}${tail}`)) return { ok: false, status: 400, message: '路径不合法' }
   // An id that cannot be in the table (uppercase, a separator, a dot) is simply unknown: 404.
   return { ok: true, nodeId, upstreamPath: tail === '' ? '/' : tail, search }
 }
@@ -230,8 +229,23 @@ function scriptLiteral(value: string): string {
   return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
 }
 
-/** A path that stays inside the prefix: absolute, not protocol-relative, no dot segments, no backslash or NUL. */
-function usablePath(path: string): boolean {
-  if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\') || path.includes('\0')) return false
-  return !path.split('/').some(segment => segment === '.' || segment === '..')
+/**
+ * True when every segment decodes to something that stays inside the prefix.
+ *
+ * A dot segment is refused whether written literally or percent-encoded, and a
+ * segment that decodes to a separator or NUL is refused too: those would let one
+ * path be read as another.
+ */
+function hasSafeSegments(path: string): boolean {
+  for (const segment of path.split('/')) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      return false
+    }
+    if (decoded === '.' || decoded === '..') return false
+    if (decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) return false
+  }
+  return true
 }

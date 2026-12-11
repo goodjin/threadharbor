@@ -140,12 +140,22 @@ export async function forwardUpgrade(
       if (head.length > 0) upSocket.write(head)
       upSocket.pipe(socket)
       socket.pipe(upSocket)
+      // Either side going away ends both. `error` alone is not enough: a browser
+      // that closes cleanly leaves the upstream socket open, and the node would
+      // keep that connection (and its shutdown) alive forever.
       const fail = (): void => {
         upSocket.destroy()
         socket.destroy()
       }
       upSocket.on('error', fail)
       socket.on('error', fail)
+      // An `end` is a one-sided close on a half-open socket: the peer sent FIN and
+      // the writable side would otherwise stay open forever. A WebSocket has no
+      // use for that half, so both sides go.
+      upSocket.on('end', fail)
+      socket.on('end', fail)
+      upSocket.on('close', fail)
+      socket.on('close', fail)
     })
 
     upstream.on('response', upRes => {
@@ -311,9 +321,11 @@ function writeResponse(
       if (settled) return
       total += chunk.length
       if (total > REWRITE_LIMIT_BYTES) {
-        // Past the limit mid-stream: the bytes already read go out as they are, and
-        // the rest is piped. Rewriting a partial body would corrupt it.
+        // Past the limit mid-stream: every byte read so far — including the one that
+        // crossed the limit — goes out as it is, and the rest is piped. Rewriting a
+        // partial body would corrupt it.
         settled = true
+        chunks.push(chunk)
         options.log(`node ${options.nodeId}: body over ${REWRITE_LIMIT_BYTES} bytes, forwarded unrewritten`)
         res.writeHead(up.statusCode ?? 502, responseHeaders(up, options, extraSetCookie, false))
         res.write(Buffer.concat(chunks))
@@ -392,13 +404,21 @@ function writeRawResponse(
   if (socket.destroyed) return
   const lines = [`HTTP/1.1 ${status} ${statusText(status)}`]
   for (const [key, value] of Object.entries(headers ?? {})) {
-    if (value === undefined || HOP_BY_HOP_RESPONSE.has(key.toLowerCase())) continue
+    const lower = key.toLowerCase()
+    if (value === undefined || HOP_BY_HOP_RESPONSE.has(lower)) continue
+    // The body below is our own plain-text sentence, so the upstream's declared
+    // length and type would both be wrong; they are replaced at the bottom.
+    if (lower === 'content-length' || lower === 'content-type') continue
     const list = Array.isArray(value) ? value : [value]
     for (const item of list) lines.push(`${key}: ${item}`)
   }
   for (const cookie of extraSetCookie) lines.push(`set-cookie: ${cookie}`)
-  if (headers === undefined) lines.push('content-type: text/plain; charset=utf-8', 'cache-control: no-store')
-  lines.push('content-length: ' + String(Buffer.byteLength(message)), 'connection: close')
+  lines.push(
+    'content-type: text/plain; charset=utf-8',
+    'cache-control: no-store',
+    'content-length: ' + String(Buffer.byteLength(message)),
+    'connection: close',
+  )
   socket.write(`${lines.join('\r\n')}\r\n\r\n${message}`)
   socket.end()
 }

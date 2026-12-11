@@ -2,22 +2,35 @@
  * The HTTP server: every control endpoint, in one request handler (§5.1–§5.5).
  *
  * One listening port carries the register, heartbeat, nodes, health, and status
- * endpoints. Each handler is small and returns a `Response`; the routing table at
- * the bottom decides which one runs. Everything that leaves the process — JSON or
- * HTML — is built by the modules this file composes, so the rules about tokens,
- * ports, and no-store headers live in one place each.
+ * endpoints, plus the `/h/` prefix (§5.7) and the switch grant endpoint (§5.8).
+ * Each handler is small and returns a `Response`; the routing table at the bottom
+ * decides which one runs. Everything that leaves the process — JSON or HTML — is
+ * built by the modules this file composes, so the rules about tokens, ports, and
+ * no-store headers live in one place each.
  *
- * The `/h/` prefix (§5.7, per-node forwarding) is deliberately not here yet: this
- * step returns 501 for it. Wiring it in needs the switch-grant and marker-cookie
- * machinery of §5.8, which is the next step.
+ * The forwarding handlers are the only place where two things the browser sends
+ * matter that are not part of the control plane: its `Cookie` header (passed to the
+ * node untouched, §5.7) and the path-limited `th_slot` marker (§5.8). A request that
+ * carries neither a valid marker nor a fresh switch grant never reaches a node.
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
+import type { Duplex } from 'node:stream'
 import type { CentralConfig } from './config.ts'
 import { isValidNodeId, NodeRegistry, publicSshFacts, type NodeRecord } from './registry.ts'
 import { probeLoopbackPort } from './tunnel.ts'
 import { renderStatusPage, statusRow, type StatusPageData } from './status-page.ts'
-import { HEARTBEAT_INTERVAL_SEC, OFFLINE_AFTER_SEC } from './constants.ts'
+import { HEARTBEAT_INTERVAL_SEC, MARKER_COOKIE_NAME, OFFLINE_AFTER_SEC, SWITCH_QUERY } from './constants.ts'
+import { forwardHttp, forwardUpgrade, type RefreshOutcome } from './forward.ts'
+import { FORWARD_PREFIX, parseForwardRequest } from './rewrite.ts'
+import {
+  cookieHeaderFromSetCookie,
+  exchangeCookie,
+  MarkerSigner,
+  mergeCookieHeader,
+  parseCookieHeader,
+  SwitchGrants,
+} from './switch.ts'
 import {
   BodyTooLargeError,
   authorized,
@@ -28,11 +41,12 @@ import {
   sendJson,
 } from './http.ts'
 
-/** The paths this step answers. Anything under `/h/` is 501 until §5.7 lands. */
+/** The control paths this process answers. `/h/` is handled separately (§5.7). */
 const ROUTED_PATHS = new Set([
   '/central/v1/register',
   '/central/v1/heartbeat',
   '/central/v1/nodes',
+  '/central/v1/switch',
   '/central/v1/health',
   '/central/v1/status',
   '/central/',
@@ -43,10 +57,16 @@ const EXPECTED_METHOD: Readonly<Record<string, string>> = {
   '/central/v1/register': 'POST',
   '/central/v1/heartbeat': 'POST',
   '/central/v1/nodes': 'GET',
+  '/central/v1/switch': 'POST',
   '/central/v1/health': 'GET',
   '/central/v1/status': 'GET',
   '/central/': 'GET',
 }
+
+/** The 401 body when a `/h/` request has no valid marker: it tells a person what to do, nothing else (§5.8). */
+const NO_MARKER_MESSAGE = '这个地址需要先从那台主机切换过来：回到任意一台已经打开的节点，再点一次切换。'
+/** The 401 body when a switch grant is unknown, used, or past its minute (§5.8). */
+const BAD_GRANT_MESSAGE = '切换凭据无效或已过期，请回到任意一台已经打开的节点再点一次切换。'
 
 /** One node's facts as returned by `/central/v1/nodes` (§5.4): no ports, no SSH, no token. */
 type NodeListItem = {
@@ -81,11 +101,17 @@ type StatusMeta = {
 export class CentralServer {
   readonly #config: CentralConfig
   readonly #registry: NodeRegistry
+  readonly #grants: SwitchGrants
+  readonly #marker: MarkerSigner
   #http: Server | undefined
+  /** Upgraded sockets, so shutdown can end them instead of waiting for a browser to leave (§5.7). */
+  readonly #upgrades = new Set<Duplex>()
 
   constructor(config: CentralConfig) {
     this.#config = config
     this.#registry = new NodeRegistry(config)
+    this.#grants = new SwitchGrants(config.switchGrantTtlSec)
+    this.#marker = new MarkerSigner(config.sharedToken, config.markerTtlSec)
   }
 
   /** The registry, so tests and the status-page renderer can read what a handler wrote. */
@@ -110,6 +136,15 @@ export class CentralServer {
       const server = createServer((req, res) => {
         void this.handle(req, res)
       })
+      // WebSocket upgrades bypass `createServer`'s request handler; §5.7 forwards
+      // them to the node's real `/api/remote.mux` path, so they get their own route.
+      // Tracked so `close` can end them: `server.close()` alone waits for an open
+      // upgrade forever, and a stop that hangs on a browser tab is not a stop.
+      server.on('upgrade', (req, socket, head) => {
+        this.#upgrades.add(socket)
+        socket.once('close', () => this.#upgrades.delete(socket))
+        void this.handleUpgrade(req, socket, head)
+      })
       server.once('error', reject)
       server.listen(this.#config.listenPort, this.#config.listenHost, () => {
         const address = server.address()
@@ -120,10 +155,12 @@ export class CentralServer {
     })
   }
 
-  /** Stop listening. In-flight requests are allowed to finish. */
+  /** Stop listening. In-flight HTTP requests are allowed to finish; upgrades are ended. */
   close(): Promise<void> {
     const server = this.#http
     if (server === undefined) return Promise.resolve()
+    for (const socket of this.#upgrades) socket.destroy()
+    this.#upgrades.clear()
     return new Promise((resolve, reject) => {
       server.close(error => (error === undefined ? resolve() : reject(error)))
     })
@@ -138,9 +175,10 @@ export class CentralServer {
     const path = url.pathname
     const method = req.method ?? 'GET'
 
-    if (path.startsWith('/h/')) {
-      // §5.7 lands in the next step; for now the prefix exists but does nothing.
-      sendError(res, 501, 'not-implemented')
+    if (path === FORWARD_PREFIX || path.startsWith(`${FORWARD_PREFIX}/`)) {
+      // §5.7: forwarding is the one path family whose own parser must see the raw
+      // request target, because `new URL` would silently collapse `..` segments.
+      await this.handleForward(req, res)
       return
     }
 
@@ -163,6 +201,9 @@ export class CentralServer {
         return
       case '/central/v1/nodes':
         await this.handleNodes(req, res)
+        return
+      case '/central/v1/switch':
+        await this.handleSwitch(req, res)
         return
       case '/central/v1/status':
         await this.handleStatus(req, res)
@@ -263,6 +304,173 @@ export class CentralServer {
       lastHeartbeatAt: record.lastHeartbeatAt ?? null,
     }))
     sendJson(res, 200, { nodes })
+  }
+
+  /**
+   * `POST /central/v1/switch`: mint a one-time grant for one target node (§5.8 rule 1).
+   *
+   * The node that asks has already put the browser through its own admission; the
+   * center cannot see that, so it only checks the shared token, the two ids, and
+   * that the target is a node this process knows. The grant is bound to the target
+   * and valid for the configured minute, nothing more.
+   */
+  async handleSwitch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await this.readJsonBody(req, res)
+    if (body === undefined) return
+
+    if (!this.authorize(req, res)) return
+
+    const fields = parseSwitchBody(body)
+    if (fields === undefined) {
+      sendError(res, 400, 'bad-request')
+      return
+    }
+    if (this.#registry.get(fields.toNodeId) === undefined) {
+      sendError(res, 404, 'unknown-node')
+      return
+    }
+
+    const issued = this.#grants.issue(fields.toNodeId, this.now())
+    sendJson(res, 200, { toNodeId: issued.toNodeId, grant: issued.grant, expiresAt: issued.expiresAt })
+  }
+
+  /**
+   * `GET|POST ... /h/<id>/...`: forward one request to a node (§5.7).
+   *
+   * The order of the checks is the order §5.7 and §5.8 require: routing (400/404),
+   * reachability (502), then either a fresh switch grant or the marker cookie. A
+   * request with neither is answered by the center; it never touches the node.
+   */
+  async handleForward(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const route = parseForwardRequest(req.url ?? '/')
+    if (!route.ok) {
+      sendText(res, route.status, route.message)
+      return
+    }
+
+    const record = this.#registry.get(route.nodeId)
+    if (record === undefined) {
+      sendText(res, 404, '没有这台主机')
+      return
+    }
+    if (!this.#registry.isReachable(record, this.now())) {
+      sendText(res, 502, '这台主机没连上')
+      return
+    }
+
+    const grant = new URLSearchParams(searchOf(route.search)).get(SWITCH_QUERY)
+    if (grant !== null) {
+      await this.completeSwitch(req, res, route, record, grant)
+      return
+    }
+
+    const browserCookie = headerString(req.headers.cookie)
+    if (!this.#marker.verify(markerOf(browserCookie), route.nodeId, this.now())) {
+      sendText(res, 401, NO_MARKER_MESSAGE)
+      return
+    }
+
+    await forwardHttp(req, res, {
+      port: record.listenPort,
+      nodeId: record.nodeId,
+      upstreamPath: route.upstreamPath,
+      search: route.search,
+      publicHost: this.#config.publicHost,
+      cookie: browserCookie,
+      refresh: () => this.refreshCookie(record, browserCookie),
+      log: message => this.log(message),
+    })
+  }
+
+  /**
+   * `/h/<id>/` with `Upgrade`: the same checks, then a byte-for-byte tunnel to the
+   * node's upgrade path (§5.7, §3.1 step 6).
+   */
+  async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const route = parseForwardRequest(req.url ?? '/')
+    if (!route.ok) {
+      sendRawText(socket, route.status, route.message)
+      return
+    }
+
+    const record = this.#registry.get(route.nodeId)
+    if (record === undefined) {
+      sendRawText(socket, 404, '没有这台主机')
+      return
+    }
+    if (!this.#registry.isReachable(record, this.now())) {
+      sendRawText(socket, 502, '这台主机没连上')
+      return
+    }
+
+    const browserCookie = headerString(req.headers.cookie)
+    if (!this.#marker.verify(markerOf(browserCookie), route.nodeId, this.now())) {
+      sendRawText(socket, 401, NO_MARKER_MESSAGE)
+      return
+    }
+
+    await forwardUpgrade(req, socket, head, {
+      port: record.listenPort,
+      nodeId: record.nodeId,
+      upstreamPath: route.upstreamPath,
+      search: route.search,
+      publicHost: this.#config.publicHost,
+      cookie: browserCookie,
+      refresh: () => this.refreshCookie(record, browserCookie),
+      log: message => this.log(message),
+    })
+  }
+
+  /**
+   * Redeem a switch grant and turn it into a browser cookie (§5.8 rules 2–4).
+   *
+   * The grant is burned by `consume` whatever the outcome. On success the node's
+   * `Set-Cookie` and a fresh path-limited marker go to the browser in one `303`,
+   * and the address is rewritten without the grant so it never appears in history.
+   */
+  async completeSwitch(
+    req: IncomingMessage,
+    res: ServerResponse,
+    route: { readonly nodeId: string; readonly upstreamPath: string; readonly search: string },
+    record: NodeRecord,
+    grant: string,
+  ): Promise<void> {
+    if (!this.#grants.consume(grant, route.nodeId, this.now())) {
+      sendText(res, 401, BAD_GRANT_MESSAGE)
+      return
+    }
+    const refreshed = await this.refreshCookie(record, headerString(req.headers.cookie))
+    if (!refreshed.ok) {
+      sendText(res, 502, '这台主机没连上')
+      return
+    }
+    res.writeHead(303, {
+      location: locationWithoutSwitch(route),
+      'set-cookie': [...refreshed.setCookie],
+      'cache-control': 'no-store',
+    })
+    res.end()
+  }
+
+  /**
+   * Ask the node for a fresh browser cookie using the launch token in memory and
+   * mint a new marker (§5.8 rule 6). Never called unless a marker was valid.
+   */
+  async refreshCookie(record: NodeRecord, browserCookie: string | undefined): Promise<RefreshOutcome> {
+    const result = await exchangeCookie(record.listenPort, record.launchToken, this.#config.publicHost)
+    if (!result.ok) return { ok: false }
+    const fresh = cookieHeaderFromSetCookie(result.setCookie)
+    const marker = this.#marker.sign(record.nodeId, this.now())
+    return {
+      ok: true,
+      cookie: mergeCookieHeader(browserCookie, fresh),
+      setCookie: [...result.setCookie, this.#marker.cookie(record.nodeId, marker)],
+    }
+  }
+
+  /** One line per notable forwarding event. Never includes a token, grant, or cookie (§9.2). */
+  log(message: string): void {
+    process.stderr.write(`threadharbor-central: ${message}\n`)
   }
 
   /**
@@ -427,6 +635,69 @@ function parseHeartbeatBody(body: unknown): { nodeId: string; launchToken: strin
   const launchToken = record.launchToken
   if (launchToken !== undefined && (typeof launchToken !== 'string' || launchToken.length === 0)) return undefined
   return { nodeId, launchToken }
+}
+
+/** Validate a switch body (§5.8 rule 1): both ids must be names this process could hold. */
+function parseSwitchBody(body: unknown): { fromNodeId: string; toNodeId: string } | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined
+  const record = body as Record<string, unknown>
+  if (!isValidNodeId(record.fromNodeId) || !isValidNodeId(record.toNodeId)) return undefined
+  return { fromNodeId: record.fromNodeId, toNodeId: record.toNodeId }
+}
+
+/** The query part of a raw request target, without its leading `?`. */
+function searchOf(search: string): string {
+  return search.startsWith('?') ? search.slice(1) : search
+}
+
+/** One header value, taking the first when Node reports an array. */
+function headerString(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value
+}
+
+/** The browser's `th_slot` value, if any. */
+function markerOf(cookie: string | undefined): string | undefined {
+  return parseCookieHeader(cookie).get(MARKER_COOKIE_NAME)
+}
+
+/** The same page URL with the one-time `switch` grant removed (§5.8 rule 2, last paragraph). */
+function locationWithoutSwitch(route: { readonly nodeId: string; readonly upstreamPath: string; readonly search: string }): string {
+  const query = new URLSearchParams(searchOf(route.search))
+  query.delete(SWITCH_QUERY)
+  const rest = query.toString()
+  return `${FORWARD_PREFIX}/${route.nodeId}${route.upstreamPath}${rest === '' ? '' : `?${rest}`}`
+}
+
+/** A plain-text response for the forwarding routes. */
+function sendText(res: ServerResponse, status: number, message: string): void {
+  if (res.headersSent) {
+    res.destroy()
+    return
+  }
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(message)
+}
+
+/** A minimal plain-text response written straight to a socket, for upgrade refusals. */
+function sendRawText(socket: Duplex, status: number, message: string): void {
+  if (socket.destroyed) return
+  const length = Buffer.byteLength(message)
+  socket.end(
+    `HTTP/1.1 ${status} ${statusReason(status)}\r\n`
+    + 'content-type: text/plain; charset=utf-8\r\n'
+    + 'cache-control: no-store\r\n'
+    + `content-length: ${length}\r\n`
+    + 'connection: close\r\n\r\n'
+    + message,
+  )
+}
+
+function statusReason(status: number): string {
+  if (status === 400) return 'Bad Request'
+  if (status === 401) return 'Unauthorized'
+  if (status === 404) return 'Not Found'
+  if (status === 502) return 'Bad Gateway'
+  return 'Error'
 }
 
 /** A TCP port number. */
