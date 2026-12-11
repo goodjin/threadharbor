@@ -5,6 +5,9 @@
       "path": "packages/dsh-host-federation"
     },
     {
+      "path": "packages/dsh-central"
+    },
+    {
       "path": "tsconfig.plugin.json"
     }
   ]

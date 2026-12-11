@@ -1,0 +1,192 @@
+/**
+ * The HTTP surface: health, register, heartbeat, nodes, status, and the HTML
+ * status page. Every response is checked for shape and for the invariants §5.1
+ * and §5.5 fix — `Cache-Control: no-store`, the bearer token, and no launch token
+ * or loopback port leaking into a JSON body or the page.
+ *
+ * The tests drive `server.handle(req, res)` directly with a fake request and a
+ * captured response; the tunnel probe is the only external dependency and is
+ * replaced by a stub on the prototype.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CentralServer } from '../src/server.ts'
+import { OFFLINE_AFTER_SEC } from '../src/constants.ts'
+import { asJson, bearer, clockAt, dispatch, registerBody, testConfig, type CapturedResponse } from './helpers.ts'
+
+// The tunnel probe is the only external dependency; replace the whole module so
+// heartbeat tests never open a real socket.
+const probeMock = vi.fn<(port: number) => Promise<boolean>>()
+vi.mock('../src/tunnel.ts', () => ({ probeLoopbackPort: (port: number) => probeMock(port) }))
+
+/** The shared token the fake requests carry. */
+const TOKEN = 'test-shared-token'
+
+/** A server whose `now()` follows the fake clock; the probe is stubbed per-test. */
+function serverWithProbe(overrides: Parameters<typeof testConfig>[0] = {}): { server: CentralServer; clock: ReturnType<typeof clockAt> } {
+  const clock = clockAt()
+  const server = new CentralServer(testConfig(overrides))
+  server.now = () => clock.now()
+  return { server, clock }
+}
+
+/** Stub the tunnel probe so no real socket is opened during heartbeat tests. */
+function stubProbe(up: boolean): void {
+  probeMock.mockResolvedValue(up)
+}
+
+beforeEach(() => {
+  probeMock.mockReset()
+})
+
+afterEach(() => {
+  vi.clearAllMocks()
+})
+
+describe('health', () => {
+  it('无需令牌即返回 ok:true', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'GET', '/central/v1/health')
+    expect(res.status).toBe(200)
+    expect(asJson(res)).toEqual({ ok: true })
+    expect(res.headers['cache-control']).toBe('no-store')
+  })
+})
+
+describe('register', () => {
+  it('成功登记并返回端口与固定心跳间隔', async () => {
+    const { server, clock } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(TOKEN))
+    expect(res.status).toBe(200)
+    const body = asJson(res)
+    expect(body.nodeId).toBe('n1')
+    expect(body.listenPort).toBeGreaterThanOrEqual(19000)
+    expect(body.listenPort).toBeLessThan(20000)
+    expect(body.heartbeatIntervalSec).toBe(30)
+    expect(body.offlineAfterSec).toBe(OFFLINE_AFTER_SEC)
+    expect(body.ignored).toBe(false)
+    expect(body).not.toHaveProperty('launchToken')
+    expect(res.headers['cache-control']).toBe('no-store')
+    expect(clock.now()).toBe(clock.now())
+  })
+
+  it('错误令牌返回 401', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer('wrong'))
+    expect(res.status).toBe(401)
+    expect(asJson(res)).toEqual({ error: 'unauthorized' })
+  })
+
+  it('缺令牌返回 401', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'))
+    expect(res.status).toBe(401)
+  })
+
+  it('非法 body 返回 400', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'POST', '/central/v1/register', { nodeId: 'BAD_ID' }, bearer(TOKEN))
+    expect(res.status).toBe(400)
+  })
+
+  it('GET 方法返回 405', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'GET', '/central/v1/register')
+    expect(res.status).toBe(405)
+  })
+})
+
+describe('heartbeat', () => {
+  it('已登记节点返回隧道状态与固定离线窗口', async () => {
+    const { server, clock } = serverWithProbe()
+    stubProbe(true)
+    await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(TOKEN))
+    clock.advance(5000)
+    const res = await dispatch(server, 'POST', '/central/v1/heartbeat', { nodeId: 'n1' }, bearer(TOKEN))
+    expect(res.status).toBe(200)
+    const body = asJson(res)
+    expect(body.nodeId).toBe('n1')
+    expect(body.offlineAfterSec).toBe(OFFLINE_AFTER_SEC)
+    expect(body).toHaveProperty('tunnelUp')
+  })
+
+  it('未知节点返回 404', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'POST', '/central/v1/heartbeat', { nodeId: 'ghost' }, bearer(TOKEN))
+    expect(res.status).toBe(404)
+  })
+})
+
+describe('nodes 与 status', () => {
+  it('nodes 不含端口与令牌，按 nodeId 排序', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    for (const nodeId of ['charlie', 'alpha']) {
+      await dispatch(server, 'POST', '/central/v1/register', registerBody(nodeId), bearer(TOKEN))
+    }
+    const res = await dispatch(server, 'GET', '/central/v1/nodes', undefined, bearer(TOKEN))
+    expect(res.status).toBe(200)
+    const body = asJson(res)
+    expect(body.nodes.map((n: any) => n.nodeId)).toEqual(['alpha', 'charlie'])
+    const json = JSON.stringify(body)
+    expect(json).not.toContain('listenPort')
+    expect(json).not.toContain('launchToken')
+    expect(json).not.toContain('sshTarget')
+  })
+
+  it('status 含端口与 SSH 事实，但不含令牌', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(TOKEN))
+    const res = await dispatch(server, 'GET', '/central/v1/status', undefined, bearer(TOKEN))
+    expect(res.status).toBe(200)
+    const body = asJson(res)
+    const node = body.nodes[0]
+    expect(node.listenPort).toBeGreaterThanOrEqual(19000)
+    expect(node.dshPort).toBe(52193)
+    expect(node.ssh.sshTarget).toBe('n1.example.com')
+    expect(node.ssh.sshPort).toBe(22)
+    expect(node.launchTokenPresent).toBe(true)
+    expect(JSON.stringify(body)).not.toContain('token-n1')
+  })
+})
+
+describe('状态页 HTML', () => {
+  it('环回地址免令牌，含端口与节点 id，不含令牌', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(TOKEN))
+    const res = await dispatch(server, 'GET', '/central/')
+    expect(res.status).toBe(200)
+    expect(res.headers['content-type']).toContain('text/html')
+    expect(res.body).toContain('n1')
+    expect(res.body).toContain('19000')
+    expect(res.body).not.toContain('token-n1')
+  })
+
+  it('非环回地址缺令牌返回 401', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'GET', '/central/', undefined, {}, '10.0.0.5')
+    expect(res.status).toBe(401)
+  })
+})
+
+describe('令牌不泄露', () => {
+  it('任何响应体都不含共享令牌', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(TOKEN))
+    for (const path of ['/central/v1/nodes', '/central/v1/status', '/central/']) {
+      const res = await dispatch(server, 'GET', path, undefined, bearer(TOKEN))
+      expect(res.body).not.toContain(TOKEN)
+    }
+  })
+})

@@ -1,0 +1,5 @@
+# 编译产物：tsc -b 的输出目录（outDir），与仓库根的 /packages/*\/lib/ 同理不入库。
+/dist/
+
+# tsc -b 增量编译状态文件，与 /dist/ 同理不入库。
+/tsconfig.tsbuildinfo
