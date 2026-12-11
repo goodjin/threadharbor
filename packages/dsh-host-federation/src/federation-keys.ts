@@ -1,16 +1,28 @@
 /**
- * The wires between a browser's host list and the host-side federation entry.
+ * The browser side of the central node's pairing surface.
  *
- * Kept pure and free of node imports: the browser announces its identity and
- * reads the same keys through the settings channel, while the host entry uses
- * the paths below to accept announces and peer pushes. One module means the
- * two halves cannot drift apart.
+ * Kept pure and free of node imports: the host entry (./central-node) uses
+ * these to read the configured access origin and to answer the pairing URL
+ * route, while the browser side (the pairing panel) reads the same key through
+ * the settings channel. One module means the two halves cannot drift apart.
+ *
+ * The host-to-host announce/push/self vocabulary that used to live here went
+ * away with the old mesh federation: the central node now proxies the browser's
+ * calls, and peers no longer push records at each other.
  */
 
-import { normalizeAddress } from './registry.ts'
+/** The federation URL prefix the pairing route hangs off. */
+export const FEDERATION_PREFIX = '/threadharbor/federation'
 
-/** The single self record the host entry maintains; browser-visible JSON. */
-export const HOST_SELF_KEY = 'dsh.host.self'
+/**
+ * Pairing URL for the full DSH UI (not the relay's reduced SPA). It lives
+ * under the federation prefix on purpose: the legacy mobile entry and the
+ * relay still serve `/threadharbor/mobile/pair-url` for their reduced SPA, and
+ * registering the same exact route twice fails the whole plugin. Every host
+ * running the central-node entry serves the path below, so a phone pairs with
+ * one machine and can then switch to any host that machine knows.
+ */
+export const FULL_UI_PAIR_PATH = `${FEDERATION_PREFIX}/pair-url`
 
 /**
  * The origin peers (and phones) should use for this machine, when the origin
@@ -18,75 +30,7 @@ export const HOST_SELF_KEY = 'dsh.host.self'
  */
 export const HOST_ACCESS_ORIGIN_KEY = 'dsh.host.accessOrigin'
 
-export const FEDERATION_PREFIX = '/threadharbor/federation'
-
-/** The browser tells its host who it is; the host mints the launch URL. */
-export const FEDERATION_ANNOUNCE_PATH = `${FEDERATION_PREFIX}/announce`
-
-/** A peer host pushes its self record and registry here. */
-export const FEDERATION_PUSH_PATH = `${FEDERATION_PREFIX}/push`
-
-/**
- * Pairing URL for the full DSH UI (not the relay's reduced SPA). It lives
- * under the federation prefix on purpose: the legacy mobile entry and the
- * relay still serve `/threadharbor/mobile/pair-url` for their reduced SPA, and
- * registering the same exact route twice fails the whole plugin. Every host
- * running this federation entry serves the path below, so a phone pairs with
- * one machine and can then switch to any host that machine knows.
- */
-export const FULL_UI_PAIR_PATH = `${FEDERATION_PREFIX}/pair-url`
-
-/** One host's own claim: who it is, where it lives, and its launch token URL. */
-export type HostSelfRecord = {
-  readonly hostId: string
-  readonly hostTitle: string
-  readonly address: string
-  readonly launchUrl: string
-  readonly announcedAt: number
-}
-
-/**
- * What a peer pushes: its own record (authoritative for that hostId) plus the
- * registry it knows. Registry entries without a launch URL are not propagated:
- * a peer cannot open them, so they would only be inventory clutter.
- */
-export type FederationPush = {
-  readonly self: HostSelfRecord
-  readonly hosts: readonly unknown[]
-}
-
-/** Parse a stored or received self record; anything inconsistent drops whole. */
-export function parseSelfRecord(value: unknown): HostSelfRecord | undefined {
-  if (typeof value !== 'object' || value === null) return undefined
-  const record = value as Record<string, unknown>
-  const hostId = nonEmpty(record['hostId'])
-  const address = nonEmpty(record['address'])
-  const launchUrl = nonEmpty(record['launchUrl'])
-  if (hostId === undefined || address === undefined || launchUrl === undefined) return undefined
-  const normalized = normalizeAddress(address)
-  if (!normalized.ok) return undefined
-  let launch: URL
-  try {
-    launch = new URL(launchUrl)
-  } catch {
-    return undefined
-  }
-  if (launch.origin !== normalized.origin) return undefined
-  if (launch.searchParams.get('token') === null || launch.searchParams.get('token') === '') return undefined
-  const hostTitle = typeof record['hostTitle'] === 'string' && record['hostTitle'].trim() !== ''
-    ? record['hostTitle'].trim()
-    : hostId
-  const announcedAt = typeof record['announcedAt'] === 'number' && Number.isFinite(record['announcedAt'])
-    ? record['announcedAt']
-    : 0
-  return { hostId, hostTitle, address: normalized.origin, launchUrl, announcedAt }
-}
-
-/**
- * An origin the operator configured for outside access. Only the origin is
- * kept: a path would make the minted launch URL land somewhere else than the
- * DSH index, and the token exchange only happens at the root.
- */
+/** An origin the operator configured for outside access. Only the origin is kept: a path would make the minted pairing URL land somewhere else than the DSH index, and the token exchange only happens at the root. */
 export type AccessOriginProblem = 'empty' | 'syntax' | 'protocol' | 'credentials'
 
 export function normalizeAccessOrigin(
@@ -137,8 +81,4 @@ export function isLoopbackOrigin(origin: string): boolean {
 function headerString(value: string | string[] | undefined): string | undefined {
   if (Array.isArray(value)) return value[0]
   return value
-}
-
-function nonEmpty(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }

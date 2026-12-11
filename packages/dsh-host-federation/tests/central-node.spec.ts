@@ -1,0 +1,666 @@
+/**
+ * 节点宿主插件：登记 body、心跳、五条同源代理与连接页拼装。
+ *
+ * 全部走真实 HTTP 语义：假的中心是本地 http 服务，假 connection 只提供
+ * 准入、带令牌入口与可信主机；设置服务是一份内存文档。没有真中心、没有
+ * 真令牌、没有真 SSH。
+ */
+
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { Readable } from 'node:stream'
+import { afterEach, describe, expect, it } from 'vitest'
+import { apply, createCentralNode, type Config } from '../src/central-node.ts'
+import {
+  CENTRAL_CONNECT_PATH,
+  CENTRAL_LEGACY_CLEANUP_PATH,
+  CENTRAL_NODES_PATH,
+  CENTRAL_SWITCH_PATH,
+  CENTRAL_TUNNEL_PATH,
+  CENTRAL_SSH_KEY,
+  CENTRAL_TITLE_KEY,
+} from '../src/central-keys.ts'
+import { FULL_UI_PAIR_PATH, HOST_ACCESS_ORIGIN_KEY } from '../src/federation-keys.ts'
+import { launchdPlist, systemdUnit, tunnelCommand, LAUNCHD_PLIST_PATH, SYSTEMD_UNIT_PATH } from '../src/central-command.ts'
+
+type Seen = {
+  readonly method: string
+  readonly path: string
+  readonly headers: Record<string, string | string[] | undefined>
+  readonly body: unknown
+}
+
+type Central = {
+  readonly origin: string
+  readonly seen: Seen[]
+  close(): Promise<void>
+}
+
+const servers: Server[] = []
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => {
+    server.close(() => { resolve() })
+  })))
+})
+
+/** A central stand-in that records every request and answers the §5 shapes. */
+async function createCentral(options: {
+  nodes?: unknown
+  switchPath?: string
+  listenPort?: number
+  tunnelUp?: boolean
+  sharedToken?: string
+} = {}): Promise<Central> {
+  const seen: Seen[] = []
+  const token = options.sharedToken ?? 'shared-secret'
+  let registered = false
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of req) chunks.push(chunk as Buffer)
+    const raw = Buffer.concat(chunks).toString('utf8')
+    let body: unknown
+    try {
+      body = raw === '' ? undefined : JSON.parse(raw)
+    } catch {
+      body = raw
+    }
+    seen.push({ method: req.method ?? '', path: req.url ?? '', headers: req.headers, body })
+    const reply = (status: number, value: unknown): void => {
+      const text = JSON.stringify(value)
+      res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      res.end(text)
+    }
+    if (req.headers.authorization !== `Bearer ${token}`) return reply(401, { error: 'unauthorized' })
+    if (req.method === 'POST' && req.url === '/central/v1/register') {
+      const record = typeof body === 'object' && body !== null ? body as Record<string, unknown> : {}
+      const ssh = typeof record['ssh'] === 'object' && record['ssh'] !== null ? record['ssh'] as Record<string, unknown> : {}
+      if (typeof record['nodeId'] !== 'string' || typeof ssh['target'] !== 'string' || ssh['target'] === ''
+        || typeof ssh['user'] !== 'string' || ssh['user'] === '') {
+        return reply(400, { error: 'bad-request' })
+      }
+      registered = true
+      return reply(200, {
+        nodeId: record['nodeId'],
+        listenPort: options.listenPort ?? 19_000,
+        heartbeatIntervalSec: 30,
+        offlineAfterSec: 90,
+        ignored: false,
+      })
+    }
+    if (req.method === 'POST' && req.url === '/central/v1/heartbeat') {
+      if (!registered) return reply(404, { error: 'unknown-node' })
+      return reply(200, {
+        nodeId: (body as Record<string, unknown>)['nodeId'],
+        listenPort: options.listenPort ?? 19_000,
+        tunnelUp: options.tunnelUp ?? true,
+        offlineAfterSec: 90,
+      })
+    }
+    if (req.method === 'GET' && req.url === '/central/v1/nodes') {
+      return reply(200, options.nodes ?? {
+        nodes: [{
+          nodeId: 'macbook',
+          title: '工作室主机',
+          online: true,
+          tunnelUp: true,
+          lastHeartbeatAt: 1_700_000_000_000,
+          // 中心多给的字段：代理要说「不认识就删」。
+          listenPort: 19_000,
+          ssh: { target: 'harbor.example.com', user: 'tunnel' },
+          launchTokenPresent: true,
+        }],
+        extra: 'drop-me',
+      })
+    }
+    if (req.method === 'POST' && req.url === '/central/v1/switch') {
+      return reply(200, { path: options.switchPath ?? '/h/macbook/?switch=one-shot', ignored: 'drop-me' })
+    }
+    return reply(404, { error: 'not-found' })
+  })
+  servers.push(server)
+  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve) })
+  const address = server.address() as AddressInfo
+  return {
+    origin: `http://127.0.0.1:${String(address.port)}`,
+    seen,
+    close: () => new Promise<void>(resolve => { server.close(() => { resolve() }) }),
+  }
+}
+
+type SettingsHarness = {
+  data: Map<string, string>
+  mutateCalls: Array<{ ops: readonly unknown[]; revision: number | undefined }>
+  face: {
+    describe(): Promise<unknown>
+    mutate(ns: string, ops: readonly unknown[], revision?: number): Promise<unknown>
+  }
+}
+
+function createSettings(initial: Record<string, string>): SettingsHarness {
+  const data = new Map(Object.entries(initial))
+  const mutateCalls: Array<{ ops: readonly unknown[]; revision: number | undefined }> = []
+  let revision = 1
+  return {
+    data,
+    mutateCalls,
+    face: {
+      describe: async () => [{
+        ns: 'threadharbor-host-store',
+        value: { data: Object.fromEntries(data) },
+        revision,
+      }],
+      mutate: async (_ns: string, ops: readonly unknown[], expectedRevision?: number) => {
+        mutateCalls.push({ ops, revision: expectedRevision })
+        for (const raw of ops) {
+          const op = raw as { op?: string; path?: unknown; value?: unknown }
+          if (!Array.isArray(op.path) || op.path[0] !== 'data' || typeof op.path[1] !== 'string') continue
+          if (op.op === 'set' && typeof op.value === 'string') data.set(op.path[1], op.value)
+          if (op.op === 'unset') data.delete(op.path[1])
+        }
+        revision += 1
+        return {}
+      },
+    },
+  }
+}
+
+type ConnectionHarness = {
+  admit(req: IncomingMessage): { peer: unknown } | { rejection: 401 | 403 }
+  authenticatedUrl(baseUrl: string): string
+  trustedHosts?: readonly string[]
+}
+
+function createConnection(options: { trustedHosts?: readonly string[]; token?: string; reject?: 401 } = {}): ConnectionHarness {
+  return {
+    admit: () => (options.reject === undefined ? { peer: {} } : { rejection: options.reject }),
+    authenticatedUrl: (baseUrl: string) => `${baseUrl}?token=${options.token ?? 'launch-token-1'}`,
+    ...(options.trustedHosts === undefined ? {} : { trustedHosts: options.trustedHosts }),
+  }
+}
+
+function configFor(origin: string): Config {
+  return {
+    centralBaseUrl: origin,
+    sharedToken: 'shared-secret',
+    nodeId: 'macbook',
+    dshPort: 3080,
+  }
+}
+
+const fullSettings = (): Record<string, string> => ({
+  [CENTRAL_TITLE_KEY]: '工作室主机',
+  [CENTRAL_SSH_KEY]: JSON.stringify({
+    target: 'harbor.example.com',
+    port: 2222,
+    user: 'tunnel',
+    identityFile: '~/.ssh/id_ed25519',
+    proxyJump: 'bastion',
+  }),
+})
+
+type Reply = { status: number; body: string; headers: Record<string, unknown> }
+
+/** Invoke one runtime handler the way webServer would. */
+async function invoke(
+  handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
+  method: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+): Promise<Reply> {
+  const payload = body === undefined ? '' : JSON.stringify(body)
+  const req = Object.assign(Readable.from([Buffer.from(payload)]), {
+    method,
+    headers: { host: '127.0.0.1:3080', ...headers },
+    socket: { encrypted: false },
+  }) as unknown as IncomingMessage
+  const chunks: Buffer[] = []
+  const reply: Reply = { status: 0, body: '', headers: {} }
+  const res = {
+    writeHead(status: number, outgoing: Record<string, unknown> = {}) {
+      reply.status = status
+      reply.headers = outgoing
+      return res
+    },
+    end(data?: string) {
+      if (data !== undefined) chunks.push(Buffer.from(data))
+    },
+  } as unknown as ServerResponse
+  await handler(req, res)
+  reply.body = Buffer.concat(chunks).toString('utf8')
+  return reply
+}
+
+const jsonBody = (reply: Reply): unknown => JSON.parse(reply.body)
+
+describe('登记与心跳', () => {
+  it('登记 body 形状：id/标题/端口/启动令牌/ssh 事实，启动令牌取自带令牌入口', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: ['harbor.example.com'] }),
+      intervalMs: 5,
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      const register = central.seen.find(entry => entry.path === '/central/v1/register')
+      expect(register?.method).toBe('POST')
+      expect(register?.headers.authorization).toBe('Bearer shared-secret')
+      expect(register?.body).toEqual({
+        nodeId: 'macbook',
+        title: '工作室主机',
+        dshPort: 3080,
+        launchToken: 'launch-token-1',
+        ssh: {
+          target: 'harbor.example.com',
+          port: 2222,
+          user: 'tunnel',
+          identityFile: '~/.ssh/id_ed25519',
+          proxyJump: 'bastion',
+        },
+      })
+      expect(runtime.state().listenPort).toBe(19_000)
+      expect(runtime.state().registrationError).toBeUndefined()
+
+      // 第二次：同一令牌，心跳不再重复送 launchToken（设计 §5.3）。
+      await runtime.tick()
+      const heartbeat = central.seen.find(entry => entry.path === '/central/v1/heartbeat')
+      expect(heartbeat?.body).toEqual({ nodeId: 'macbook' })
+      expect(runtime.state().tunnelUp).toBe(true)
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('共享令牌与启动令牌都不写进设置字典', async () => {
+    const central = await createCentral()
+    const initial = fullSettings()
+    const settings = createSettings(initial)
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: ['harbor.example.com'] }),
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      await runtime.tick()
+      expect(Object.fromEntries(settings.data)).toEqual(initial)
+      const stored = JSON.stringify(Object.fromEntries(settings.data))
+      expect(stored).not.toContain('shared-secret')
+      expect(stored).not.toContain('launch-token-1')
+      expect(settings.mutateCalls).toEqual([])
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('登记被 400 拒掉时不崩，错误留给连接页', async () => {
+    const central = await createCentral()
+    const settings = createSettings({ [CENTRAL_TITLE_KEY]: '无 SSH 事实' })
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: ['harbor.example.com'] }),
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      expect(runtime.state().listenPort).toBeUndefined()
+      expect(runtime.state().registrationError).toBe('bad-request')
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+})
+
+describe('同源代理', () => {
+  it('节点列表：只回认识的字段，并补 pageNodeId', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleNodes, 'GET')
+      expect(reply.status).toBe(200)
+      expect(reply.headers['cache-control']).toBe('no-store')
+      expect(jsonBody(reply)).toEqual({
+        nodes: [{
+          nodeId: 'macbook',
+          title: '工作室主机',
+          online: true,
+          tunnelUp: true,
+          lastHeartbeatAt: 1_700_000_000_000,
+        }],
+        pageNodeId: 'macbook',
+      })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('切换：浏览器仍发 { nodeId }，转中心发 { fromNodeId, toNodeId }，应答只回 { path }', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleSwitch, 'POST', { nodeId: 'remote' })
+      expect(reply.status).toBe(200)
+      expect(jsonBody(reply)).toEqual({ path: '/h/macbook/?switch=one-shot' })
+      const forwarded = central.seen.find(entry => entry.path === '/central/v1/switch')
+      expect(forwarded?.body).toEqual({ fromNodeId: 'macbook', toNodeId: 'remote' })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('隧道探测：回最近一次心跳的 tunnelUp；没心跳过就是 null', async () => {
+    const central = await createCentral({ tunnelUp: false })
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      expect(jsonBody(await invoke(runtime.handleTunnel, 'GET'))).toEqual({ tunnelUp: null })
+      await runtime.tick()
+      await runtime.tick()
+      expect(jsonBody(await invoke(runtime.handleTunnel, 'GET'))).toEqual({ tunnelUp: false })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('浏览器未过准入时拒绝，不转发中心', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ reject: 401 }),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleNodes, 'GET')
+      expect(reply.status).toBe(401)
+      expect(central.seen).toEqual([])
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+})
+
+describe('连接页', () => {
+  it('缺项补齐后给命令：含 proxyJump、私钥、SSH 端口与两端端口', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      // 可信主机按「主机:端口」匹配中心地址，模拟 --trusted-host 已带上。
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      await runtime.tick()
+      const data = jsonBody(await invoke(runtime.handleConnect, 'GET')) as Record<string, unknown>
+      expect(data['ready']).toBe(true)
+      expect(data['missing']).toEqual([])
+      expect(data['listenPort']).toBe(19_000)
+      expect(data['tunnelUp']).toBe(true)
+      const command = data['command'] as string
+      expect(command).toContain('-J bastion')
+      expect(command).toContain('-i ~/.ssh/id_ed25519')
+      expect(command).toContain('-p 2222')
+      expect(command).toContain('-R 127.0.0.1:19000:127.0.0.1:3080')
+      expect(command).toContain('tunnel@harbor.example.com')
+      if (process.platform === 'linux') {
+        const unit = data['systemd'] as { path: string; content: string }
+        expect(unit.path).toBe(SYSTEMD_UNIT_PATH)
+        expect(unit.content).toContain('ExecStart=/usr/bin/ssh -N -T')
+      } else if (process.platform === 'darwin') {
+        const plist = data['launchd'] as { path: string; content: string }
+        expect(plist.path).toBe(LAUNCHD_PLIST_PATH)
+        expect(plist.content).toContain('<string>com.threadharbor.tunnel</string>')
+        expect(plist.content).toContain('<string>127.0.0.1:19000:127.0.0.1:3080</string>')
+      }
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('缺显示名、SSH 事实、中心端口、可信主机时逐项列出，不给命令', async () => {
+    const central = await createCentral()
+    const settings = createSettings({})
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: ['other.example.com'] }),
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      const data = jsonBody(await invoke(runtime.handleConnect, 'GET')) as {
+        ready: boolean
+        missing: Array<{ key: string; where: string }>
+        command?: string
+      }
+      expect(data.ready).toBe(false)
+      expect(data.missing.map(entry => entry.key).sort()).toEqual([
+        'listenPort',
+        'sshTarget',
+        'sshUser',
+        'title',
+        'trustedHost',
+      ])
+      expect(data.command).toBeUndefined()
+      const listenPort = data.missing.find(entry => entry.key === 'listenPort')
+      expect(listenPort?.where).toContain('bad-request')
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('命令与系统服务文本：systemd 与 launchd 都按 §8.2–§8.4 拼装', () => {
+    const facts = {
+      listenPort: 19_000,
+      dshPort: 3080,
+      ssh: {
+        target: 'harbor.example.com',
+        port: 2222,
+        user: 'tunnel',
+        identityFile: '/home/good/.ssh/id_ed25519',
+        proxyJump: 'bastion',
+      },
+    }
+    const command = tunnelCommand(facts)
+    expect(command).toContain('while true; do')
+    expect(command).toContain('-o ExitOnForwardFailure=yes')
+    expect(command).toContain('-J bastion')
+    expect(command).toContain('-i /home/good/.ssh/id_ed25519')
+    expect(command).toContain('-p 2222')
+    expect(command).toContain('-R 127.0.0.1:19000:127.0.0.1:3080')
+    expect(command).toContain('tunnel@harbor.example.com')
+
+    const unit = systemdUnit(facts, 'good')
+    expect(unit).toContain('User=good')
+    expect(unit).toContain('ExecStart=/usr/bin/ssh -N -T')
+    expect(unit).toContain('-R 127.0.0.1:19000:127.0.0.1:3080')
+
+    const plist = launchdPlist(facts)
+    expect(plist).toContain('<string>/usr/bin/ssh</string>')
+    expect(plist).toContain('<string>-J</string>')
+    expect(plist).toContain('<string>bastion</string>')
+    expect(plist).toContain('<string>-i</string>')
+    expect(plist).toContain('<string>/home/good/.ssh/id_ed25519</string>')
+    expect(plist).toContain('<string>tunnel@harbor.example.com</string>')
+  })
+
+  it('没有私钥路径时命令里不写 -i', () => {
+    const command = tunnelCommand({
+      listenPort: 19_001,
+      dshPort: 3080,
+      ssh: { target: 'harbor.example.com', user: 'tunnel' },
+    })
+    expect(command).not.toContain('-i ')
+    expect(command).toContain('-p 22')
+  })
+})
+
+describe('旧键清理', () => {
+  it('只删清单里的七个键，保留 accessOrigin 与新键', async () => {
+    const central = await createCentral()
+    const legacy: Record<string, string> = {
+      'dsh.host.registry': '[]',
+      'dsh.host.identity': '{}',
+      'dsh.host.self': '{}',
+      'dsh.tailscale.peers': '[]',
+      'dsh.tailscale.refresh': '1',
+      'dsh.tailscale.refreshed': '2',
+      'dsh.tailscale.error': 'boom',
+    }
+    const settings = createSettings({
+      ...legacy,
+      ...fullSettings(),
+      'dsh.host.accessOrigin': 'https://mac.example.ts.net',
+    })
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleLegacyCleanup, 'POST')
+      expect(reply.status).toBe(200)
+      expect(jsonBody(reply)).toEqual({ removed: Object.keys(legacy) })
+      expect(Object.fromEntries(settings.data)).toEqual({
+        ...fullSettings(),
+        'dsh.host.accessOrigin': 'https://mac.example.ts.net',
+      })
+      const ops = settings.mutateCalls[0]?.ops as Array<{ op: string; path: string[] }>
+      expect(ops.every(op => op.op === 'unset' && op.path[0] === 'data')).toBe(true)
+      expect(ops.map(op => op.path[1])).toEqual(Object.keys(legacy))
+
+      // 再点一次：没有可删的，不再写文档。
+      const again = await invoke(runtime.handleLegacyCleanup, 'POST')
+      expect(jsonBody(again)).toEqual({ removed: [] })
+      expect(settings.mutateCalls).toHaveLength(1)
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+})
+
+describe('手机配对网址', () => {
+  it('按请求来源铸完整界面的带令牌网址，本机来源标出 loopback', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handlePairUrl, 'GET', undefined, { host: '127.0.0.1:3080' })
+      expect(reply.status).toBe(200)
+      expect(jsonBody(reply)).toEqual({
+        url: 'http://127.0.0.1:3080/?token=launch-token-1',
+        origin: 'http://127.0.0.1:3080',
+        loopback: true,
+      })
+      expect(reply.headers['cache-control']).toBe('no-store')
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('配了对外访问地址时配对网址用那个源，loopback 为假', async () => {
+    const central = await createCentral()
+    const settings = createSettings({ ...fullSettings(), [HOST_ACCESS_ORIGIN_KEY]: 'https://mac1.example.ts.net' })
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handlePairUrl, 'GET', undefined, { host: 'localhost:3080' })
+      expect(jsonBody(reply)).toEqual({
+        url: 'https://mac1.example.ts.net/?token=launch-token-1',
+        origin: 'https://mac1.example.ts.net',
+        loopback: false,
+      })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+})
+
+describe('组合行接线', () => {
+  it('apply 挂上六条精确同源路由，并在清理时停掉心跳', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const routes = new Map<string, string>()
+    const disposers: Array<() => void> = []
+    const ctx = {
+      effect(run: () => unknown) {
+        const dispose = run()
+        if (typeof dispose === 'function') disposers.push(dispose as () => void)
+      },
+      webServer: {
+        register(route: { kind: string; path: string }) {
+          routes.set(route.path, route.kind)
+          return () => { routes.delete(route.path) }
+        },
+      },
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      inject(names: readonly string[], run: (child: unknown) => void) {
+        if (names.includes('settings')) run({ settings: settings.face })
+      },
+    }
+    try {
+      apply(ctx, configFor(central.origin))
+      expect([...routes.keys()].sort()).toEqual([
+        CENTRAL_NODES_PATH,
+        CENTRAL_SWITCH_PATH,
+        CENTRAL_TUNNEL_PATH,
+        CENTRAL_CONNECT_PATH,
+        CENTRAL_LEGACY_CLEANUP_PATH,
+        FULL_UI_PAIR_PATH,
+      ].sort())
+      expect([...routes.values()].every(kind => kind === 'exact')).toBe(true)
+    } finally {
+      for (const dispose of disposers.reverse()) dispose()
+      await central.close()
+    }
+  })
+})

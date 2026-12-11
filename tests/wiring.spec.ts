@@ -70,15 +70,18 @@ function compositionSpecifiers(): string[] {
  * just the bug it is meant to describe, given a longer life.
  */
 const KNOWN_UNWIRED: Readonly<Record<string, string>> = {
-  // 这四个模块是浏览器侧库：真正的消费者是本仓并入的联邦 UI bundle
+  // 这些模块是浏览器侧库：真正的消费者是本仓并入的联邦 UI bundle
   // （src/client/index.ts，原 goodjin/dsh-client，2026-11 并入）。宿主侧的
-  // 五个挂载入口都不引它们；静态扫描只跟 @goodjin2/dsh-host-federation 的组合
-  // 行，走不到 client bundle 的 import 图，所以它们仍登记为「宿主侧到不了」。
-  // 清除条件：client bundle 不再引用对应导出时，把模块与 re-export 一起删掉。
-  'packages/dsh-host-federation/src/channel.ts': '仅由本仓并入的 client bundle（src/client）消费',
-  'packages/dsh-host-federation/src/rollup-view.ts': '仅由本仓并入的 client bundle（src/client）消费',
-  'packages/dsh-host-federation/src/settings.ts': '仅由本仓并入的 client bundle（src/client）消费',
-  'packages/dsh-host-federation/src/workspace-map.ts': '仅由本仓并入的 client bundle（src/client）消费',
+  // 三个挂载入口（host-store、central-node、client）都不直接引它们；它们只
+  // 从包根入口（./index.ts，浏览器 bundle 经 exports['.'] 引）出，而静态扫描
+  // 跟的是 @goodjin2/dsh-host-federation 的组合子路径，走不到包根的 import 图，
+  // 所以仍登记为「宿主侧到不了」。清除条件：client bundle 不再引用对应导出时，
+  // 把模块与 re-export 一起删掉。
+  'packages/dsh-host-federation/src/identity.ts': '仅由本仓并入的 client bundle（src/client）经包根入口消费',
+  'packages/dsh-host-federation/src/registry.ts': '仅由本仓并入的 client bundle（src/client）经包根入口消费',
+  'packages/dsh-host-federation/src/remote-report.ts': '仅由本仓并入的 client bundle（src/client）经包根入口消费',
+  'packages/dsh-host-federation/src/settings.ts': '仅由本仓并入的 client bundle（src/client）经包根入口消费',
+  'packages/dsh-host-federation/src/workspace-map.ts': '仅由本仓并入的 client bundle（src/client）经包根入口消费',
 }
 
 function packageExports(pkg: string): Record<string, unknown> {

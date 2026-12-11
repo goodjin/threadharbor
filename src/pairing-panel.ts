@@ -1,7 +1,7 @@
 /**
  * 手机配对 section：桌面侧栏上取「手机配对网址」的那块面板。
  *
- * 数据面只有一条同源 GET（ssh-deploy.ts 是同一个路数：路径字面量 + 裸
+ * 数据面只有一条同源 GET（别的客户端端口也是同一个路数：路径字面量 + 裸
  * fetch，同源默认带上的会话 cookie 就是准入凭证）：宿主的 pair-url 接口
  * 应答 200 `{url, origin, loopback}`，`url` 里铸着进程配对令牌——它只进
  * 这条面板的状态、只画给这个已准入的桌面会话看，从不进日志。`loopback`
@@ -36,7 +36,7 @@ import { NAMESPACE } from './locales.ts'
  */
 export const PAIR_URL_PATH = FULL_UI_PAIR_PATH
 
-/** 侧栏行与主面板共用的 id；主机面板是 threadharbor-rollup，这是第二条。 */
+/** 侧栏行与主面板共用的 id；主机设置节是 threadharbor-hosts，这是第二条。 */
 export const PAIRING_PANEL_ID = 'threadharbor-pairing'
 /** 行序：100 是「各主机」，手机配对跟在它下面。 */
 export const PAIRING_PANEL_ORDER = 101

@@ -14,29 +14,9 @@
       "types": "./src/host-store.ts",
       "default": "./src/host-store.ts"
     },
-    "./tailscale": {
-      "types": "./src/tailscale.ts",
-      "default": "./src/tailscale.ts"
-    },
-    "./ssh-deploy": {
-      "types": "./src/ssh-deploy.ts",
-      "default": "./src/ssh-deploy.ts"
-    },
-    "./host-gateway": {
-      "types": "./src/host-gateway.ts",
-      "default": "./src/host-gateway.ts"
-    },
-    "./federation-sync": {
-      "types": "./src/federation-sync.ts",
-      "default": "./src/federation-sync.ts"
-    },
-    "./ssh/manager": {
-      "types": "./src/ssh/manager.ts",
-      "default": "./src/ssh/manager.ts"
-    },
-    "./ssh/types": {
-      "types": "./src/ssh/types.ts",
-      "default": "./src/ssh/types.ts"
+    "./central-node": {
+      "types": "./src/central-node.ts",
+      "default": "./src/central-node.ts"
     },
     "./package.json": "./package.json"
   },

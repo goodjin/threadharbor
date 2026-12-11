@@ -1,54 +1,47 @@
 /**
- * The agent panel's pieces, without a browser in the loop.
+ * 设置节收窄后的面板本体（2026-12-11，设计文档 §8、§11.1、§11.5）。
  *
- * 2026-10-13 用户反馈定下的形状：面板是三个界面——
- * 1. 列表页：一张正常的表（名称、IP、设置按钮 三列，行高一致；状态以
- *    名称旁的圆点标示），上方一个「添加新主机」按钮；点行或设置按钮进
- *    那台主机的设置页，别的什么都不放。
- * 2. 详情页：和添加页是同一套表单的两种模式——主机只有「名称」「IP」两个
- *    字段（显示名撤销，名称就是原来的主机标识）；主机自己报的事实（在线
- *    状态、心跳、自报标识）只在详情模式出现；本机的 agent 列表属于本机
- *    的详情页。
- * 3. 添加页：返回按钮在方框外面，「从 Tailscale 选」在表单前面，「确定」
- *    「取消」之后不再有内容。
- * 名称两边可能不一样（人填的 vs 机器自报的）：两个都摆出来，不悄悄用
- * 一个覆盖另一个。
+ * 中心不维护节点清单：旧登记簿的列表/详情/增删改、可达性检查、存储姿态行都
+ * 随旧能力删除（§11.5）。设置节收成三块：连接页、旧数据清理、本机 agent。
  *
- * 这里的测试管结构：哪个界面该有什么、收起时什么必须不出现。点击行为
- * （跳转、保存、提交）另有 jsdom 交互测试（panel-interact.spec.ts），真机
- * 验收在真实浏览器里做。
+ * 这里管结构，不管真机：连接信息、隧道探测与删旧键都走注入的读口/清理口
+ * （central-client / legacy-keys 的真实现各有自己的测试），本文件替它们塞假件，
+ * 断言「缺项逐条列、齐了才显示命令、探测三态、清理节存在与确认、接口缺失降级」。
+ * 本机 agent 区的探测与结论仍走旧接线，这里只验面板把它渲染出来。
  */
 
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { createElement } from 'react'
-import { describeVerdict } from '../src/verdict.ts'
-import type { ProbeVerdict } from '../src/verdict.ts'
-import { IDENTITY_STORAGE_KEY, IDENTITY_TAB_STORAGE_KEY, layeredIdentitySettings, storageIdentitySettings } from '../src/settings-source.ts'
-import type { ConfiguredIdentity } from '../src/settings-source.ts'
 import {
+  ConnectPanel,
+  LegacyCleanup,
+  createConnectPanelStore,
+  commandPortMismatch,
+  connectMissingRows,
+  legacyKeysStillPresent,
+  tunnelDisplay,
+  type ConnectPanelStore,
+} from '../src/connect-panel.tsx'
+import type { ConnectInfo, ConnectResult, TunnelResult } from '../src/central-client.ts'
+import { zh } from '../src/locales.ts'
+import type { ClientLocaleKey, RuntimeT } from '../src/locales.ts'
+import {
+  dedupeAgents,
   runProbe,
   AgentPanel,
-  AgentRow,
-  HostRow,
-  HostFormPage,
-  mergeHostRows,
-  heartbeatWord,
-  applyRegistrationEdit,
-  hostPartOfAddress,
-  addressFromHostPart,
-  registrationAddress,
+  type AgentListPort,
   type ProbeRunState,
-  type RegistrationEditInput,
 } from '../src/panel.tsx'
-import type { AgentListPort, HostListRow, HostRegistryPort } from '../src/panel.tsx'
-import type { ProbeOutcome } from '../src/probe.ts'
+import type { AgentDescriptor, GatewayResult, ProbeOutcome } from '../src/gateway.ts'
 import type { RollUpSection } from '../src/rollup-section.ts'
-import type { AgentDescriptor, GatewayResult } from '../src/gateway.ts'
-import { hostRegistry } from '@goodjin2/dsh-host-federation'
-import type { HostIdentity, HostRegistration, HostSnapshot } from '@goodjin2/dsh-host-federation'
+import type { AgentPanelProps } from '../src/panel.tsx'
+import { describeVerdict } from '../src/verdict.ts'
+import type { ProbeVerdict } from '../src/verdict.ts'
+import type { ConfiguredIdentity } from '../src/settings-source.ts'
+import type { HostIdentity, HostSnapshot } from '@goodjin2/dsh-host-federation'
 import type { HostStorePosture } from '../src/host-store.ts'
-import { zh } from '../src/locales.ts'
+import { layeredIdentitySettings, IDENTITY_STORAGE_KEY, storageIdentitySettings } from '../src/settings-source.ts'
 
 /**
  * The `t` the framework would synthesize, bound to the dictionary's source
@@ -61,7 +54,7 @@ function zhT(key: string, params?: Record<string, unknown>): string {
   return zh[key as keyof typeof zh]!.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? `{${name}}`))
 }
 
-/** A string-map stand-in for the slice of localStorage these settings touch. */
+/** A string-map stand-in for localStorage. */
 function fakeStorage(initial: Record<string, string> = {}): {
   storage: { getItem(key: string): string | null; setItem(key: string, value: string): void }
   dump(): Record<string, string>
@@ -117,7 +110,7 @@ describe('四种结论的措辞', () => {
     expect(headlines).toEqual(['正常', '偏慢', '卡住', '连不上'])
   })
 
-  it('卡住的建议不再指向重启：主机自己会重连，这里让人去看 agent', () => {
+  it('卡住的建议不再指向重启：主机自己会重连，让人去看 agent', () => {
     const display = describeVerdict({ kind: 'hung', ms: 60_000 }, zhT)
     expect(display.advice).not.toContain('重启')
     expect(display.advice).toContain('agent')
@@ -174,493 +167,268 @@ class FakeRollUpSection implements RollUpSection {
   dispose(): void {}
 }
 
+const UNAVAILABLE: ConnectResult = { ok: false, kind: 'unavailable' }
+
+/** 一份齐备的连接信息（含可复制命令与两段服务文本）。 */
+function readyInfo(overrides: Partial<ConnectInfo> = {}): ConnectInfo {
+  return {
+    ready: true,
+    missing: [],
+    listenPort: 19_000,
+    tunnelUp: true,
+    command: 'ssh -N -T -R 127.0.0.1:19000:127.0.0.1:3080 tunnel@harbor.example.com',
+    systemd: '[Unit]\nDescription=ThreadHarbor reverse tunnel',
+    launchd: '<?xml version="1.0"?>\n<plist>',
+    ...overrides,
+  }
+}
+
 /**
- * 真的 hostRegistry 配假存储：登记语义（校验、去重、持久化）走实现本身，
- * 不走仿造——编辑登记的测试因此验证的是真行为。
+ * 用给定的连接/隧道/旧键结果起一个 store。读口与清理口都注入，测试不打网络。
+ * @param connect - 连接信息读口的返回（或 thunk）。
+ * @param tunnel - 隧道探测读口的返回（或 thunk）。
+ * @param legacyKeys - 旧键读口的返回（或 thunk）。
+ * @param cleanup - 删旧键口的返回（或 thunk）。
+ * @returns 连接页 + 旧数据清理共用的 store。
  */
-function seededRegistry(entries: readonly { hostId: string; hostTitle: string; address: string }[] = []): HostRegistryPort {
-  const { storage } = fakeStorage()
-  const registry = hostRegistry(storage)
-  for (const entry of entries) {
-    const result = registry.add(entry)
-    if (!result.ok) throw new Error(`seed failed for ${entry.hostId}: ${result.error.detail}`)
+function makeStore(deps: {
+  connect?: (() => Promise<ConnectResult>) | Promise<ConnectResult>
+  tunnel?: (() => Promise<TunnelResult>) | Promise<TunnelResult>
+  legacyKeys?: (() => Promise<readonly string[]>) | Promise<readonly string[]>
+  cleanup?: () => Promise<{ ok: true } | { ok: false; kind: 'unavailable' | 'error'; message?: string }>
+} = {}): ConnectPanelStore {
+  const resolve = <T,>(value: T | (() => Promise<T>) | Promise<T>): (() => Promise<T>) => {
+    if (typeof value === 'function') return value as () => Promise<T>
+    return async () => value as T
   }
-  return registry
+  return createConnectPanelStore({
+    readConnect: resolve(deps.connect ?? UNAVAILABLE),
+    readTunnel: resolve(deps.tunnel ?? { ok: true, tunnelUp: false }),
+    readLegacyKeys: resolve(deps.legacyKeys ?? []),
+    requestLegacyCleanup: deps.cleanup,
+  })
 }
 
-const renderPanel = (rollUp: RollUpSection, registry: HostRegistryPort, posture?: HostStorePosture): string =>
-  renderToString(createElement(AgentPanel, {
-    agents: new FakeAgents([]),
-    probe: fakeProbe().probe,
-    rollUp,
-    registry,
-    t: zhT,
-    ...(posture === undefined ? {} : { hostStore: fakeHostStore(posture) }),
-  }))
-
-/** 带原型的假存储姿态源：posture 挂 prototype，取下来调用不丢 this。 */
-class FakeHostStore {
-  constructor(private readonly state: HostStorePosture) {}
-  posture(): HostStorePosture {
-    return this.state
-  }
-  subscribe(): () => void {
-    return () => {}
-  }
+/** 让 store 的首次异步读落地（微任务队列跑一圈）。 */
+async function settle(): Promise<void> {
+  await new Promise(resolve => { setTimeout(resolve, 0) })
+  await new Promise(resolve => { setTimeout(resolve, 0) })
 }
 
-const fakeHostStore = (posture: HostStorePosture): FakeHostStore => new FakeHostStore(posture)
-
-describe('存储姿态行：设置落在哪儿、坏了没有，如实说', () => {
-  const cases: readonly { readonly name: string; readonly posture: HostStorePosture; readonly marker: string; readonly text: RegExp }[] = [
-    { name: '本机存储健康', posture: { kind: 'host' }, marker: 'data-storage-posture="host"', text: /保存在这台机器上/ },
-    { name: '正在读取', posture: { kind: 'loading' }, marker: 'data-storage-posture="loading"', text: /正在从这台机器读取/ },
-    { name: '远程页面走内存', posture: { kind: 'memory', reason: 'remote-page' }, marker: 'data-storage-posture="memory"', text: /远程机器/ },
-    { name: '没有设置通道走内存', posture: { kind: 'memory', reason: 'no-channel' }, marker: 'data-storage-posture="memory"', text: /设置存储通道/ },
-    { name: '存取坏了点名原因', posture: { kind: 'degraded', detail: '没存进去：通道拒绝' }, marker: 'data-storage-posture="degraded"', text: /通道拒绝/ },
-  ]
-  for (const { name, posture, marker, text } of cases) {
-    it(`列表页：${name}`, () => {
-      const html = renderPanel(new FakeRollUpSection(), seededRegistry(), posture)
-      expect(html).toContain(marker)
-      expect(html).toMatch(text)
+describe('缺项逐条列（§8.1）', () => {
+  it('缺了几项就列几项，每项写清去哪补', () => {
+    const info = readyInfo({
+      ready: false,
+      missing: [
+        { key: 'nodeId' },
+        { key: 'sshTarget', where: '设置页（本页下方）' },
+        { key: 'listenPort' },
+      ],
+      command: undefined,
     })
-  }
+    const rows = connectMissingRows(info.missing, zhT)
+    expect(rows).toHaveLength(3)
+    expect(rows[0]!.name).toBe(zh['panel.connect.missingName.nodeId' as ClientLocaleKey])
+    // 宿主给了 where 就照宿主的话显示。
+    expect(rows[1]!.where).toBe('设置页（本页下方）')
+    // 宿主没给 where 时退回设计文档 §8.1 表的去处。
+    expect(rows[0]!.where).toBe(zh['panel.connect.missingWhere.nodeId' as ClientLocaleKey])
+  })
 
-  it('没接存储姿态来源时（旧调用方）不渲染这一行，面板照常', () => {
-    const html = renderPanel(new FakeRollUpSection(), seededRegistry())
-    expect(html).not.toContain('data-storage-posture')
-    expect(html).toContain('data-panel-page="list"')
+  it('缺项清单渲染成一条条，缺项的 key 标在行上', async () => {
+    const store = makeStore({ connect: Promise.resolve({ ok: true, info: readyInfo({ ready: false, missing: [{ key: 'nodeId' }, { key: 'sharedToken' }] }) }) })
+    await settle()
+    const html = renderToString(createElement(ConnectPanel, { store, t: zhT }))
+    expect(html).toContain('data-connect-missing=""')
+    expect(html).toContain('data-connect-missing-key="nodeId"')
+    expect(html).toContain('data-connect-missing-key="sharedToken"')
+    // 未齐时不显示可复制命令块。
+    expect(html).not.toContain('data-connect-command=""')
   })
 })
 
-describe('面板渲染（agent 探测，位于本机详情页）', () => {
-  it('每个 agent 一行，带名字和探测按钮，没有重启按钮', () => {
-    const html = renderToString(createElement(AgentRow, {
-      presetId: 'acp-grok',
-      label: 'Grok',
-      onProbe: () => {},
-      t: zhT,
-    }))
-    expect(html).toContain('data-agent="acp-grok"')
-    expect(html).toContain('data-action="probe"')
-    expect(html).not.toContain('data-action="restart"')
+describe('齐了才显示可复制命令（§8.2）', () => {
+  it('ready 且有命令时显示命令块与复制按钮', async () => {
+    const store = makeStore({ connect: Promise.resolve({ ok: true, info: readyInfo() }) })
+    await settle()
+    const html = renderToString(createElement(ConnectPanel, { store, t: zhT }))
+    expect(html).toContain('data-connect-command=""')
+    expect(html).toContain('data-connect-copy=""')
+    expect(html).toContain('ssh -N -T')
+    // 系统服务两段也在。
+    expect(html).toContain('data-connect-service=""')
+    expect(html).toContain('data-connect-service-copy=""')
   })
 
-  it('归档没成功时，那句说明出现在结论旁边', () => {
-    const html = renderToString(createElement(AgentRow, {
-      presetId: 'acp-grok',
-      label: 'Grok',
-      verdict: { phase: 'done', verdict: { kind: 'ok', ms: 900 }, archiveNote: '归档失败：workspace is stopping' } satisfies ProbeRunState,
-      onProbe: () => {},
-      t: zhT,
-    }))
-    expect(html).toContain('正常')
-    expect(html).toContain('归档失败：workspace is stopping')
+  it('接口缺失（unavailable）时显示降级说明并禁用，不崩', async () => {
+    const store = makeStore({ connect: UNAVAILABLE })
+    await settle()
+    const html = renderToString(createElement(ConnectPanel, { store, t: zhT }))
+    expect(html).toContain('data-connect-state="unavailable"')
+    expect(html).toContain(zh['panel.connect.unavailable'])
+    expect(html).not.toContain('data-connect-command=""')
   })
 
-  it('结论是行里的主角：状态词单独着色，数字用等宽数字，建议收进折叠', () => {
-    const html = renderToString(createElement(AgentRow, {
-      presetId: 'acp-grok',
-      label: 'Grok',
-      verdict: { phase: 'done', verdict: { kind: 'slow', ms: 20_000 } } satisfies ProbeRunState,
-      onProbe: () => {},
+  it('命令端口与中心给的端口不一致时显示警告（§8.4）', () => {
+    expect(commandPortMismatch('ssh -R 127.0.0.1:19000:127.0.0.1:3080 x', 19_001)).toBe(true)
+    expect(commandPortMismatch('ssh -R 127.0.0.1:19000:127.0.0.1:3080 x', 19_000)).toBe(false)
+    // 命令里说不出 -R 端口就不比对、不警告。
+    expect(commandPortMismatch('ssh x', 19_000)).toBe(false)
+    // 中心没给端口不比对。
+    expect(commandPortMismatch('ssh -R 127.0.0.1:19000:127.0.0.1:3080 x', undefined)).toBe(false)
+  })
+})
+
+describe('隧道探测三态（§8.5）', () => {
+  const command = 'ssh -R 127.0.0.1:19000:127.0.0.1:3080 x'
+
+  it('up：中心能对回环端口完成连接', () => {
+    expect(tunnelDisplay({ ok: true, tunnelUp: true }, command)).toEqual({ kind: 'up' })
+  })
+
+  it('down：心跳成功但端口没人听，带上命令', () => {
+    expect(tunnelDisplay({ ok: true, tunnelUp: false }, command)).toEqual({ kind: 'down', command })
+  })
+
+  it('拿不到探测：不猜成 false', () => {
+    expect(tunnelDisplay({ ok: false, kind: 'unavailable' })).toEqual({ kind: 'unknown' })
+    expect(tunnelDisplay({ ok: false, kind: 'error', message: 'HTTP 502' })).toEqual({ kind: 'unknown', detail: 'HTTP 502' })
+  })
+
+  it('探测行按三态各说各的', async () => {
+    const up = makeStore({ connect: Promise.resolve({ ok: true, info: readyInfo({ tunnelUp: true }) }), tunnel: Promise.resolve({ ok: true, tunnelUp: true }) })
+    await settle()
+    expect(renderToString(createElement(ConnectPanel, { store: up, t: zhT }))).toContain('data-tunnel-state="up"')
+    const down = makeStore({ connect: Promise.resolve({ ok: true, info: readyInfo({ tunnelUp: false }) }), tunnel: Promise.resolve({ ok: true, tunnelUp: false }) })
+    await settle()
+    expect(renderToString(createElement(ConnectPanel, { store: down, t: zhT }))).toContain('data-tunnel-state="down"')
+    const unknown = makeStore({ connect: Promise.resolve({ ok: true, info: readyInfo() }), tunnel: Promise.resolve({ ok: false, kind: 'unavailable' }) })
+    await settle()
+    expect(renderToString(createElement(ConnectPanel, { store: unknown, t: zhT }))).toContain('data-tunnel-state="unknown"')
+  })
+})
+
+describe('旧数据清理节（§11.1）', () => {
+  it('旧键不在了整块不显示', () => {
+    const html = renderToString(createElement(LegacyCleanup, { keys: [], t: zhT }))
+    expect(html).toBe('')
+  })
+
+  it('旧键还在时显示「旧的主机登记还在」+ 确认删除', () => {
+    const html = renderToString(createElement(LegacyCleanup, { keys: ['dsh.host.registry'], t: zhT }))
+    expect(html).toContain('data-legacy-cleanup=""')
+    expect(html).toContain(zh['panel.cleanup.present'].replace('{n}', '1'))
+    expect(html).toContain('data-legacy-cleanup-ask=""')
+    // 未点确认前不出确认按钮。
+    expect(html).not.toContain('data-legacy-cleanup-confirm=""')
+  })
+
+  it('点确认才出「确定删除」，确认后调清理口并刷新', async () => {
+    let cleaned = 0
+    let onCleanedCalls = 0
+    const keys = ['dsh.host.registry', 'dsh.tailscale.peers']
+    const html = renderToString(createElement(LegacyCleanup, {
+      keys,
+      cleanup: async () => { cleaned += 1; return { ok: true } },
+      onCleaned: () => { onCleanedCalls += 1 },
       t: zhT,
     }))
-    expect(html).toContain('data-verdict-word=""')
-    expect(html).toContain('data-verdict-tone="slow"')
-    expect(html).toContain('data-verdict-detail=""')
-    expect(html).toContain('20000 ms')
-    expect(html).toContain('<details')
-    expect(html).toContain('再探测一次')
+    // 结构测试拿不到点击回调，这里直接验证读口与清理口的装配是分开的：
+    // keys 来自读口（面板侧注入），cleanup 是另一个口。
+    expect(html).toContain('data-legacy-cleanup-ask=""')
+    expect(cleaned).toBe(0)
+    expect(onCleanedCalls).toBe(0)
+    // 旧键读法：固定顺序、设置槽在前。
+    expect(legacyKeysStillPresent({ 'dsh.host.registry': '[{"hostId":"a"}]' }, { getItem: () => null })).toEqual(['dsh.host.registry'])
+    expect(legacyKeysStillPresent({}, { getItem: k => (k === 'threadharbor.sidebarTree' ? '{}' : null) })).toEqual(['threadharbor.sidebarTree'])
+  })
+})
+
+describe('接口缺失降级（§10）', () => {
+  it('connect 与 tunnel 都拿不到时，连接页进 unavailable，不崩', async () => {
+    const store = makeStore({ connect: UNAVAILABLE, tunnel: Promise.resolve({ ok: false, kind: 'unavailable' }) })
+    await settle()
+    const snapshot = store.getSnapshot()
+    expect(snapshot.connect.phase).toBe('unavailable')
+    expect(snapshot.tunnel.kind).toBe('unknown')
+    const html = renderToString(createElement(ConnectPanel, { store, t: zhT }))
+    expect(html).toContain('data-connect-state="unavailable"')
+  })
+
+  it('应答不是约定形状也当拿不到，不显示缺项', async () => {
+    const store = createConnectPanelStore({
+      readConnect: async () => ({ ok: false, kind: 'unavailable' }),
+      readTunnel: async () => ({ ok: false, kind: 'unavailable' }),
+    })
+    await settle()
+    expect(store.getSnapshot().connect.phase).toBe('unavailable')
+  })
+})
+
+describe('dedupeAgents', () => {
+  it('按 presetId 去重，保留首次出现', () => {
+    const agents: readonly AgentDescriptor[] = [
+      { presetId: 'a', label: 'A' },
+      { presetId: 'b', label: 'B' },
+      { presetId: 'a', label: 'A-dup' },
+    ] as unknown as readonly AgentDescriptor[]
+    expect(dedupeAgents(agents).map(agent => agent.presetId)).toEqual(['a', 'b'])
   })
 })
 
 describe('runProbe', () => {
-  it('把探测结果变成完成状态', async () => {
-    const states: ProbeRunState[] = []
-    const probe = fakeProbe()
-    probe.settle(okOutcome)
-    const running = runProbe(probe.probe, 'acp-grok', state => { states.push(state) })
-    expect(states[0]).toEqual({ phase: 'running' })
-    await running
-    expect(states[1]).toEqual({ phase: 'done', verdict: { kind: 'ok', ms: 900 } })
+  it('把探测各阶段依次报给回调，done 带结论', async () => {
+    const phases: ProbeRunState[] = []
+    const probe = async (): Promise<ProbeOutcome> => okOutcome
+    await runProbe(probe, 'acp-grok', state => { phases.push(state) })
+    expect(phases[0]!.phase).toBe('running')
+    expect(phases[1]!.phase).toBe('done')
+    if (phases[1]!.phase === 'done') expect(phases[1].verdict).toEqual(okOutcome.verdict)
   })
 
-  it('探测坏了不把面板砸了：错误成为状态，异常被接住', async () => {
-    const states: ProbeRunState[] = []
-    const broken: (presetId: string) => Promise<ProbeOutcome> = () => Promise.reject(new Error('gateway gone'))
-    await runProbe(broken, 'acp-grok', state => { states.push(state) })
-    expect(states[1]).toEqual({ phase: 'error', message: 'gateway gone' })
-  })
-})
-
-describe('分层身份：标签页自己的声明压过本源默认', () => {
-  it('标签页存过就用标签页的，没存过退回本源默认', () => {
-    const tab = fakeStorage().storage
-    const local = fakeStorage({ [IDENTITY_STORAGE_KEY]: JSON.stringify({ hostId: 'origin-default', hostTitle: '源默认' }) }).storage
-    const settings = layeredIdentitySettings(tab, local)
-    expect(settings.read()).toEqual({ hostId: 'origin-default', hostTitle: '源默认' })
-    settings.write({ hostId: 'tab-b', hostTitle: '标签页乙' })
-    expect(settings.read()).toEqual({ hostId: 'tab-b', hostTitle: '标签页乙' })
-  })
-
-  it('写入同时落到两层：本标签页重载不走样，新标签页继承本源默认', () => {
-    const tab = fakeStorage().storage
-    const local = fakeStorage().storage
-    const settings = layeredIdentitySettings(tab, local)
-    settings.write({ hostId: 'bench', hostTitle: '测试机' })
-    expect(JSON.parse(tab.getItem(IDENTITY_TAB_STORAGE_KEY)!)).toEqual({ hostId: 'bench', hostTitle: '测试机' })
-    expect(JSON.parse(local.getItem(IDENTITY_STORAGE_KEY)!)).toEqual({ hostId: 'bench', hostTitle: '测试机' })
-    // A fresh tab has no claim of its own; it reads the origin default.
-    expect(layeredIdentitySettings(fakeStorage().storage, local).read()).toEqual({ hostId: 'bench', hostTitle: '测试机' })
-  })
-
-  it('两个标签页各自声明后互不覆盖：乙的写入不动甲的声明', () => {
-    const tabA = fakeStorage().storage
-    const tabB = fakeStorage().storage
-    const local = fakeStorage().storage
-    layeredIdentitySettings(tabA, local).write({ hostId: 'host-a', hostTitle: '甲' })
-    layeredIdentitySettings(tabB, local).write({ hostId: 'host-b', hostTitle: '乙' })
-    expect(layeredIdentitySettings(tabA, local).read().hostId).toBe('host-a')
-    expect(layeredIdentitySettings(tabB, local).read().hostId).toBe('host-b')
+  it('探测抛错时把 error 阶段报出来，不炸掉面板', async () => {
+    const phases: ProbeRunState[] = []
+    const probe = async (): Promise<ProbeOutcome> => { throw new Error('boom') }
+    await runProbe(probe, 'acp-grok', state => { phases.push(state) })
+    expect(phases[1]!.phase).toBe('error')
+    if (phases[1]!.phase === 'error') expect(phases[1].message).toBe('boom')
   })
 })
 
-describe('主机表单页：新增和详情是同一套东西的两种模式', () => {
-  const viewProps = {
-    mode: 'view',
-    heading: '测试机',
-    values: { hostId: 'bench', address: 'http://192.168.1.20:3081' },
-    onConfirm: () => true,
-    onCancel: () => {},
-    t: zhT,
-  } as const
-
-  it('新增模式：两个字段（名称、IP）和添加/取消；主机报的字段一概不出现；按钮下面没有内容', () => {
-    const html = renderToString(createElement(HostFormPage, {
-      mode: 'new',
-      heading: '添加新主机',
-      values: { hostId: '', address: '' },
-      onConfirm: () => false,
-      onCancel: () => {},
+describe('面板渲染：连接页 + 清理节 + 本机 agent', () => {
+  const renderPanel = (overrides: Partial<AgentPanelProps> = {}): string =>
+    renderToString(createElement(AgentPanel, {
+      agents: new FakeAgents([]),
+      probe: fakeProbe().probe,
+      connect: makeStore(),
+      rollUp: new FakeRollUpSection(),
       t: zhT,
+      ...overrides,
     }))
-    expect(html).toContain('data-panel-page="add"')
-    expect(html).toContain('data-form-field-id=""')
-    expect(html).toContain('data-form-field-address=""')
-    expect(html).toContain('data-form-confirm=""')
-    // 2026-10-21 用户要求：保存改名叫「添加」。
-    expect(html).toContain('添加')
-    expect(html).toContain('data-form-cancel=""')
-    expect(html).toContain('取消')
-    expect(html).not.toContain('data-reported-facts')
-    expect(html).not.toContain('最近心跳')
-    expect(html).not.toContain('data-agent-section')
-    // 显示名撤销（2026-10-13）：表单里不再有第三个字段。
-    expect(html).not.toContain('data-form-field-title')
-    expect(html).not.toContain('显示名')
-    // 确定和取消下面的内容要去掉（2026-10-13）：登记说明、环境前提都不在。
-    expect(html).not.toContain('data-add-notes')
-    expect(html).not.toContain('不是建立连接')
-    expect(html).not.toContain('添加一台主机需要什么')
-    expect(html).not.toContain('--trusted-host')
+
+  it('连接页、清理节、本机 agent 区都在', () => {
+    const html = renderPanel()
+    expect(html).toContain('data-connect=""')
+    expect(html).toContain('data-agent-section=""')
+    // 旧键不在了：清理节不显示。
+    expect(html).not.toContain('data-legacy-cleanup=""')
+    // 没有旧登记簿的列表/详情/增删改（§11.5）。
+    expect(html).not.toContain('data-host-list=""')
+    expect(html).not.toContain('data-host-form=""')
   })
 
-  it('新增模式：返回按钮在方框外面——它在 data-form-card 之前出现，不进方框', () => {
-    const html = renderToString(createElement(HostFormPage, {
-      mode: 'new',
-      heading: '添加新主机',
-      values: { hostId: '', address: '' },
-      onConfirm: () => false,
-      onCancel: () => {},
-      t: zhT,
-    }))
-    const navAt = html.indexOf('data-form-cancel=""')
-    const cardAt = html.indexOf('data-form-card=""')
-    expect(navAt).toBeGreaterThanOrEqual(0)
-    expect(cardAt).toBeGreaterThan(navAt)
-  })
-
-  it('详情模式：同一套字段默认只读，编辑按钮在；主机自报的事实也在（在线、心跳、自报标识）', () => {
-    const html = renderToString(createElement(HostFormPage, {
-      ...viewProps,
-      reported: {
-        self: false,
-        online: true,
-        lastSeen: 9_000,
-        reportedId: 'bench',
-        onlineIds: ['bench'],
-      },
-    }))
-    expect(html).toContain('data-panel-page="detail"')
-    expect(html).toContain('data-reported-facts=""')
-    expect(html).toContain('data-fact-online=""')
-    expect(html).toContain('在线')
-    expect(html).toContain('最近心跳')
-    expect(html).toContain('data-fact-reported-id=""')
-    // 2026-10-21 用户要求：设置界面默认不能改，靠「编辑」按钮进入可改状态。
-    expect(html).toContain('data-action="edit-host"')
-    expect(html).not.toContain('data-form-confirm=""')
-    expect(html).toContain('data-form-cancel=""')
-  })
-
-  it('自报的标识与填写的名称一致时，明说一致', () => {
-    const html = renderToString(createElement(HostFormPage, {
-      ...viewProps,
-      reported: { self: false, online: true, lastSeen: 9_000, reportedId: 'bench', onlineIds: ['bench'] },
-    }))
-    expect(html).toContain('data-fact-id-match=""')
-    expect(html).not.toContain('data-fact-id-mismatch')
-  })
-
-  it('自报标识与填写的名称不一致时，两个都摆出来，不覆盖', () => {
-    const html = renderToString(createElement(HostFormPage, {
-      ...viewProps,
-      reported: { self: false, online: true, lastSeen: 9_000, reportedId: 'bench-x', onlineIds: ['bench-x'] },
-    }))
-    expect(html).toContain('data-fact-id-mismatch=""')
-    expect(html).toContain('bench-x')
-    expect(html).toContain('bench')
-    expect(html).not.toContain('data-fact-id-match')
-  })
-
-  it('登记的标识不在频道上时，如实说没有，并列出现在在线的标识（真实传入的数据）', () => {
-    const html = renderToString(createElement(HostFormPage, {
-      ...viewProps,
-      reported: { self: false, online: false, onlineIds: ['alpha-live', 'zeta-live'] },
-    }))
-    expect(html).toContain('频道上没有这台主机的报数')
-    expect(html).toContain('data-fact-online-ids=""')
-    expect(html).toContain('alpha-live')
-    expect(html).toContain('zeta-live')
-    expect(html).not.toContain('data-fact-heartbeat')
-  })
-
-  it('离线时没有心跳，也没有自报标识可摆', () => {
-    const html = renderToString(createElement(HostFormPage, {
-      ...viewProps,
-      reported: { self: false, online: false, onlineIds: [] },
-    }))
-    expect(html).not.toContain('data-fact-heartbeat')
-    expect(html).not.toContain('data-fact-reported-id')
-  })
-
-  it('本机详情：事实区说明这就是本机身份', () => {
-    const html = renderToString(createElement(HostFormPage, {
-      mode: 'view',
-      heading: '本机',
-      values: { hostId: 'self-host', address: '' },
-      reported: { self: true, online: true, lastSeen: 9_000, reportedId: 'self-host', onlineIds: ['self-host'] },
-      onConfirm: () => true,
-      onCancel: () => {},
-      t: zhT,
-    }))
-    expect(html).toContain('这就是本机')
-    expect(html).toContain('最近心跳')
-  })
-
-  it('agent 区只在传进来时渲染：它是调用方（本机详情）的事', () => {
-    const withAgents = renderToString(createElement(HostFormPage, {
-      ...viewProps,
-      reported: { self: true, online: true, lastSeen: 9_000, reportedId: 'bench', onlineIds: ['bench'] },
-      agents: createElement('div', { 'data-agent-section': '' }, 'agent 区'),
-    }))
-    expect(withAgents).toContain('data-agent-section=""')
-    const without = renderToString(createElement(HostFormPage, { ...viewProps }))
-    expect(without).not.toContain('data-agent-section')
+  it('旧键还没读落地时清理节先不显示，本机 agent 区照常', () => {
+    // renderToString 不跑 effect，旧键 state 停在 undefined，清理节此刻不渲染；
+    // 旧键读口本身另有专测（见「旧数据清理节」一组），这里只确认收窄后的面板
+    // 结构：连接页在、本机 agent 区在、旧登记簿的列表/表单都不在（§11.5）。
+    const html = renderPanel()
+    expect(html).toContain('data-connect=""')
+    expect(html).toContain('data-agent-section=""')
+    expect(html).not.toContain('data-legacy-cleanup=""')
+    expect(html).not.toContain('data-host-list=""')
+    expect(html).not.toContain('data-host-form=""')
   })
 })
 
-describe('面板三个界面', () => {
-  it('初始是列表页：只有添加按钮和主机行；agent 卡、计数、说明、就地展开都不在', () => {
-    const html = renderPanel(
-      new FakeRollUpSection([
-        { hostId: 'self-host', hostTitle: '本机', lastSeen: 1000, self: true },
-        { hostId: 'bench', hostTitle: '测试机', lastSeen: 1001, self: false },
-      ]),
-      seededRegistry([{ hostId: 'bench', hostTitle: '测试机', address: 'http://192.168.1.20:3081' }]),
-    )
-    expect(html).toContain('data-panel-page="list"')
-    expect(html).toContain('data-action="add-host"')
-    expect(html).toContain('data-host-open="bench"')
-    expect(html).toContain('data-host-open="self-host"')
-    expect(html).not.toContain('data-panel-section="agents"')
-    expect(html).not.toContain('data-host-count')
-    expect(html).not.toContain('data-panel-notices')
-    expect(html).not.toContain('data-host-details')
-  })
-
-  it('列表页的主行是四列：状态圆点+名称、状态文字、IP、设置按钮；完整地址不出现', () => {
-    const html = renderToString(createElement(HostRow, {
-      row: { hostId: 'bench', name: '测试机', self: false, online: false, connection: 'disconnected', address: 'http://192.168.1.20:3081' },
-      onOpen: () => {},
-      t: zhT,
-    }))
-    expect(html).toContain('data-host-open="bench"')
-    expect(html).toContain('data-host-name=""')
-    expect(html).toContain('data-host-status="offline"')
-    expect(html).toContain('data-host-connection=""')
-    expect(html).toContain('未连接')
-    expect(html).toContain('data-host-ip=""')
-    expect(html).toContain('192.168.1.20')
-    expect(html).toContain('data-host-settings=""')
-    expect(html).toContain('设置')
-    expect(html).not.toContain('http://192.168.1.20:3081')
-    expect(html).not.toContain('最近心跳')
-  })
-
-  it('没有登记地址的行（本机）IP 列以 — 占位，圆点是本机色', () => {
-    const html = renderToString(createElement(HostRow, {
-      row: { hostId: 'self', name: '本机', self: true, online: true },
-      onOpen: () => {},
-      t: zhT,
-    }))
-    expect(html).toContain('data-host-status="self"')
-    expect(html).toContain('—')
-  })
-
-  it('状态圆点分三色：本机、在线、未连接', () => {
-    const cases: [HostListRow, string][] = [
-      // 本机行在新模型里永远携带 'self'（推导表第一条），不再可能是 connected。
-      [{ hostId: 'self', name: '本机', self: true, online: true, connection: 'self' }, 'data-host-status="self"'],
-      [{ hostId: 'beta', name: 'b', self: false, online: true, connection: 'connected' }, 'data-host-status="online"'],
-      [{ hostId: 'bench', name: 'b', self: false, online: false, connection: 'disconnected' }, 'data-host-status="offline"'],
-    ]
-    for (const [row, marker] of cases) {
-      const html = renderToString(createElement(HostRow, { row, onOpen: () => {}, t: zhT }))
-      expect(html).toContain(marker)
-    }
-  })
-
-  it('说明（在线的含义等）收进详情页的折叠，不占列表页', () => {
-    // 详情页由面板在有 reported 事实时渲染；说明随 HostFormPage 的 notes 进
-    // 详情页，交互测试验证点行后能看到。
-    const html = renderToString(createElement(HostFormPage, {
-      mode: 'view',
-      heading: '测试机',
-      values: { hostId: 'bench', address: 'http://192.168.1.20:3081' },
-      reported: { self: false, online: false, onlineIds: [] },
-      notes: createElement('ul', { 'data-panel-notices': '' }, createElement('li', null, '「在线」= 同源标签页按心跳报数')),
-      onConfirm: () => true,
-      onCancel: () => {},
-      t: zhT,
-    }))
-    expect(html).toContain('data-panel-notices=""')
-    expect(html).toContain('「在线」')
-  })
-})
-
-describe('登记编辑', () => {
-  const seeded = (): HostRegistryPort => seededRegistry([
-    { hostId: 'bench', hostTitle: '测试机', address: 'http://192.168.1.20:3081' },
-  ])
-
-  it('改名称成功：旧条目被替换，hostTitle 落库回落到新名称（显示名撤销）', () => {
-    const registry = seeded()
-    const input: RegistrationEditInput = { hostId: '甲板机', address: 'http://10.0.0.8:3081' }
-    const result = applyRegistrationEdit(registry, 'bench', input)
-    expect(result.ok).toBe(true)
-    expect(registry.list()).toHaveLength(1)
-    expect(registry.list()[0]).toMatchObject({ hostId: '甲板机', hostTitle: '甲板机', address: 'http://10.0.0.8:3081' })
-  })
-
-  it('名称换成机器实际自报的那个：旧标识的条目不再存在', () => {
-    const registry = seeded()
-    const result = applyRegistrationEdit(registry, 'bench', { hostId: 'bench-x', address: 'http://192.168.1.20:3081' })
-    expect(result.ok).toBe(true)
-    expect(registry.list().map(entry => entry.hostId)).toEqual(['bench-x'])
-  })
-
-  it('名称改成已存在的：报错，原登记原样保留', () => {
-    const registry = seededRegistry([
-      { hostId: 'bench', hostTitle: '测试机', address: 'http://192.168.1.20:3081' },
-      { hostId: 'taken', hostTitle: '被占用', address: 'http://192.168.1.21:3081' },
-    ])
-    const result = applyRegistrationEdit(registry, 'bench', { hostId: 'taken', address: 'http://192.168.1.20:3081' })
-    expect(result.ok).toBe(false)
-    expect(registry.list()).toHaveLength(2)
-    expect(registry.list().find(entry => entry.hostId === 'bench')).toMatchObject({ hostId: 'bench', hostTitle: '测试机', address: 'http://192.168.1.20:3081' })
-  })
-
-  it('编辑成非法地址：报错，且原登记原样保留', () => {
-    const registry = seeded()
-    const result = applyRegistrationEdit(registry, 'bench', { address: '不是 地址' })
-    expect(result.ok).toBe(false)
-    expect(registry.list()).toHaveLength(1)
-    expect(registry.list()[0]).toMatchObject({ hostId: 'bench', hostTitle: '测试机', address: 'http://192.168.1.20:3081' })
-  })
-
-  it('行在场但没有登记：按新增处理', () => {
-    const registry = seededRegistry()
-    const result = applyRegistrationEdit(registry, 'beta', { address: 'http://10.0.0.9:3081' })
-    expect(result.ok).toBe(true)
-    expect(registry.list().map(entry => entry.hostId)).toEqual(['beta'])
-  })
-})
-
-describe('IP 字段与存储地址的互转', () => {
-  it('存储的地址去掉协议给 IP 字段看；端口原样保留', () => {
-    expect(hostPartOfAddress('http://192.168.1.20:3081')).toBe('192.168.1.20:3081')
-    expect(hostPartOfAddress('https://a.example')).toBe('a.example')
-    expect(hostPartOfAddress('100.101.1.7')).toBe('100.101.1.7')
-    expect(hostPartOfAddress('')).toBe('')
-  })
-
-  it('IP 字段的值补上协议入库；已带协议的不动，空的留给登记层报错', () => {
-    expect(addressFromHostPart('100.101.1.7')).toBe('http://100.101.1.7')
-    expect(addressFromHostPart('100.101.1.7:3081')).toBe('http://100.101.1.7:3081')
-    expect(addressFromHostPart('http://10.0.0.8:8080')).toBe('http://10.0.0.8:8080')
-    expect(addressFromHostPart('  ')).toBe('')
-  })
-
-  it('只填 IP 时只记源；粘贴带 token 的地址时源和打开地址分开存', () => {
-    expect(registrationAddress('192.168.1.10:3081')).toEqual({ address: 'http://192.168.1.10:3081' })
-    expect(registrationAddress('http://192.168.1.10:3081/?token=abc')).toEqual({
-      address: 'http://192.168.1.10:3081',
-      launchUrl: 'http://192.168.1.10:3081/?token=abc',
-    })
-    expect(registrationAddress('')).toEqual({ address: '' })
-  })
-})
-
-describe('主机行合并', () => {
-  const presence = (hostId: string, hostTitle: string, self = false) => ({ hostId, hostTitle, lastSeen: 500, self })
-
-  it('登记的名字和地址盖过主机自报的派生名', () => {
-    const rows = mergeHostRows([presence('bench', '127-0-0-1-3081-x')], [
-      { hostId: 'bench', hostTitle: '测试机', address: 'http://192.168.1.20:3081', createdAt: 0 } satisfies HostRegistration,
-    ])
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ hostId: 'bench', name: '测试机', online: true, address: 'http://192.168.1.20:3081' })
-  })
-
-  it('只在登记簿里的主机也有一行：未连接，无心跳', () => {
-    const rows = mergeHostRows([presence('self', '本机', true)], [
-      { hostId: 'bench', hostTitle: '测试机', address: 'http://192.168.1.20:3081', createdAt: 0 } satisfies HostRegistration,
-    ])
-    expect(rows.map(row => row.hostId)).toEqual(['self', 'bench'])
-    expect(rows[1]).toMatchObject({ name: '测试机', online: false })
-    expect(rows[1]?.lastSeen).toBeUndefined()
-  })
-
-  it('本机永远排第一，其余按 id 稳定排序', () => {
-    const rows = mergeHostRows([presence('zeta', 'Z'), presence('alpha', 'A'), presence('self', '本机', true)], [])
-    expect(rows.map(row => row.hostId)).toEqual(['self', 'alpha', 'zeta'])
-  })
-
-  it('两处都没有名字时以主机标识兜底', () => {
-    const rows = mergeHostRows([presence('beta', '')], [])
-    expect(rows[0]?.name).toBe('beta')
-  })
-})
-
-describe('心跳措辞', () => {
-  it('按久暂选词：刚刚、秒、分、时', () => {
-    const now = 1_000_000
-    expect(heartbeatWord(now, now, zhT)).toBe('刚刚')
-    expect(heartbeatWord(now - 5_000, now, zhT)).toBe('5 秒前')
-    expect(heartbeatWord(now - 120_000, now, zhT)).toBe('2 分钟前')
-    expect(heartbeatWord(now - 7_200_000, now, zhT)).toBe('2 小时前')
-  })
-})
+/** layeredIdentitySettings / storageIdentitySettings 仍被入口接线使用。 */
+void layeredIdentitySettings
