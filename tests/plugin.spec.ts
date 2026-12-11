@@ -21,6 +21,9 @@ describe('remote Web bundle', () => {
     expect(manifest.dependencies).toEqual({
       '@goodjin2/dsh-host-federation': 'workspace:^',
       'qrcode': '^1.5.4',
+      // The center ships in this package (bin: threadharbor-central) and parses
+      // its YAML config at runtime, so yaml is a runtime dependency of the plugin.
+      'yaml': '^2.9.1',
     })
 
     // The stock sidebar stays enabled. It used to be disabled, because the
