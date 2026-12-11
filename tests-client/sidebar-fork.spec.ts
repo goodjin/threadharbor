@@ -1,0 +1,160 @@
+/**
+ * 侧栏 fork 的注册面：同名槽 `sidebar` 与 `shell.leading`、七个洞的名字与
+ * 种类、注入面照官方接、以及默认开的回滚开关。
+ *
+ * 这里只测注册形状，不渲染外壳：外壳是官方组件原样拷来的（文件头写了出处），
+ * 它的行为由上游自己的测试与实机验收负责；本仓要守住的是「占哪个座、声明哪
+ * 几个洞、洞的种类对不对」——错一个，官方占用方（工作区、设置、插件行）就
+ * 注册进一个不存在或种类的洞里，表现为整块空白而不是报错。
+ *
+ * @vitest-environment jsdom
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+// The fork components are upstream copies that pull
+// `@deepseek-ai/dsh-client-ui-primitives`, whose built files import `.module.css`
+// — Node cannot load those, and this spec is about the registration shape, not
+// about rendering. Both are replaced by stand-ins; the identity assertions then
+// still prove the registration hands over the components from these modules.
+vi.mock('../src/sidebar-fork/ForkSidebar.tsx', () => ({ ForkSidebar: (): null => null }))
+vi.mock('../src/sidebar-fork/ForkLeading.tsx', () => ({ ForkLeading: (): null => null }))
+import { ForkLeading } from '../src/sidebar-fork/ForkLeading.tsx'
+import { ForkSidebar } from '../src/sidebar-fork/ForkSidebar.tsx'
+import {
+  SIDEBAR_FORK_CHILDREN, SIDEBAR_FORK_STORAGE_KEY, forkSidebarEnabled, registerForkSidebar,
+} from '../src/sidebar-fork/register.ts'
+import type { ForkSidebarFace, ForkSlotEntry, ForkSlotHost } from '../src/sidebar-fork/register.ts'
+
+/**
+ * The official declaration, copied by hand from
+ * `ui-sidebar/src/client/index.ts:79-87` (v0.2.0-rc.2). Keeping the expected
+ * table here — rather than deriving it from the module under test — is what
+ * makes a dropped or retyped hole fail this spec.
+ */
+const OFFICIAL_HOLES: ReadonlyArray<readonly [string, string]> = [
+  ['sidebar.brand.mark', 'single'],
+  ['sidebar.brand.name', 'single'],
+  ['sidebar.toggle.badge', 'single'],
+  ['sidebar.panellist', 'list'],
+  ['sidebar.workspaces', 'single'],
+  ['sidebar.settings', 'single'],
+  ['sidebar.footer.action', 'list'],
+]
+
+type RecordedRegistration = {
+  options: {
+    name: string
+    locale?: string
+    children?: Record<string, { kind: string; scope: string }>
+    inject?: () => unknown
+  }
+  component: unknown
+}
+
+function makeSlots(): { slots: ForkSlotHost; registrations: RecordedRegistration[] } {
+  const registrations: RecordedRegistration[] = []
+  return {
+    registrations,
+    slots: {
+      // The real `slots.inject` runs the callback and hands back its disposer.
+      inject: (_key, callback) => callback(),
+      register: (options, component) => {
+        registrations.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+}
+
+function makeFace(overrides: Partial<ForkSidebarFace> = {}): ForkSidebarFace {
+  return {
+    layout: { toggleSidebar: () => {}, selectPanel: () => {} },
+    panellist: { entries: () => [], subscribe: () => () => {} },
+    ...overrides,
+  }
+}
+
+beforeEach(() => { localStorage.clear() })
+
+describe('registerForkSidebar（同名槽与七个洞）', () => {
+  it('注册 sidebar 与 shell.leading，组件是 fork 的那两个', () => {
+    const { slots, registrations } = makeSlots()
+    const result = registerForkSidebar(slots, makeFace())
+    expect(result.registered).toBe(true)
+    expect(registrations.map(entry => entry.options.name)).toEqual(['sidebar', 'shell.leading'])
+    expect(registrations[0]?.component).toBe(ForkSidebar)
+    expect(registrations[1]?.component).toBe(ForkLeading)
+  })
+
+  it('七个洞的名字与种类与官方一致，且词典用本插件的命名空间', () => {
+    const { slots, registrations } = makeSlots()
+    registerForkSidebar(slots, makeFace())
+    const sidebar = registrations[0]?.options
+    expect(sidebar?.locale).toBe('threadharborClient')
+    const children = sidebar?.children ?? {}
+    expect(Object.keys(children)).toEqual(OFFICIAL_HOLES.map(([name]) => name))
+    for (const [name, kind] of OFFICIAL_HOLES) {
+      expect(children[name]).toEqual({ kind, scope: 'root' })
+    }
+    // The module's own table is the same table (no second source of truth).
+    expect(SIDEBAR_FORK_CHILDREN).toEqual(children)
+  })
+
+  it('shell.leading 的注入面只有官方那两个动作（startSession / toggleSidebar）', () => {
+    const startSession = vi.fn()
+    const toggleSidebar = vi.fn()
+    const { slots, registrations } = makeSlots()
+    registerForkSidebar(slots, makeFace({ workspaceNavigation: { startSession }, layout: { toggleSidebar, selectPanel: () => {} } }))
+    const inject = registrations[1]?.options.inject as (() => Record<string, unknown>) | undefined
+    const face = inject?.() ?? {}
+    expect(Object.keys(face).sort()).toEqual(['hooks', 'selectPanel', 'startSession', 'toggleSidebar'])
+    ;(face['toggleSidebar'] as () => void)()
+    expect(toggleSidebar).toHaveBeenCalledTimes(1)
+    ;(face['startSession'] as () => void)()
+    expect(startSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('同一槽位重复注册（HMR 场景）：第二次静默跳过', () => {
+    const { slots } = makeSlots()
+    expect(registerForkSidebar(slots, makeFace()).registered).toBe(true)
+    expect(registerForkSidebar(slots, makeFace()).registered).toBe(false)
+  })
+})
+
+describe('面板行与开关', () => {
+  it('sidebar.panellist 的条目按 order 排序、label 读 thunk，变更时刷新', () => {
+    let entries: readonly ForkSlotEntry[] = [
+      { options: { id: 'plugins', order: 20, label: '插件' } },
+      { options: { id: 'threadharbor-rollup', order: 100, label: () => '各主机' } },
+    ]
+    const listeners = new Set<() => void>()
+    const { slots, registrations } = makeSlots()
+    registerForkSidebar(slots, makeFace({
+      panellist: {
+        entries: () => entries,
+        subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+      },
+    }))
+    const inject = registrations[0]?.options.inject as (() => {
+      hooks: { panels: { getSnapshot(): readonly { id: string; order: number; label: string }[] } }
+    }) | undefined
+    const hooks = inject?.()?.hooks
+    expect(hooks?.panels.getSnapshot()).toEqual([
+      { id: 'plugins', order: 20, label: '插件' },
+      { id: 'threadharbor-rollup', order: 100, label: '各主机' },
+    ])
+    entries = [{ options: { id: 'schedules', order: 10, label: '定时任务' } }]
+    for (const listener of listeners) listener()
+    expect(hooks?.panels.getSnapshot()).toEqual([{ id: 'schedules', order: 10, label: '定时任务' }])
+  })
+
+  it('开关默认开；只有显式 off 才不注册', () => {
+    expect(forkSidebarEnabled()).toBe(true)
+    localStorage.setItem(SIDEBAR_FORK_STORAGE_KEY, 'on')
+    expect(forkSidebarEnabled()).toBe(true)
+    localStorage.setItem(SIDEBAR_FORK_STORAGE_KEY, 'off')
+    expect(forkSidebarEnabled()).toBe(false)
+    // An unreadable storage must not flip the default.
+    expect(forkSidebarEnabled({ getItem: () => { throw new Error('denied') } })).toBe(true)
+  })
+})

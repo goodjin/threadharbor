@@ -73,6 +73,8 @@ import type { AgentListPort, AgentPanelBusinessProps, ProbeStarter, RemotePort, 
 import { readRemotePeer, startRemotePeer } from '../ssh-deploy.ts'
 import { NAMESPACE, en, fallbackT, zh } from '../locales.ts'
 import type { ClientLocaleKey, RuntimeT } from '../locales.ts'
+import { forkSidebarEnabled, registerForkSidebar } from '../sidebar-fork/register.ts'
+import type { ForkShortcutRow, ForkSidebarFace, ForkSlotEntry, ForkSlotHost, ForkSnapshot } from '../sidebar-fork/register.ts'
 import { createElement } from 'react'
 
 /** Required browser services. The remote namespace is the gateway's whole door
@@ -100,8 +102,10 @@ import { createElement } from 'react'
  * "remote.session" without inject），而官方那几处用到它的入口全都声明了它。
  * `remote.workspaceFiles`：会话区读文本正文走 `workspaceFiles.read`。
  * 不声明的话，这一读会抛 cannot get property。
+ * `layout`：侧栏外壳 fork 要经它收起/展开列、切主面板（官方 ui-sidebar 同样
+ * 声明）。ui-layout 是框架自身那一列的主人，一定在图上。
  */
-export const inject = ['slots', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'uiConversation', 'uiWorkspace', 'sessions', 'locale']
+export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'uiConversation', 'uiWorkspace', 'sessions', 'locale']
 
 // The panel's pieces are one published surface: the verify-build step reads
 // every export under src/client and requires it in the built artifact, and a
@@ -459,6 +463,23 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   // as an experiment with the native list standing by.
   safeRegister('sidebar tree', () => maybeRegisterSidebarTree(ctx.slots, ctx, registry), message => log.warn(message))
 
+  // 侧栏整列替换的第一步（设计文档 §7）：官方外壳 fork 进场，占同名槽
+  // `sidebar`（七个洞同名同 kind）与 `shell.leading`，注入面照官方接。
+  // 官方那一行由 profile 覆盖层 `disabled: true` 关掉；本步只做到「注册进来、
+  // 编译与构建通过」，主机行、连接页、删除旧注册都是后面两步（所以旧的主机
+  // 面板/跨机会树/HostSwitcher 注册原样留着）。
+  // 回滚开关默认开：`threadharbor.sidebarFork` = `off` 时这里什么都不注册，
+  // 再去掉覆盖层的 disabled 即回到官方列（§7.4：两步都要做，只做一步会撞
+  // 「同槽重复注册」）。
+  if (forkSidebarEnabled()) {
+    safeRegister('sidebar fork', () => {
+      const fork = registerForkSidebar(ctx.slots as unknown as ForkSlotHost, forkSidebarFace(ctx, log))
+      ctx.effect(() => () => { fork.dispose() }, 'threadharbor: sidebar fork')
+    }, message => log.warn(message))
+  } else {
+    log.info('sidebar fork: off — the official ui-sidebar keeps the column')
+  }
+
   // The hosts surface reaches the main column through the sidebar's panel row
   // (registered in registerPanelSlots): the row is a button the sidebar owns,
   // and its click switches the main column to the hosts panel. Picking a host
@@ -603,8 +624,79 @@ function PanelIcon(props: PropsRuntime<'sidebar.panellist'>): ReturnType<typeof 
   )
 }
 
+/**
+ * The services the forked sidebar shell reads, taken off the page's context
+ * (design doc §7.2: the inject callbacks follow the official wiring).
+ *
+ * `layout` is the column's own service — the toggle and main-panel selection.
+ * `uiWorkspace` owns the New Session action. `shortcuts.catalog` supplies key
+ * hints; it is read optionally (an absent service means the controls render
+ * without hints, which upstream already handles) so a composition without the
+ * shortcuts package never keeps this whole client half from applying.
+ * `sidebar.panellist` is read through the slot core, so the panel rows follow
+ * registrations, and the locale service re-reads their label thunks on a
+ * language switch.
+ * @param ctx - the browser plugin context.
+ * @param log - where the fork reports what it registered.
+ * @returns the face `registerForkSidebar` hands to the shell.
+ */
+function forkSidebarFace(ctx: ClientPanelContext, log: { info(message: string): void; warn(message: string): void }): ForkSidebarFace {
+  const layout = readService(ctx, 'layout') as { toggleSidebar?: () => void; selectPanel?: (id: string) => void } | undefined
+  const workspaceNavigation = readService(ctx, 'uiWorkspace') as { startSession?: (workspaceId?: string) => void } | undefined
+  const analytics = readService(ctx, 'productAnalytics') as { track?: (name: string, props?: Record<string, unknown>) => void } | undefined
+  const slotCore = ctx.slots as unknown as {
+    entriesOfSlot?(key: string): readonly ForkSlotEntry[]
+    subscribe?(key: string, listener: () => void): () => void
+  }
+  // Read now, and again once the optional service mounts: the shell's inject
+  // face re-reads this getter whenever it is bound, so a late-arriving catalog
+  // still reaches the controls.
+  let shortcutCatalog: ForkSnapshot<readonly ForkShortcutRow[]> | undefined
+  const readShortcuts = (cursor: { get(name: string): unknown }): void => {
+    const service = readService(cursor, 'shortcuts')
+    const catalog = propertyOf(service, 'catalog')
+    shortcutCatalog = isRecord(catalog) && isFunction(catalog['getSnapshot']) && isFunction(catalog['subscribe'])
+      ? catalog as unknown as ForkSnapshot<readonly ForkShortcutRow[]>
+      : undefined
+  }
+  readShortcuts(ctx)
+  const localeSubscribe = localeSubscribeOf(ctx)
+  if (workspaceNavigation?.startSession === undefined) {
+    log.warn('sidebar fork: uiWorkspace offers no startSession — New Session renders but does nothing')
+  }
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['shortcuts'], child => { readShortcuts(child as { get(name: string): unknown }) })
+  }
+  return {
+    workspaceNavigation: workspaceNavigation === undefined ? undefined : {
+      startSession: workspaceId => { workspaceNavigation.startSession?.(workspaceId) },
+    },
+    layout: {
+      toggleSidebar: () => { layout?.toggleSidebar?.() },
+      selectPanel: id => { layout?.selectPanel?.(id) },
+    },
+    get shortcutCatalog(): ForkSnapshot<readonly ForkShortcutRow[]> | undefined { return shortcutCatalog },
+    panellist: {
+      entries: () => slotCore.entriesOfSlot?.('sidebar.panellist') ?? [],
+      subscribe: listener => slotCore.subscribe === undefined ? () => {} : slotCore.subscribe('sidebar.panellist', listener),
+    },
+    locale: localeSubscribe === undefined ? undefined : { subscribe: localeSubscribe },
+    analytics: analytics === undefined ? undefined : {
+      track: (name, props) => { analytics.track?.(name, props) },
+    },
+    log: message => { log.info(message) },
+  }
+}
+
+/** The locale service's revision notification, when the service offers one. */
+function localeSubscribeOf(ctx: ClientPanelContext): ((listener: () => void) => unknown) | undefined {
+  const service = readService(ctx, 'locale')
+  const subscribe = propertyOf(service, 'subscribe')
+  return isFunction(subscribe) ? (listener => subscribe.call(service, listener)) : undefined
+}
+
 /** Whatever `ctx.get(name)` yields, without ever throwing or inventing one. */
-function readService(ctx: ClientPanelContext, name: string): unknown {
+function readService(ctx: { get(name: string): unknown }, name: string): unknown {
   try {
     const service = ctx.get(name)
     if (service !== undefined) return service

@@ -30,6 +30,18 @@ export const NAMESPACE = 'threadharborClient'
 
 /** 中文词典（源语言，键的出处）。 */
 export const zh = {
+  // 侧栏外壳（src/sidebar-fork/）：官方 ui-sidebar 的同名键拷进本词典，
+  // 外壳注册时用本插件命名空间，文案跟着本仓走（设计文档 §7.3）。
+  /** 品牌行兜底名（没有构建版本号时显示）。 */
+  'brand.localBuild': '本地构建',
+  /** 侧栏「新建会话」按钮与其可访问名。 */
+  'session.new': '新会话',
+  'session.new.label': '新建会话',
+  /** 收起/展开按钮的提示与可访问名。 */
+  'toggle.open': '打开侧边栏',
+  'toggle.collapse': '收起侧边栏',
+  /** 全局面板列表的 aria 标签。 */
+  'panels.label': '全局面板',
   /** 侧栏行名：主机列表面板。 */
   'panel.label': '各主机',
   /** 侧栏底脚的主机切换器：触发按钮与每条主机的注记。 */
@@ -503,6 +515,12 @@ export type HandoverKey = Extract<ClientLocaleKey, `handover.${string}`>
 
 /** 英文词典，键域与 zh 完全一致。 */
 export const en = {
+  'brand.localBuild': 'Local build',
+  'session.new': 'New Session',
+  'session.new.label': 'New session',
+  'toggle.open': 'Open sidebar',
+  'toggle.collapse': 'Collapse sidebar',
+  'panels.label': 'Global panels',
   'panel.label': 'Hosts',
   /** Answer card: copy button for a turn's final answer. */
   'pairing.label': 'Mobile pairing',
