@@ -51,14 +51,15 @@ import type { GatewayOpening } from '../gateway.ts'
 import type { AgentDescriptor, GatewayResult, SessionGateway } from '../gateway.ts'
 import { runSessionProbe } from '../probe.ts'
 import type { ProbeOutcome } from '../probe.ts'
-import { layeredIdentitySettings, IDENTITY_STORAGE_KEY } from '../settings-source.ts'
+import { IDENTITY_STORAGE_KEY } from '../settings-source.ts'
 import { registerSessionIdBar } from '../session-id-bar.ts'
-import { HOST_ACCESS_ORIGIN_KEY, HOST_REGISTRY_KEY, HOST_STORE_ENTRY_ID, hostRegistry } from '@goodjin2/dsh-host-federation'
+import { HOST_ACCESS_ORIGIN_KEY, HOST_REGISTRY_KEY, HOST_STORE_ENTRY_ID } from '@goodjin2/dsh-host-federation'
 import { startHostStore } from '../host-store.ts'
 import type { HostStoreChannel, HostStoreDeps, StoreOp } from '../host-store.ts'
 import { startMobileLayout } from '../mobile-layout.ts'
-import { startRollUpSection } from '../rollup-section.ts'
 import { startPairingSurface } from '../pairing-panel.ts'
+import { createConnectPanelStore } from '../connect-panel.tsx'
+import { legacyKeysPresent, LEGACY_BROWSER_KEYS } from '../legacy-keys.ts'
 import { AgentPanel } from '../panel.tsx'
 import type { AgentListPort, AgentPanelBusinessProps, ProbeStarter } from '../panel.tsx'
 import { NAMESPACE, en, fallbackT, zh } from '../locales.ts'
@@ -100,13 +101,14 @@ export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.s
 // every export under src/client and requires it in the built artifact, and a
 // name that only tests import would silently drop out of the bundle.
 
-/** Shared identity of the sidebar entry and the body it mounts. */
-const PANEL_ID = 'threadharbor-rollup'
+/**
+ * The settings section's id. The cross-host roll-up it used to be named after
+ * is gone (2026-12-11); what stays is the hosts section — connection, legacy
+ * cleanup and this machine's agents.
+ */
+const PANEL_ID = 'threadharbor-hosts'
 /** Row order in the global panel list; above 100 sits below DSH's own rows. */
 const PANEL_ORDER = 100
-/** How often this tab re-announces itself, and how long silence means gone. */
-const HEARTBEAT_MS = 10_000
-const STALE_MS = 30_000
 
 /** One effect's worth of cleanup, as the slot host accepts it. */
 type SlotEffect = (() => void) | Iterable<() => void, void, void>
@@ -336,35 +338,14 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   ctx.effect(() => startMobileLayout({ log: message => { log.warn(message) } }).dispose, 'threadharbor: mobile layout')
   // 会话区文件、浏览器和终端由 @goodjin2/dsh-chat-area 提供独立工具视图。
   // 旧右侧栏覆盖插件已于 2026-11-04 退役；这里不改动宿主右侧栏布局。
-  // The registry and the default identity follow the machine that served
-  // this page (2026-10-12 用户要求：名单当然应该跟着本机的设置走): both go
-  // through ONE settings channel whenever that channel exists, including when
-  // the browser opened the page by a Tailscale address. No channel means the
-  // list stays in this page only. This tab's own claim stays in
-  // sessionStorage: that per-tab override is what lets two tabs of one DSH
-  // claim two hosts, and it is not a bug to fix.
+  // 本机身份与旧键清理都跟着本机的设置走（2026-10-12 用户要求：名单当然
+  // 应该跟着本机的设置走）：都走同一条设置通道，浏览器用 Tailscale 地址
+  // 打开时也一样。没有通道时旧键读为空、旧数据清理节不显示（§11.1：用户
+  // 看不到就不打扰）。
   const hostStoreDepsResult = hostStoreDeps(ctx, message => { log.warn(message) })
   const hostStore = startHostStore(hostStoreDepsResult.deps, t)
-  const settings = layeredIdentitySettings(window.sessionStorage, hostStore.storage)
-  const registry = hostRegistry(hostStore.storage)
-  let section = startRollUpSection({
-    settings,
-    setInterval: (handler, ms) => window.setInterval(handler, ms),
-    clearInterval: handle => { window.clearInterval(handle) },
-    report: message => { log.warn(message) },
-    heartbeatMs: HEARTBEAT_MS,
-    staleMs: STALE_MS,
-  })
-  // The heartbeat announces this host for the plugin's lifetime, not just
-  // while the panel is open: a tab that never opens the panel would otherwise
-  // leave its own row empty in every other tab.
-  ctx.effect(() => () => { section.dispose() }, 'threadharbor: roll-up section')
-  // The machine's document lands after mount; the section took its identity
-  // from an empty storage and must take the configured one the moment it
-  // appears (same path as an explicit save).
-  ctx.effect(() => hostStore.subscribe(() => { section.rereadIdentity() }), 'threadharbor: identity re-read on host storage hydration')
   // Another tab of this host writing the document says so on the settings
-  // channel; re-read so this tab's list and names follow.
+  // channel; re-read so this tab's names follow.
   ctx.effect(() => settingsInvalidation(ctx, () => { hostStore.refresh() }), 'threadharbor: host storage invalidation')
   // Self-report where settings actually stand once the first read settled.
   void hostStore.settled().then(() => {
@@ -386,20 +367,37 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   if (mountOpening.gateway === undefined) {
     log.warn(`probe unavailable at mount: missing host services [${mountOpening.missing.join(', ')}] — the panel mounts, opens the gateway per use, and says so on screen`)
   }
+  // 连接页与旧数据清理共用的 store（§8、§11.1）：三条本机同源接口走真 fetch
+  // （central-client），旧键读法合并设置槽（hostStore.storage）与浏览器
+  // （localStorage 的 threadharbor.sidebarTree）。三条接口 404/坏形状时
+  // store 进 unavailable 态，连接页显示降级说明、清理口禁用，不崩。
+  const readDocumentForLegacy = async (): Promise<Record<string, string> | undefined> => {
+    // hostStore.storage 是 Web Storage 面：getItem 读单键。整份文档由
+    // host-store 的镜像维护；这里只取旧键涉及的那些。
+    const out: Record<string, string> = {}
+    for (const key of ['dsh.host.registry', 'dsh.host.identity', 'dsh.host.self', 'dsh.tailscale.peers', 'dsh.tailscale.refresh', 'dsh.tailscale.refreshed', 'dsh.tailscale.error']) {
+      const value = hostStore.storage.getItem(key)
+      if (value !== null) out[key] = value
+    }
+    return out
+  }
+  const readLegacyKeysForLegacy = async (): Promise<readonly string[]> => {
+    const document = await readDocumentForLegacy()
+    const browser = {
+      getItem: (key: string): string | null => {
+        try { return window.localStorage.getItem(key) } catch { return null }
+      },
+    }
+    return legacyKeysPresent(document, browser)
+  }
+  const connect = createConnectPanelStore({
+    readLegacyKeys: readLegacyKeysForLegacy,
+  })
+  ctx.effect(() => () => { connect.dispose() }, 'threadharbor: connect panel store')
   const face: AgentPanelBusinessProps = {
+    connect,
     agents: agentListPort(openGateway, undefined, t),
     probe: panelProbe(openGateway, t),
-    rollUp: section,
-    registry,
-    hostStore: {
-      posture: () => hostStore.posture(),
-      subscribe: hostStore.subscribe,
-    },
-    listenStorage: handler => {
-      window.addEventListener('storage', handler)
-      return () => { window.removeEventListener('storage', handler) }
-    },
-    navigate: (url: string): void => { window.location.assign(url) },
   }
   safeRegister('panel slots', () => registerPanelSlots(ctx.slots, face, () => t('panel.label')), message => log.warn(message))
 
@@ -481,10 +479,8 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
 
   // Self-report at mount. This panel is easy to mistake for a plugin that
   // never loaded; these lines are how anyone can tell the difference.
-  const identity = section.identity()
   log.info(`panel registered: id=${PANEL_ID}, slots=settings.section, order=${PANEL_ORDER}`)
   log.info(`probe gateway: ${mountOpening.gateway === undefined ? `not open at mount (missing ${mountOpening.missing.join(', ')}); retried per use` : 'open'}`)
-  log.info(`roll-up identity: ${identity.hostId}${identity.derived ? ' (derived from page origin; configure it in the panel)' : ''}`)
 }
 
 /**

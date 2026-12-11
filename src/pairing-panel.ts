@@ -36,7 +36,7 @@ import { NAMESPACE } from './locales.ts'
  */
 export const PAIR_URL_PATH = FULL_UI_PAIR_PATH
 
-/** 侧栏行与主面板共用的 id；主机面板是 threadharbor-rollup，这是第二条。 */
+/** 侧栏行与主面板共用的 id；主机设置节是 threadharbor-hosts，这是第二条。 */
 export const PAIRING_PANEL_ID = 'threadharbor-pairing'
 /** 行序：100 是「各主机」，手机配对跟在它下面。 */
 export const PAIRING_PANEL_ORDER = 101
