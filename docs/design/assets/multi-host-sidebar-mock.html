@@ -1,0 +1,1281 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ThreadHarbor 多主机 · 左侧整列静态预览</title>
+<!--
+  静态外观预览：threadharbor 多主机改造的「左侧整列」方案。
+  单文件，无构建、无外部资源、不联网。直接用浏览器打开即可。
+
+  ── 视觉依据（官方 deepseek-harness 源码，本仓 reference/ 下）─────────────────
+  1. 列几何、字号、控件高度、圆角、悬停底色
+     reference/deepseek-harness/packages/client/ui-sidebar/src/client/SidebarRoot.module.css
+       · .root        列内边距 6px 12px、字号 14px、底色 --dsw-specific-sidebar-fill
+       · .logoRow     品牌行：高 60px、内距 8px 0 8px 4px、gap 8px、底部留 4px
+       · .brandName   品牌字 18px / 600 / 行高 24px / 字距 0.04em
+       · .newSession  新建会话条：高 38px、圆角 12px、0.5px 边框 --dsw-alias-border-l3、
+                      内距 8px 12px、字号 14 / 500、左右各留 2px、下留 12px
+       · .panelRow    面板行：最小高 36px、内距 7px 8px、圆角 12px、gap 8px
+       · .iconButton  图标按钮 28×28、圆角 8px（品牌行右侧的收起按钮）
+  2. 列内结构（品牌行 → 新建会话 → 面板行 → 工作区区 → 底部设置）
+     reference/deepseek-harness/packages/client/ui-sidebar/src/client/SidebarRoot.tsx；
+     收起按钮的图标用法同 HeaderLeadingControls.tsx（IconPanelLeftOutlineRegular 16px）。
+     本预览在「新建会话」与「面板行」之间插入主机行（含就地展开的主机列表，多主机改造新增的一条），
+     其余顺序不变。面板行（panellist）照官方的竖向「图标 + 文字」行：两项（插件 / 定时任务），
+     其中一项带选中底色（官方 .panelActive）。
+  3. 工作区/会话列表的行高、缩进、字号、置顶标记、悬停行为
+     reference/deepseek-harness/packages/client/ui-workspace/src/client/rows/Rows.module.css
+       · .projectRow  高 34px、内距 0 8px、圆角 12px
+       · .sessionRow  高 32px、内距 0 8px（--dsh-workspace-indent 决定层级缩进）
+       · .slot        状态位 16×20
+       · .title       14px / 20px；.meta 12px / 20px；.time 10px / 16px
+       · .pinIndicator 置顶标记 16×20；悬停时 time 与 pin 让位给操作按钮
+  4. 分区头（高 36px）、列表底部渐隐
+     reference/deepseek-harness/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.module.css
+  5. 颜色与静态色值（--dsw-alias-* / --dsw-static-*）
+     reference/deepseek-harness/packages/client/ui-theme/src/styles/design-platform.css
+  6. 圆角、字体栈、缓动曲线
+     reference/deepseek-harness/packages/client/ui-theme/src/styles/base.css
+  7. 侧栏宽度：展开 280px、收起导轨 56px
+     reference/deepseek-harness/packages/client/ui-layout/src/client/columns.ts
+  ── 本仓参考 ──────────────────────────────────────────────────────────────
+  · src/host-session-tree.module.css  已有主机行观感（34px 行高、状态点、悬停底色）
+  · src/panel.module.css             现有面板样式
+
+  ── 颜色取值（本文件未引变量时照抄上面的实际取值）──────────────────────────
+  浅色：
+    --dsw-specific-sidebar-fill      rgb(249,250,251)   (neutral-bluish-50)
+    --dsw-alias-label-primary         rgb(15,17,21)      (neutral-bluish-1000)
+    --dsw-alias-label-secondary       rgb(97,102,107)    (neutral-bluish-700)
+    --dsw-alias-label-tertiary        rgb(129,133,140)   (neutral-bluish-600)
+    --dsw-alias-label-caption         rgb(173,178,184)   (neutral-bluish-400)
+    --dsw-alias-interactive-bg-hover  rgba(38,49,72,0.06)
+    --dsw-alias-border-l3             rgba(0,0,0,0.12)
+    --dsw-alias-border-l4             rgba(0,0,0,0.16)
+    --dsw-alias-button-elevated-fill  rgb(255,255,255)
+    --dsw-alias-state-business-primary rgb(65,118,230)   (deepseek-500)
+    --dsw-alias-state-error-primary    rgb(236,19,19)    (red-600)
+    --dsw-alias-bg-base                rgb(255,255,255)
+    在线点绿                             rgb(34,197,94)    (green-500)
+  深色：
+    --dsw-specific-sidebar-fill      rgb(27,27,28)      (neutral-bluish-900)
+    --dsw-alias-label-primary         rgb(249,250,251)
+    --dsw-alias-label-secondary       rgb(207,211,214)
+    --dsw-alias-label-tertiary        rgb(173,178,184)
+    --dsw-alias-label-caption         rgb(129,133,140)
+    --dsw-alias-interactive-bg-hover  rgba(255,255,255,0.08)
+    --dsw-alias-border-l3             rgba(255,255,255,0.16)
+    --dsw-alias-button-elevated-fill  rgb(67,69,74)
+    --dsw-alias-state-business-primary rgb(122,170,255)
+    --dsw-alias-state-error-primary    rgb(242,90,90)
+    --dsw-alias-bg-base                rgb(21,21,23)
+  圆角：--dsw-radius-xs 4 / sm 8 / md 12 / lg 16（base.css）
+-->
+<style>
+  :root {
+    --dsw-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+      'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+    --dsw-radius-xs: 4px;
+    --dsw-radius-sm: 8px;
+    --dsw-radius-md: 12px;
+    --dsw-radius-lg: 16px;
+
+    --sidebar-fill: rgb(249, 250, 251);
+    --label-primary: rgb(15, 17, 21);
+    --label-secondary: rgb(97, 102, 107);
+    --label-tertiary: rgb(129, 133, 140);
+    --label-caption: rgb(173, 178, 184);
+    --label-dimmed: rgb(225, 229, 238);
+    --interactive-hover: rgba(38, 49, 72, 0.06);
+    --border-l1: rgba(0, 0, 0, 0.04);
+    --border-l3: rgba(0, 0, 0, 0.12);
+    --border-l4: rgba(0, 0, 0, 0.16);
+    --button-elevated: rgb(255, 255, 255);
+    --button-floating-hover: rgb(241, 243, 245);
+    --business-primary: rgb(65, 118, 230);
+    --error-primary: rgb(236, 19, 19);
+    --success: rgb(34, 197, 94);
+    --bg-base: rgb(255, 255, 255);
+    --skeleton: rgba(0, 0, 0, 0.04);
+    --preview-bg: rgb(236, 238, 240);
+    --preview-panel: rgb(255, 255, 255);
+  }
+
+  body.dark {
+    --sidebar-fill: rgb(27, 27, 28);
+    --label-primary: rgb(249, 250, 251);
+    --label-secondary: rgb(207, 211, 214);
+    --label-tertiary: rgb(173, 178, 184);
+    --label-caption: rgb(129, 133, 140);
+    --label-dimmed: rgb(67, 69, 74);
+    --interactive-hover: rgba(255, 255, 255, 0.08);
+    --border-l1: rgba(255, 255, 255, 0.08);
+    --border-l3: rgba(255, 255, 255, 0.16);
+    --border-l4: rgba(255, 255, 255, 0.2);
+    --button-elevated: rgb(67, 69, 74);
+    --button-floating-hover: rgb(53, 54, 56);
+    --business-primary: rgb(122, 170, 255);
+    --error-primary: rgb(242, 90, 90);
+    --success: rgb(78, 209, 126);
+    --bg-base: rgb(21, 21, 23);
+    --skeleton: rgba(255, 255, 255, 0.08);
+    --preview-bg: rgb(15, 15, 15);
+    --preview-panel: rgb(27, 27, 28);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    background: var(--preview-bg);
+    color: var(--label-primary);
+    font-family: var(--dsw-font-family);
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ── 预览说明条（不属于产品界面）───────────────────────────────────── */
+  .preview {
+    flex: none;
+    display: flex;
+    align-items: flex-start;
+    gap: 24px;
+    padding: 12px 16px;
+    background: var(--preview-panel);
+    border-bottom: 1px solid var(--border-l3);
+  }
+
+  .preview-head { flex: none; min-width: 260px; }
+
+  .preview-title {
+    margin: 0 0 2px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .preview-sub {
+    margin: 0;
+    font-size: 12px;
+    line-height: 17px;
+    color: var(--label-tertiary);
+  }
+
+  .preview-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+  }
+
+  .preview-btn {
+    font: inherit;
+    font-size: 12px;
+    line-height: 16px;
+    padding: 5px 10px;
+    border: 1px solid var(--border-l3);
+    border-radius: var(--dsw-radius-sm);
+    background: var(--button-elevated);
+    color: var(--label-primary);
+    cursor: pointer;
+  }
+
+  .preview-btn:hover { background: var(--button-floating-hover); }
+
+  .preview-btn[data-on='true'] {
+    border-color: var(--business-primary);
+    color: var(--business-primary);
+  }
+
+  .preview-notes {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 8px 20px;
+    font-size: 12px;
+    line-height: 17px;
+    color: var(--label-secondary);
+  }
+
+  .preview-notes b { color: var(--label-primary); font-weight: 600; }
+
+  .preview-notes code {
+    font-family: 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--label-tertiary);
+  }
+
+  /* ── 应用框（侧栏 + 主区）──────────────────────────────────────────── */
+  .frame {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+
+  /* ── 左侧整列 ──────────────────────────────────────────────────────── */
+  .sidebar {
+    flex: none;
+    width: 280px;                       /* columns.ts: SIDEBAR_DEFAULT */
+    display: flex;
+    flex-direction: column;
+    padding: 6px 12px;                 /* SidebarRoot.module.css .root */
+    background: var(--sidebar-fill);
+    color: var(--label-primary);
+    font-size: 14px;
+    border-right: 1px solid var(--border-l1);
+    overflow: hidden;
+  }
+
+  /* 品牌行（官方 .logoRow：词标在左、收起按钮在右） */
+  .logoRow {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 60px;
+    padding: 8px 0 8px 4px;
+    margin-bottom: 4px;
+  }
+
+  .brand {
+    flex: 1;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    overflow: hidden;
+    cursor: default;
+  }
+
+  .brandIdentity {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 24px;
+    min-width: 0;
+  }
+
+  .brandMark {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--label-primary);
+  }
+
+  .brandName {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    height: 24px;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 24px;
+    letter-spacing: 0.04em;
+    color: var(--label-primary);
+  }
+
+  /* 新建会话条（官方 .newSession） */
+  .newSession {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 38px;
+    margin: 0 2px 12px;
+    padding: 8px 12px;
+    border: 0.5px solid var(--border-l3);
+    border-radius: var(--dsw-radius-md);
+    background: var(--button-elevated);
+    color: var(--label-primary);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 22px;
+    cursor: pointer;
+  }
+
+  .newSession:hover { background: var(--button-floating-hover); }
+
+  .newSessionLabelMask { flex: 1; min-width: 0; }
+
+  .newSessionContent {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  /* 官方悬停时才露出的快捷键提示 */
+  .newSessionShortcut {
+    flex: none;
+    opacity: 0;
+    font-weight: 400;
+    color: var(--label-tertiary);
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  .newSession:hover .newSessionShortcut { opacity: 1; }
+
+  /* 主机行（多主机改造新增；插在新建会话下方、工作区列表上方） */
+  .hostRow {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 40px;
+    margin: 0 0 4px;
+    padding: 0 8px;
+    border: none;
+    border-radius: var(--dsw-radius-md);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .hostRow:hover { background: var(--interactive-hover); }
+
+  .hostRow:focus-visible {
+    outline: 2px solid var(--business-primary);
+    outline-offset: -2px;
+  }
+
+  .hostRowName {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+  }
+
+  .hostRowStatus {
+    flex: none;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--label-tertiary);
+  }
+
+  /* 在线状态点：6px 圆点（Rows.module.css 悬停卡里的 6px 状态点） */
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--label-caption);
+  }
+
+  .dot[data-online='true'] { background: var(--success); }
+
+  .chevron {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--label-secondary);
+    transition: transform 150ms var(--ds-ease-in-out);
+  }
+
+  .chevron[data-open='true'] { transform: rotate(90deg); }
+
+  /* 展开后的全部主机列表 */
+  .hostList {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px 0 6px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--border-l1);
+    animation: wide-in 200ms var(--ds-ease-in-out);
+  }
+
+  @keyframes wide-in { from { opacity: 0; } }
+
+  .hostItem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 32px;
+    padding: 0 8px 0 16px;
+    border: none;
+    border-radius: var(--dsw-radius-md);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .hostItem:hover { background: var(--interactive-hover); }
+
+  .hostItem[data-current='true'] {
+    background: var(--interactive-hover);
+    box-shadow: inset 2px 0 0 var(--business-primary);
+  }
+
+  .hostItemName {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .hostItem[data-offline='true'] .hostItemName {
+    color: var(--label-tertiary);
+  }
+
+  .hostTag {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: var(--dsw-radius-xs);
+    background: var(--interactive-hover);
+    color: var(--label-secondary);
+    font-size: 11px;
+    line-height: 15px;
+  }
+
+  .offlineText {
+    flex: none;
+    color: var(--label-tertiary);
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  /* 官方面板行（panellist）：一组全局面板入口，有面板才显示。
+     照 SidebarRoot.module.css：.panelList 是 gap 4px、下留 8px 的竖向列表；
+     .panelRow 每行 min-height 36px、内距 7px 8px、左右 2px、gap 8px、
+     圆角 12px、主墨色、悬停与选中都用 --dsw-alias-interactive-bg-hover。 */
+  .panelList {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+
+  .panelRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 2px;
+    min-height: 36px;
+    padding: 7px 8px;
+    border: none;
+    border-radius: var(--dsw-radius-md);
+    background: transparent;
+    color: var(--label-primary);
+    font: inherit;
+    line-height: 22px;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .panelRow:hover { background: var(--interactive-hover); }
+
+  .panelRow.panelActive { background: var(--interactive-hover); }
+
+  .panelRow:focus-visible {
+    outline: 2px solid var(--business-primary);
+    outline-offset: -2px;
+  }
+
+  .panelGlyph {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .panelTitle {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+
+  /* ── 官方工作区 / 会话列表 ─────────────────────────────────────────── */
+  .region {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin-left: -4px;
+    padding-left: 4px;
+    overflow: hidden;
+  }
+
+  .sectionHeader {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px;
+    height: 36px;                      /* WorkspaceBrowser.module.css */
+    margin-bottom: 4px;
+    padding-left: 4px;
+    color: var(--label-tertiary);
+  }
+
+  .sectionLabel {
+    flex: none;
+    font-size: 13px;
+    line-height: 20px;
+    margin-right: auto;
+    padding-left: 4px;
+  }
+
+  .iconButton {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;                       /* SidebarRoot .iconButton */
+    height: 28px;
+    border: none;
+    border-radius: var(--dsw-radius-sm);
+    background: transparent;
+    color: var(--label-secondary);
+    cursor: pointer;
+  }
+
+  .iconButton:hover { background: var(--interactive-hover); }
+
+  .list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: 16px;
+  }
+
+  .project {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .project + .project { margin-top: 4px; }
+
+  .projectRow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;                     /* Rows.module.css .projectRow */
+    padding: 0 8px;
+    border-radius: var(--dsw-radius-md);
+    color: var(--label-primary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .projectRow:hover { background: var(--interactive-hover); }
+
+  .projectRow .chevron { display: none; }
+  .projectRow:hover .chevron { display: inline-flex; }
+  .projectRow:hover .folder { display: none; }
+
+  .folderIcon {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--label-tertiary);
+  }
+
+  .projectTitle {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .projectCount {
+    flex: none;
+    color: var(--label-tertiary);
+    font-size: 12px;
+    line-height: 20px;
+  }
+
+  .sessionRow {
+    display: flex;
+    align-items: center;
+    gap: 0;
+    height: 32px;                     /* Rows.module.css .sessionRow */
+    padding: 0 8px 0 24px;
+    border-radius: var(--dsw-radius-md);
+    color: var(--label-primary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .sessionRow:hover { background: var(--interactive-hover); }
+
+  .sessionRow[data-selected='true'] { background: var(--interactive-hover); }
+
+  .slot {
+    flex: none;
+    width: 16px;                      /* Rows.module.css .slot */
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--label-tertiary);
+  }
+
+  .sessionTitle {
+    flex: 1;
+    min-width: 0;
+    margin: 0 6px 0 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+    line-height: 20px;
+  }
+
+  .sessionMeta {
+    flex: none;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--label-tertiary);
+    font-size: 12px;
+    line-height: 20px;
+  }
+
+  .sessionTime {
+    flex: none;
+    color: var(--label-tertiary);
+    font-size: 10px;
+    line-height: 16px;
+  }
+
+  .pinIndicator {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 20px;
+    margin-left: 6px;
+    color: var(--label-caption);
+  }
+
+  .rowActions {
+    flex: none;
+    display: none;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .sessionRow:hover .rowActions,
+  .sessionRow:hover .sessionTime,
+  .sessionRow:hover .pinIndicator {
+    display: none;
+  }
+
+  .sessionRow:hover .rowActions { display: inline-flex; }
+
+  .rowAction {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border: none;
+    border-radius: var(--dsw-radius-xs);
+    background: transparent;
+    color: var(--label-tertiary);
+    cursor: pointer;
+  }
+
+  .rowAction:hover { color: var(--label-primary); }
+
+  /* 运行中的会话：绿色环 + 弧（沿用本仓 host-session-tree.module.css 的画法） */
+  .spinner { display: block; color: var(--success); }
+  .spinnerTrack, .spinnerArc { fill: none; stroke: currentColor; stroke-width: 3.5; stroke-linecap: round; }
+  .spinnerTrack { opacity: 0.3; }
+  .spinnerArc { stroke-dasharray: 14 150; animation: spinner-spin 1.5s linear infinite; }
+
+  @keyframes spinner-spin { to { transform: rotate(360deg); } }
+
+  /* 底部（官方把设置钉在列底） */
+  .foot {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    padding-top: 4px;
+  }
+
+  .footRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 8px;
+    border-radius: var(--dsw-radius-md);
+    color: var(--label-secondary);
+    cursor: pointer;
+  }
+
+  .footRow:hover { background: var(--interactive-hover); }
+
+  .footLabel { font-size: 14px; line-height: 20px; }
+
+  /* ── 主区（示意）────────────────────────────────────────────────────── */
+  .center {
+    flex: 1;
+    min-width: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-base);
+  }
+
+  .centerHead {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 52px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--border-l1);
+    color: var(--label-secondary);
+    font-size: 13px;
+  }
+
+  .centerBody {
+    flex: 1;
+    min-height: 0;
+    padding: 28px 32px;
+    overflow: hidden;
+  }
+
+  .placeholderTitle {
+    margin: 0 0 4px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--label-primary);
+  }
+
+  .placeholderNote {
+    margin: 0 0 24px;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--label-tertiary);
+  }
+
+  .skeletonLine {
+    height: 12px;
+    margin-bottom: 12px;
+    border-radius: var(--dsw-radius-xs);
+    background: var(--skeleton);
+  }
+
+  .skeletonLine[data-w='62%'] { width: 62%; }
+  .skeletonLine[data-w='84%'] { width: 84%; }
+  .skeletonLine[data-w='48%'] { width: 48%; }
+
+  /* 切换中的整页遮罩 */
+  .switchMask {
+    position: absolute;
+    inset: 0;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: color-mix(in srgb, var(--bg-base) 72%, transparent);
+    backdrop-filter: blur(1px);
+  }
+
+  .switchMask[data-on='true'] { display: flex; }
+
+  .switchCard {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    border: 1px solid var(--border-l3);
+    border-radius: var(--dsw-radius-lg);
+    background: var(--bg-base);
+    font-size: 13px;
+    line-height: 20px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  }
+
+  .switchRing {
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--label-dimmed);
+    border-top-color: var(--business-primary);
+    border-radius: 50%;
+    animation: spinner-spin 700ms linear infinite;
+  }
+
+  /* 侧栏里切换中的行内提示 */
+  .switchingText {
+    display: none;
+    flex: none;
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--business-primary);
+  }
+
+  .hostRow[data-phase='switching'] .switchingText { display: inline; }
+
+  .hostRow[data-phase='switching'] .hostRowName {
+    color: var(--label-secondary);
+  }
+
+  /* 提示条 */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 520px;
+    padding: 10px 14px;
+    border: 1px solid var(--border-l3);
+    border-left: 3px solid var(--label-tertiary);
+    border-radius: var(--dsw-radius-md);
+    background: var(--preview-panel);
+    color: var(--label-primary);
+    font-size: 13px;
+    line-height: 20px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms var(--ds-ease-in-out);
+    z-index: 20;
+  }
+
+  .toast[data-show='true'] { opacity: 1; }
+  .toast[data-kind='error'] { border-left-color: var(--error-primary); }
+  .toast[data-kind='ok'] { border-left-color: var(--success); }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="preview">
+  <div class="preview-head">
+    <h1 class="preview-title">多主机 · 左侧整列（静态预览）</h1>
+    <p class="preview-sub">一次只显示一台主机；左边整列换成我们的实现，下面保留官方工作区/会话列表的样子。</p>
+    <div class="preview-actions">
+      <button type="button" class="preview-btn" data-act="expand">① 展开态</button>
+      <button type="button" class="preview-btn" data-act="collapse">② 收起态</button>
+      <button type="button" class="preview-btn" data-act="offline">③ 离线主机</button>
+      <button type="button" class="preview-btn" data-act="switching">④ 切换中</button>
+      <button type="button" class="preview-btn" data-act="reset">回到本机</button>
+      <button type="button" class="preview-btn" data-act="theme">深/浅色</button>
+    </div>
+  </div>
+  <div class="preview-notes">
+    <div><b>怎么看四个状态</b><br>① 点「新建会话」下面那条主机行 → 展开全部主机；② 再点一次收起；③ 点列表里灰色的 <code>dev-box</code> → 底部出现离线提示；④ 点 <code>gpu-server-01</code> → 侧栏出现「切换中」、主区蒙一层，约 1.4 秒后回到「已切换」，「本机」标记跟着挪到新主机那一行。</div>
+    <div><b>颜色与排版出处</b><br><code>SidebarRoot.module.css</code>（列几何、品牌行、新建会话条、控件高度、圆角）、<code>Rows.module.css</code>（项目行 34px / 会话行 32px / 字号 14·12·10 / 置顶标记）、<code>design-platform.css</code>（<code>--dsw-*</code> 取值）、<code>base.css</code>（圆角与字体）、<code>columns.ts</code>（侧栏 280px）。</div>
+    <div><b>已定的三条口径</b><br>① 品牌行与「新建会话」条都保留，主机行插在「新建会话」下方、工作区列表（分区头）上方；② <code>本机</code> 标记与高亮同一行，都指当前页正在显示的那台，切到别的节点后跟着移过去；③ 主机列表就地展开，不做浮层。</div>
+  </div>
+</header>
+
+<div class="frame">
+  <aside class="sidebar">
+    <!-- 品牌行（官方 .logoRow：词标 + 收起按钮） -->
+    <div class="logoRow">
+      <span class="brand">
+        <span class="brandIdentity">
+          <span class="brandMark" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M3.2 12.6c0-2.9 3-5.2 7-5.2 3.2 0 5.4 1.2 6.6 2.6l3.4-1.7-1 3.1 1.4 1.2-3.8.6c-1.2 2.1-3.6 3.6-6.6 3.6-4 0-7-2.3-7-4.2z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+              <circle cx="8.4" cy="11.4" r="0.9" fill="currentColor"/>
+            </svg>
+          </span>
+          <span class="brandName">DeepSeek</span>
+        </span>
+      </span>
+      <button type="button" class="iconButton" title="收起侧栏" aria-label="收起侧栏">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+          <rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.5" stroke="currentColor" stroke-width="1.3"/>
+          <path d="M6.25 2.75v10.5" stroke="currentColor" stroke-width="1.3"/>
+        </svg>
+      </button>
+    </div>
+
+    <!-- 新建会话条（官方 .newSession） -->
+    <button type="button" class="newSession" aria-label="新建会话">
+      <span class="newSessionLabelMask">
+        <span class="newSessionContent">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span>新建会话</span>
+        </span>
+      </span>
+      <span class="newSessionShortcut" aria-hidden="true">⌘N</span>
+    </button>
+
+    <!-- 主机行：当前主机显示名 + 在线点；点开展开全部主机 -->
+    <button type="button" class="hostRow" id="hostRow" aria-expanded="false">
+      <span class="dot" id="hostRowDot" data-online="true"></span>
+      <span class="hostRowName" id="hostRowName">MacBook Pro（办公室）</span>
+      <span class="switchingText">切换中…</span>
+      <span class="chevron" id="hostRowChevron" data-open="false" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </span>
+    </button>
+
+    <div class="hostList" id="hostList" hidden></div>
+
+    <!-- 官方面板行（panellist）：全局面板入口，有面板才显示。
+         照官方 nav.panelList：竖排的「图标 + 文字」行，选中项加 panelActive 底色。 -->
+    <nav class="panelList" aria-label="面板">
+      <button type="button" class="panelRow panelActive" aria-current="page">
+        <span class="panelGlyph" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M6.2 3.4a1.5 1.5 0 013 0v.7h2.1a.9.9 0 01.9.9v2.1h.7a1.5 1.5 0 010 3h-.7v2.1a.9.9 0 01-.9.9H8.1v-.7a1.5 1.5 0 00-3 0v.7H3.2a.9.9 0 01-.9-.9V9.9h.7a1.5 1.5 0 000-3h-.7V4.9a.9.9 0 01.9-.9h2.4z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="panelTitle">插件</span>
+      </button>
+      <button type="button" class="panelRow">
+        <span class="panelGlyph" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.2"/>
+            <path d="M8 4.9V8l2.2 1.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="panelTitle">定时任务</span>
+      </button>
+    </nav>
+
+    <!-- 官方工作区 / 会话列表（这一段保持官方的样子） -->
+    <div class="region">
+      <div class="sectionHeader">
+        <span class="sectionLabel">工作区</span>
+        <button type="button" class="iconButton" title="搜索" aria-label="搜索">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.25" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+        <button type="button" class="iconButton" title="筛选" aria-label="筛选">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M2.5 4h11M4.5 8h7M6.5 12h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="list" id="list"></div>
+    </div>
+
+    <div class="foot">
+      <div class="footRow">
+        <span aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.4" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.6v1.6M8 12.8v1.6M14.4 8h-1.6M3.2 8H1.6M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1M12.5 12.5l-1.1-1.1M4.6 4.6L3.5 3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </span>
+        <span class="footLabel">设置</span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="center">
+    <div class="centerHead">
+      <span id="centerHost">MacBook Pro（办公室）</span>
+      <span>·</span>
+      <span>主区只显示这一台主机上的会话</span>
+    </div>
+    <div class="centerBody">
+      <p class="placeholderTitle">主区（示意）</p>
+      <p class="placeholderNote">整页只服务当前这一台主机：会话、模型、设置都来自它自己。切换主机 = 整页换一台。</p>
+      <div class="skeletonLine" data-w="62%"></div>
+      <div class="skeletonLine" data-w="84%"></div>
+      <div class="skeletonLine" data-w="48%"></div>
+      <div class="skeletonLine" data-w="72%"></div>
+      <div class="skeletonLine" data-w="38%"></div>
+    </div>
+    <div class="switchMask" id="switchMask" data-on="false">
+      <div class="switchCard">
+        <span class="switchRing" aria-hidden="true"></span>
+        <span id="switchCardText">正在切换到 gpu-server-01…</span>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+  /* ── 假数据 ──────────────────────────────────────────────────────────
+     主机名、在线状态、会话标题都是编的，只用来把四个状态跑出来。
+     local 只表示「最初打开的那台机器」，不再决定「本机」标记的位置：
+     那个标记现在跟着当前页正在显示的主机走。 */
+  const HOSTS = [
+    { id: 'local', name: 'MacBook Pro（办公室）', local: true, online: true },
+    { id: 'gpu', name: 'gpu-server-01', local: false, online: true },
+    { id: 'nas', name: 'home-nas', local: false, online: true },
+    { id: 'devbox', name: 'dev-box', local: false, online: false },
+  ]
+
+  const WORKSPACES = {
+    local: [
+      {
+        title: 'threadharbor', count: 4, open: true,
+        sessions: [
+          { title: '多主机迁移：阶段 3 接入 DSH', meta: 'grok', time: '14:02', pinned: true, selected: true },
+          { title: '侧栏主机行定稿', meta: 'codex', time: '13:20', running: true },
+          { title: '检查 profile 接线', meta: '', time: '昨天' },
+          { title: 'DSH 升级后的声明行核对', meta: 'claude', time: '周一' },
+        ],
+      },
+      {
+        title: 'dsh-plugins', count: 2, open: true,
+        sessions: [
+          { title: 'chat-power 的文件卡片', meta: '', time: '周二' },
+          { title: 'model-quota 共享包拆分', meta: 'grok', time: '上周' },
+        ],
+      },
+    ],
+    gpu: [
+      {
+        title: 'inference', count: 3, open: true,
+        sessions: [
+          { title: 'vLLM 吞吐压测', meta: 'codex', time: '11:41', pinned: true },
+          { title: '显卡占用排查', meta: '', time: '10:05', running: true },
+          { title: '批量任务调度', meta: 'grok', time: '昨天' },
+        ],
+      },
+    ],
+    nas: [
+      {
+        title: 'media', count: 1, open: true,
+        sessions: [
+          { title: '照片索引重建', meta: '', time: '09:12' },
+        ],
+      },
+    ],
+    devbox: [],
+  }
+
+  const state = {
+    currentId: 'local',
+    expanded: false,
+    phase: 'idle',           // idle | switching
+    pendingId: null,
+    timer: null,
+  }
+
+  const el = {
+    hostRow: document.getElementById('hostRow'),
+    hostRowName: document.getElementById('hostRowName'),
+    hostRowDot: document.getElementById('hostRowDot'),
+    hostRowChevron: document.getElementById('hostRowChevron'),
+    hostList: document.getElementById('hostList'),
+    list: document.getElementById('list'),
+    centerHost: document.getElementById('centerHost'),
+    switchMask: document.getElementById('switchMask'),
+    switchCardText: document.getElementById('switchCardText'),
+    toast: document.getElementById('toast'),
+  }
+
+  const currentHost = () => HOSTS.find(host => host.id === state.currentId)
+
+  function svg(paths, size = 16) {
+    return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 16 16" fill="none">' + paths + '</svg>'
+  }
+
+  const ICON_CHEVRON = svg('<path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>')
+  const ICON_FOLDER = svg('<path d="M2 4.5A1.5 1.5 0 013.5 3h2.2l1.2 1.5h5.6A1.5 1.5 0 0114 6v5.5A1.5 1.5 0 0112.5 13h-9A1.5 1.5 0 012 11.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>')
+  const ICON_PIN = svg('<path d="M9.2 2.2l4.6 4.6-1.6 1.1-.4 3-2.3-2.3-3.4 3.4 3.2-4.6-2.2-2.2 4.6.3z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>')
+  const ICON_MORE = svg('<circle cx="3.5" cy="8" r="1" fill="currentColor"/><circle cx="8" cy="8" r="1" fill="currentColor"/><circle cx="12.5" cy="8" r="1" fill="currentColor"/>')
+  const ICON_ARCHIVE = svg('<rect x="2.2" y="3.2" width="11.6" height="3" rx="1" stroke="currentColor" stroke-width="1.2"/><path d="M3.4 6.2v6A1.4 1.4 0 004.8 13.6h6.4a1.4 1.4 0 001.4-1.4v-6" stroke="currentColor" stroke-width="1.2"/>')
+
+  const SPINNER = '<svg class="spinner" width="14" height="14" viewBox="0 0 14 14">'
+    + '<circle class="spinnerTrack" cx="7" cy="7" r="5"/>'
+    + '<circle class="spinnerArc" cx="7" cy="7" r="5"/></svg>'
+
+  function renderHostRow() {
+    const host = currentHost()
+    el.hostRowName.textContent = host.name
+    el.hostRowDot.dataset.online = String(host.online)
+    el.hostRow.dataset.phase = state.phase
+    el.hostRow.setAttribute('aria-expanded', String(state.expanded))
+    el.hostRowChevron.dataset.open = String(state.expanded)
+  }
+
+  function renderHostList() {
+    if (!state.expanded) {
+      el.hostList.hidden = true
+      el.hostList.innerHTML = ''
+      return
+    }
+    el.hostList.hidden = false
+    el.hostList.innerHTML = HOSTS.map(host => {
+      const isCurrent = host.id === state.currentId
+      // 「本机」= 当前页正在显示的那台：跟着高亮走，切到别的节点后移到那一行。
+      const tag = isCurrent ? '<span class="hostTag">本机</span>' : ''
+      const offline = host.online ? '' : '<span class="offlineText">离线</span>'
+      return '<button type="button" class="hostItem" data-host="' + host.id + '"'
+        + ' data-current="' + String(isCurrent) + '"'
+        + ' data-offline="' + String(!host.online) + '">'
+        + '<span class="dot" data-online="' + String(host.online) + '"></span>'
+        + '<span class="hostItemName">' + host.name + '</span>'
+        + offline + tag
+        + '</button>'
+    }).join('')
+  }
+
+  function renderList() {
+    const groups = WORKSPACES[state.currentId] || []
+    el.list.innerHTML = groups.map(group => {
+      const rows = group.sessions.map(session => {
+        const slot = session.running
+          ? '<span class="slot">' + SPINNER + '</span>'
+          : '<span class="slot"></span>'
+        const meta = session.meta ? '<span class="sessionMeta">' + session.meta + '</span>' : ''
+        const pin = session.pinned
+          ? '<span class="pinIndicator">' + ICON_PIN + '</span>'
+          : ''
+        const time = '<span class="sessionTime">' + session.time + '</span>'
+        const actions = '<span class="rowActions">'
+          + '<button type="button" class="rowAction" title="置顶" aria-label="置顶">' + ICON_PIN + '</button>'
+          + '<button type="button" class="rowAction" title="归档" aria-label="归档">' + ICON_ARCHIVE + '</button>'
+          + '<button type="button" class="rowAction" title="更多" aria-label="更多">' + ICON_MORE + '</button>'
+          + '</span>'
+        return '<div class="sessionRow" data-selected="' + String(Boolean(session.selected)) + '">'
+          + slot
+          + '<span class="sessionTitle">' + session.title + '</span>'
+          + meta + pin + time + actions
+          + '</div>'
+      }).join('')
+      return '<div class="project">'
+        + '<div class="projectRow">'
+        + '<span class="chevron">' + ICON_CHEVRON + '</span>'
+        + '<span class="folderIcon">' + ICON_FOLDER + '</span>'
+        + '<span class="projectTitle">' + group.title + '</span>'
+        + '<span class="projectCount">' + group.count + '</span>'
+        + '</div>'
+        + rows
+        + '</div>'
+    }).join('')
+  }
+
+  function renderCenter() {
+    el.centerHost.textContent = currentHost().name
+    const pending = HOSTS.find(host => host.id === state.pendingId)
+    el.switchCardText.textContent = '正在切换到 ' + (pending ? pending.name : '') + '…'
+    el.switchMask.dataset.on = String(state.phase === 'switching')
+  }
+
+  function render() {
+    renderHostRow()
+    renderHostList()
+    renderList()
+    renderCenter()
+  }
+
+  let toastTimer = null
+  function toast(text, kind) {
+    el.toast.textContent = text
+    el.toast.dataset.kind = kind || 'info'
+    el.toast.dataset.show = 'true'
+    window.clearTimeout(toastTimer)
+    toastTimer = window.setTimeout(() => { el.toast.dataset.show = 'false' }, 2600)
+  }
+
+  /* 点主机行：展开 / 收起 */
+  el.hostRow.addEventListener('click', () => {
+    state.expanded = !state.expanded
+    render()
+  })
+
+  /* 点某台主机：离线 → 提示不可用；在线 → 切换中 → 已切换 */
+  el.hostList.addEventListener('click', event => {
+    const item = event.target.closest('[data-host]')
+    if (item === null) return
+    const host = HOSTS.find(entry => entry.id === item.dataset.host)
+    if (host === undefined) return
+    if (host.id === state.currentId) {
+      state.expanded = false
+      render()
+      return
+    }
+    if (!host.online) {
+      toast('「' + host.name + '」当前离线，无法切换到这台主机。', 'error')
+      render()
+      return
+    }
+    state.pendingId = host.id
+    state.phase = 'switching'
+    state.expanded = false
+    render()
+    window.clearTimeout(state.timer)
+    state.timer = window.setTimeout(() => {
+      state.currentId = host.id
+      state.pendingId = null
+      state.phase = 'idle'
+      render()
+      toast('已切换到「' + host.name + '」。', 'ok')
+    }, 1400)
+  })
+
+  /* 预览条上的四个状态按钮 */
+  document.querySelector('.preview-actions').addEventListener('click', event => {
+    const btn = event.target.closest('[data-act]')
+    if (btn === null) return
+    const act = btn.dataset.act
+    if (act === 'expand') {
+      state.expanded = true
+      render()
+    } else if (act === 'collapse') {
+      state.expanded = false
+      render()
+    } else if (act === 'offline') {
+      state.expanded = true
+      render()
+      const offline = el.hostList.querySelector('[data-host="devbox"]')
+      if (offline !== null) offline.click()
+    } else if (act === 'switching') {
+      const target = el.hostList.querySelector('[data-host="gpu"]')
+        || (function () { state.expanded = true; render(); return el.hostList.querySelector('[data-host="gpu"]') })()
+      if (target !== null) target.click()
+    } else if (act === 'reset') {
+      window.clearTimeout(state.timer)
+      state.currentId = 'local'
+      state.pendingId = null
+      state.phase = 'idle'
+      state.expanded = false
+      render()
+    } else if (act === 'theme') {
+      document.body.classList.toggle('dark')
+    }
+  })
+
+  render()
+</script>
+</body>
+</html>
