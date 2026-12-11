@@ -22,3 +22,6 @@ packages/*/src/**/*.map
 # 声明，tsc 直接报错）。见 packages/dsh-client/src/css-modules.d.ts。
 !packages/*/src/**/*.d.ts
 /.qoder/
+
+# 中心构建产物：随插件包分发，但不入库（打包用 files 字段纳入）
+/packages/dsh-central/dist/
