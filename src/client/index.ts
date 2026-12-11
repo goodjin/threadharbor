@@ -51,13 +51,12 @@ import type { GatewayOpening } from '../gateway.ts'
 import type { AgentDescriptor, GatewayResult, SessionGateway } from '../gateway.ts'
 import { runSessionProbe } from '../probe.ts'
 import type { ProbeOutcome } from '../probe.ts'
-import { layeredIdentitySettings, IDENTITY_STORAGE_KEY } from '../settings-source.ts'
+import { IDENTITY_STORAGE_KEY } from '../settings-source.ts'
 import { registerSessionIdBar } from '../session-id-bar.ts'
-import { HOST_ACCESS_ORIGIN_KEY, HOST_REGISTRY_KEY, HOST_STORE_ENTRY_ID, hostRegistry } from '@goodjin2/dsh-host-federation'
+import { HOST_ACCESS_ORIGIN_KEY, HOST_REGISTRY_KEY, HOST_STORE_ENTRY_ID } from '@goodjin2/dsh-host-federation'
 import { startHostStore } from '../host-store.ts'
 import type { HostStoreChannel, HostStoreDeps, StoreOp } from '../host-store.ts'
 import { startMobileLayout } from '../mobile-layout.ts'
-import { startRollUpSection } from '../rollup-section.ts'
 import { startPairingSurface } from '../pairing-panel.ts'
 import { createConnectPanelStore } from '../connect-panel.tsx'
 import { legacyKeysPresent, LEGACY_BROWSER_KEYS } from '../legacy-keys.ts'
@@ -102,13 +101,14 @@ export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.s
 // every export under src/client and requires it in the built artifact, and a
 // name that only tests import would silently drop out of the bundle.
 
-/** Shared identity of the sidebar entry and the body it mounts. */
-const PANEL_ID = 'threadharbor-rollup'
+/**
+ * The settings section's id. The cross-host roll-up it used to be named after
+ * is gone (2026-12-11); what stays is the hosts section — connection, legacy
+ * cleanup and this machine's agents.
+ */
+const PANEL_ID = 'threadharbor-hosts'
 /** Row order in the global panel list; above 100 sits below DSH's own rows. */
 const PANEL_ORDER = 100
-/** How often this tab re-announces itself, and how long silence means gone. */
-const HEARTBEAT_MS = 10_000
-const STALE_MS = 30_000
 
 /** One effect's worth of cleanup, as the slot host accepts it. */
 type SlotEffect = (() => void) | Iterable<() => void, void, void>
@@ -341,29 +341,11 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   // 本机身份与旧键清理都跟着本机的设置走（2026-10-12 用户要求：名单当然
   // 应该跟着本机的设置走）：都走同一条设置通道，浏览器用 Tailscale 地址
   // 打开时也一样。没有通道时旧键读为空、旧数据清理节不显示（§11.1：用户
-  // 看不到就不打扰）。本标签页自己的身份覆盖仍留在 sessionStorage：那份
-  // per-tab 覆盖让同一 DSH 的两个标签页各认各的主机，这不是要修的 bug。
+  // 看不到就不打扰）。
   const hostStoreDepsResult = hostStoreDeps(ctx, message => { log.warn(message) })
   const hostStore = startHostStore(hostStoreDepsResult.deps, t)
-  const settings = layeredIdentitySettings(window.sessionStorage, hostStore.storage)
-  let section = startRollUpSection({
-    settings,
-    setInterval: (handler, ms) => window.setInterval(handler, ms),
-    clearInterval: handle => { window.clearInterval(handle) },
-    report: message => { log.warn(message) },
-    heartbeatMs: HEARTBEAT_MS,
-    staleMs: STALE_MS,
-  })
-  // The heartbeat announces this host for the plugin's lifetime, not just
-  // while the panel is open: a tab that never opens the panel would otherwise
-  // leave its own row empty in every other tab.
-  ctx.effect(() => () => { section.dispose() }, 'threadharbor: roll-up section')
-  // The machine's document lands after mount; the section took its identity
-  // from an empty storage and must take the configured one the moment it
-  // appears (same path as an explicit save).
-  ctx.effect(() => hostStore.subscribe(() => { section.rereadIdentity() }), 'threadharbor: identity re-read on host storage hydration')
   // Another tab of this host writing the document says so on the settings
-  // channel; re-read so this tab's list and names follow.
+  // channel; re-read so this tab's names follow.
   ctx.effect(() => settingsInvalidation(ctx, () => { hostStore.refresh() }), 'threadharbor: host storage invalidation')
   // Self-report where settings actually stand once the first read settled.
   void hostStore.settled().then(() => {
@@ -497,10 +479,8 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
 
   // Self-report at mount. This panel is easy to mistake for a plugin that
   // never loaded; these lines are how anyone can tell the difference.
-  const identity = section.identity()
   log.info(`panel registered: id=${PANEL_ID}, slots=settings.section, order=${PANEL_ORDER}`)
   log.info(`probe gateway: ${mountOpening.gateway === undefined ? `not open at mount (missing ${mountOpening.missing.join(', ')}); retried per use` : 'open'}`)
-  log.info(`roll-up identity: ${identity.hostId}${identity.derived ? ' (derived from page origin; configure it in the panel)' : ''}`)
 }
 
 /**

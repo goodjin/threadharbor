@@ -177,11 +177,11 @@ describe('面板挂载', () => {
     expect(() => { apply(ctx) }).not.toThrow()
 
     const sections = ctx.core.entriesOfSlot('settings.section')
-    expect(sections.some(entry => entry.options.id === 'threadharbor-rollup')).toBe(true)
+    expect(sections.some(entry => entry.options.id === 'threadharbor-hosts')).toBe(true)
     // 旧的主机面板与 HostSwitcher 注册已删除（2026-12-11）：侧栏不再有
     // 这条面板行，主区也不再挂它的 keyed 座位。
-    expect(ctx.core.entriesOfSlot('main').some(entry => entry.options.key === 'threadharbor-rollup')).toBe(false)
-    expect(ctx.core.entriesOfSlot('sidebar.panellist').some(entry => entry.options.id === 'threadharbor-rollup')).toBe(false)
+    expect(ctx.core.entriesOfSlot('main').some(entry => entry.options.key === 'threadharbor-hosts')).toBe(false)
+    expect(ctx.core.entriesOfSlot('sidebar.panellist').some(entry => entry.options.id === 'threadharbor-hosts')).toBe(false)
     expect(ctx.core.entriesOfSlot('main').some(entry => entry.options.key === 'threadharbor-remote-session')).toBe(false)
   })
 
@@ -205,7 +205,7 @@ describe('面板挂载', () => {
     expect(() => { apply(ctx) }).not.toThrow()
 
     const sections = ctx.core.entriesOfSlot('settings.section')
-    expect(sections.some(entry => entry.options.id === 'threadharbor-rollup')).toBe(true)
+    expect(sections.some(entry => entry.options.id === 'threadharbor-hosts')).toBe(true)
     expect(ctx.warnings.some(message => message.includes('remote.session'))).toBe(true)
   })
 
