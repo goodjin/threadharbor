@@ -270,183 +270,23 @@
  * The form page's fields: label over control, one column, so the add page and
  * the detail page read the same. Read-only values keep the field's place.
  */
-.accessModes {
-  border: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 
-.launchUrlBox {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--dsw-radius-sm);
-  border: 1px solid var(--dsw-alias-settings-card-stroke);
-  background: var(--dsw-alias-settings-card-fill);
-}
-
-.launchUrlText {
-  display: block;
-  word-break: break-all;
-  font-size: 12px;
-}
-
-.sshSection {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
 
 /* 主机信息之下的部署信息框：独立一块，部署中的异常也落在框内。 */
-.deploySection {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--dsw-alias-border-l2);
-}
 
-.comboRow {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
 
 .comboRow .input {
   flex: 1;
   min-width: 0;
 }
 
-.segmented {
-  display: flex;
-  gap: 4px;
-  margin-top: 6px;
-}
 
-.segmentedItem,
-.segmentedActive {
-  flex: 1;
-  border-radius: var(--dsw-radius-sm);
-  border: 1px solid var(--dsw-alias-settings-card-stroke);
-  background: var(--dsw-alias-settings-card-fill);
-  padding: 6px 8px;
-  font-size: 13px;
-  cursor: pointer;
-}
 
-.segmentedActive {
-  background: var(--dsw-alias-label-primary);
-  color: var(--dsw-alias-label-on-accent);
-  border-color: transparent;
-}
 
-.addMethodList {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 8px;
-}
 
-.addMethodCard {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  text-align: left;
-  padding: 12px 14px;
-  border-radius: var(--dsw-radius-sm);
-  border: 1px solid var(--dsw-alias-settings-card-stroke);
-  background: var(--dsw-alias-settings-card-fill);
-  cursor: pointer;
-}
 
-.addMethodTitle {
-  font-size: 15px;
-  font-weight: 600;
-}
 
-.sshKeys {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: var(--dsw-radius-sm);
-  border: 1px solid var(--dsw-alias-settings-card-stroke);
-  background: var(--dsw-alias-settings-card-fill);
-}
 
-.bindProgressSticky {
-  composes: sshKeys;
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  box-shadow: 0 1px 0 var(--dsw-alias-settings-card-stroke);
-}
-
-.progressCurrent {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-}
-
-.progressRunning {
-  composes: stateLine;
-  color: var(--dsw-alias-brand-primary);
-  font-weight: 600;
-}
-
-.bindFailureBox {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: var(--dsw-radius-sm);
-  border: 1px solid var(--dsw-alias-state-error-primary);
-  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
-}
-
-.bindNextAction {
-  margin: 0;
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.progressLogDetails {
-  margin: 0;
-  font-size: 12px;
-}
-
-.progressLogDetails summary {
-  cursor: pointer;
-  color: var(--dsw-alias-label-caption);
-}
-
-.sshKeyRow {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  font-family: var(--dsw-font-mono, ui-monospace, monospace);
-  font-size: 12px;
-}
-
-.textarea {
-  width: 100%;
-  min-height: 72px;
-  font-family: var(--dsw-font-mono, ui-monospace, monospace);
-  font-size: 12px;
-  border-radius: var(--dsw-radius-sm);
-  border: 1px solid var(--dsw-alias-settings-card-stroke);
-  background: var(--dsw-alias-settings-card-fill);
-  color: var(--dsw-alias-label-primary);
-  padding: 8px;
-  box-sizing: border-box;
-}
 
 .formGrid {
   display: flex;
@@ -710,84 +550,6 @@
   flex-wrap: wrap;
 }
 
-/* 从 Tailscale 选：表单前面的入口，和它拉出来的节点清单（2026-10-13
-   用户反馈：放在表单前面，选一台把名称和 IP 一起填上）。 */
-.tailscaleSection {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
-  max-width: 420px;
-}
-
-.tailscalePicker {
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-2);
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 248px;
-  overflow-y: auto;
-}
-
-.tailscalePickerBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.tailscalePickerTitle {
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.tailscalePeerList {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.tailscalePeer,
-.tailscalePeerOffline {
-  appearance: none;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-sm);
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  text-align: left;
-  padding: 6px 10px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tailscalePeer:hover {
-  border-color: var(--dsw-alias-brand-primary);
-}
-
-/* 未连接：置灰但仍可点——选了照样填地址，只是这台现在没在 tailnet 上。 */
-.tailscalePeerOffline {
-  opacity: 0.55;
-}
-
-.tailscalePeerName {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.tailscalePeerMeta {
-  font-size: 11px;
-  color: var(--dsw-alias-label-secondary);
-}
-
 /*
  * 手机/窄屏（2026-10-22）：列表行只留「名称 + 状态」和设置按钮，IP 列让位；
  * 表单不再被 420px 卡住；输入框 16px 防止 iOS 聚焦时整页缩放；点按目标
@@ -824,13 +586,11 @@
     padding: 4px 10px;
   }
 
-  .formGrid,
-  .tailscaleSection {
+  .formGrid {
     max-width: none;
   }
 
-  .input,
-  .textarea {
+  .input {
     font-size: 16px;
   }
 
@@ -839,8 +599,6 @@
     padding: 5px 12px;
   }
 
-  .sshKeyRow,
-  .launchUrlText,
   .readonlyValue {
     overflow-wrap: anywhere;
   }
@@ -848,123 +606,4 @@
   .verdictAdvice {
     max-width: none;
   }
-}
-
-/* ── 侧栏底部的主机切换器 ─────────────────────────────────────────
-   常驻在 sidebar.footer.action 槽：列出所有主机，选一台整页切过去。
-   折叠态（侧栏收起为 56px 轨道）只显示图标，弹层仍可读。 */
-.hostSwitcher {
-  position: relative;
-}
-
-.hostSwitcherTrigger {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 32px;
-  padding: 4px 10px;
-  box-sizing: border-box;
-  border-radius: 6px;
-}
-
-.hostSwitcherTrigger:hover {
-  background: var(--dsw-alias-state-hover, rgba(255, 255, 255, 0.06));
-}
-
-.hostSwitcherTrigger:focus-visible {
-  outline: 2px solid var(--dsw-alias-accent, #8ab4ff);
-  outline-offset: -2px;
-}
-
-.hostSwitcherTriggerLabel {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-}
-
-.hostSwitcherIcon {
-  flex: none;
-  display: inline-flex;
-  opacity: 0.75;
-}
-
-.hostSwitcherMenu {
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: calc(100% + 4px);
-  z-index: 50;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 4px;
-  background: var(--dsw-alias-surface-overlay, #151a24);
-  border: 1px solid var(--dsw-alias-border, #3a4252);
-  border-radius: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  max-height: 60vh;
-  overflow-y: auto;
-}
-
-.hostSwitcherItem {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  min-height: 32px;
-  padding: 4px 8px;
-  box-sizing: border-box;
-  border-radius: 5px;
-  text-align: left;
-}
-
-.hostSwitcherItem:hover {
-  background: var(--dsw-alias-state-hover, rgba(255, 255, 255, 0.06));
-}
-
-.hostSwitcherItem[data-current] {
-  background: var(--dsw-alias-state-active, rgba(138, 180, 255, 0.14));
-}
-
-.hostSwitcherItemLabel {
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-}
-
-.hostSwitcherItemTag {
-  flex: none;
-  font-size: 11px;
-  opacity: 0.6;
-}
-
-.hostSwitcherItem[data-add] {
-  color: var(--dsw-alias-accent, #8ab4ff);
-}
-
-/* Closed menu stays in the DOM but out of sight: */
-.hostSwitcherMenu:not([data-open]) {
-  display: none;
-}
-
-.hostSwitcherSeparator {
-  height: 1px;
-  margin: 4px 2px;
-  background: var(--dsw-alias-border, #3a4252);
 }

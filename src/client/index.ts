@@ -45,35 +45,26 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // `conversation.chat.node` keyed slot that Definition's renderer lands in.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
-import type { PropsRuntime, SlotCore, SlotMap } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SlotCore, SlotMap } from '@deepseek-ai/dsh-client-ui-slots'
 import { openSessionGateway } from '../gateway.ts'
 import type { GatewayOpening } from '../gateway.ts'
 import type { AgentDescriptor, GatewayResult, SessionGateway } from '../gateway.ts'
 import { runSessionProbe } from '../probe.ts'
 import type { ProbeOutcome } from '../probe.ts'
 import { layeredIdentitySettings, IDENTITY_STORAGE_KEY } from '../settings-source.ts'
-import { maybeRegisterSidebarTree } from '../sidebar-tree.ts'
-import { registerRemoteConversation } from '../remote-conversation.tsx'
-import { sharedRemoteConversation } from '../remote-conversation-store.ts'
 import { registerSessionIdBar } from '../session-id-bar.ts'
-import { HOST_ACCESS_ORIGIN_KEY, HOST_REGISTRY_KEY, HOST_STORE_ENTRY_ID, TAILSCALE_ERROR_KEY, TAILSCALE_PEERS_KEY, TAILSCALE_REFRESHED_KEY, TAILSCALE_REFRESH_KEY, hostRegistry } from '@goodjin2/dsh-host-federation'
-import type { TailscalePeer } from '@goodjin2/dsh-host-federation'
+import { HOST_ACCESS_ORIGIN_KEY, HOST_REGISTRY_KEY, HOST_STORE_ENTRY_ID, hostRegistry } from '@goodjin2/dsh-host-federation'
 import { startHostStore } from '../host-store.ts'
 import type { HostStoreChannel, HostStoreDeps, StoreOp } from '../host-store.ts'
 import { startMobileLayout } from '../mobile-layout.ts'
 import { startRollUpSection } from '../rollup-section.ts'
-import { buildHostSessions, readSessionSources } from '../session-source.ts'
-import type { SectionSession, SessionRead } from '../session-source.ts'
 import { startPairingSurface } from '../pairing-panel.ts'
-import { startFederationAnnounce } from '../federation-announce.ts'
 import { AgentPanel } from '../panel.tsx'
-import { HostIcon, HOST_ICON_PANEL_ORDER } from '../host-icon.tsx'
-import { HostSwitcher, type HostSwitcherFace } from '../host-switcher.tsx'
-import type { AgentListPort, AgentPanelBusinessProps, ProbeStarter, RemotePort, TailscalePeersResult, TailscalePort } from '../panel.tsx'
-import { readRemotePeer, startRemotePeer } from '../ssh-deploy.ts'
+import type { AgentListPort, AgentPanelBusinessProps, ProbeStarter } from '../panel.tsx'
 import { NAMESPACE, en, fallbackT, zh } from '../locales.ts'
 import type { ClientLocaleKey, RuntimeT } from '../locales.ts'
-import { createElement } from 'react'
+import { forkSidebarEnabled, registerForkSidebar } from '../sidebar-fork/register.ts'
+import type { ForkShortcutRow, ForkSidebarFace, ForkSlotEntry, ForkSlotHost, ForkSnapshot } from '../sidebar-fork/register.ts'
 
 /** Required browser services. The remote namespace is the gateway's whole door
  *  to the host: without declaring it here, the context refuses every read of it
@@ -100,8 +91,10 @@ import { createElement } from 'react'
  * "remote.session" without inject），而官方那几处用到它的入口全都声明了它。
  * `remote.workspaceFiles`：会话区读文本正文走 `workspaceFiles.read`。
  * 不声明的话，这一读会抛 cannot get property。
+ * `layout`：侧栏外壳 fork 要经它收起/展开列、切主面板（官方 ui-sidebar 同样
+ * 声明）。ui-layout 是框架自身那一列的主人，一定在图上。
  */
-export const inject = ['slots', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'uiConversation', 'uiWorkspace', 'sessions', 'locale']
+export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'uiConversation', 'uiWorkspace', 'sessions', 'locale']
 
 // The panel's pieces are one published surface: the verify-build step reads
 // every export under src/client and requires it in the built artifact, and a
@@ -172,7 +165,7 @@ export type ClientPanelContext = {
  * @param label - the sidebar row's label, re-read per render so it follows the
  * active locale without re-registering (SlotLabel's thunk form).
  */
-export function registerPanelSlots(slots: PanelSlotHost, face: AgentPanelBusinessProps, label: () => string, openAddHost: () => void): void {
+export function registerPanelSlots(slots: PanelSlotHost, face: AgentPanelBusinessProps, label: () => string): void {
   // The hosts surface lives in the settings dialog as one section (its sidebar
   // row and main-panel seat are gone): `settings.section` is the list the
   // dialog's rail renders from, and `inject` hands the section its business
@@ -181,36 +174,6 @@ export function registerPanelSlots(slots: PanelSlotHost, face: AgentPanelBusines
   settingsSlots.inject('settings.section', () => settingsSlots.register(
     { name: 'settings.section', id: PANEL_ID, order: PANEL_ORDER, label, locale: NAMESPACE, inject: () => face },
     AgentPanel,
-  ))
-  // The same surface, a second seat: the sidebar's global panel row and the
-  // main column it switches to. The row's id and the main slot's key are the
-  // same string on purpose — the sidebar draws that row as a button whose
-  // click is `selectPanel(id)`, so a mismatch would leave the button pointing
-  // at a panel that does not exist.
-  slots.inject('sidebar.panellist', () => slots.register(
-    { name: 'sidebar.panellist', id: PANEL_ID, order: HOST_ICON_PANEL_ORDER, label, locale: NAMESPACE },
-    HostIcon,
-  ))
-  slots.inject('main', () => slots.register(
-    { name: 'main', key: PANEL_ID, locale: NAMESPACE, inject: () => face },
-    AgentPanel,
-  ))
-
-  // The host switcher: a resident control at the sidebar's foot (the
-  // `sidebar.footer.action` slot) listing every host and switching the whole
-  // page to the picked one. It shares the panel's face (rollUp / registry /
-  // navigate) and adds `openAddHost` for its "＋ add host" entry, which opens
-  // the hosts panel on its add view. `wide` comes from the slot's owner props
-  // (false = 56px rail): the trigger shows only its icon then.
-  slots.inject('sidebar.footer.action', () => slots.register(
-    {
-      name: 'sidebar.footer.action',
-      id: 'threadharbor-host-switcher',
-      order: 1,
-      locale: NAMESPACE,
-      inject: (): HostSwitcherFace => ({ ...face, openAddHost }),
-    },
-    HostSwitcher,
   ))
 }
 
@@ -312,7 +275,19 @@ export function panelProbe(openGateway: () => GatewayOpening, t?: RuntimeT): Pro
  * @param ctx - the browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
-  applyToClientPanel(ctx)
+  try {
+    applyToClientPanel(ctx)
+  } catch (error) {
+    // 入口绝不把异常抛出去（激活预检的判据）：一个服务没就位、一个被拒的
+    // 服务读取，只该让这片界面缺席，不能把整条 entry 标成 failed——那在
+    // 宿主里等于「整个浏览器半边没装上」。日志本身也包在兜底里：沙箱渲染器
+    // 可能连 console 都没有。
+    try {
+      console.warn(`threadharbor: client entry degraded — ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+      // 没有 console 的沙箱：静默降级，激活面照常存活。
+    }
+  }
 }
 
 /**
@@ -351,11 +326,10 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   } else {
     ctx.effect(() => locale.register(NAMESPACE, { zh, en }), 'threadharbor: locale dictionary')
   }
-  // The runtime layer's copy (port failures, ssh-deploy HTTP errors) reads
-  // through this same seat: it threads into the ports below and the
-  // ssh-deploy calls, so a live bind follows the active language, and the
-  // fallback reads the dictionary's source text so the ports work unchanged
-  // without a locale service.
+  // The runtime layer's copy (port failures) reads through this same seat: it
+  // threads into the ports below, so a live bind follows the active language,
+  // and the fallback reads the dictionary's source text so the ports work
+  // unchanged without a locale service.
   const t: RuntimeT = locale?.bind(NAMESPACE) ?? fallbackT
   // 手机窄屏：侧栏展开时改浮层 + 遮罩（DSH 默认会把它挤进主列），点遮罩
   // 或侧栏导航后自动收起；桌面宽度下这段样式与监听都不生效。
@@ -371,7 +345,6 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   // claim two hosts, and it is not a bug to fix.
   const hostStoreDepsResult = hostStoreDeps(ctx, message => { log.warn(message) })
   const hostStore = startHostStore(hostStoreDepsResult.deps, t)
-  const tailscale = tailscalePort(ctx, hostStoreDepsResult.channel, message => { log.warn(message) }, t)
   const settings = layeredIdentitySettings(window.sessionStorage, hostStore.storage)
   const registry = hostRegistry(hostStore.storage)
   let section = startRollUpSection({
@@ -390,18 +363,6 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   // from an empty storage and must take the configured one the moment it
   // appears (same path as an explicit save).
   ctx.effect(() => hostStore.subscribe(() => { section.rereadIdentity() }), 'threadharbor: identity re-read on host storage hydration')
-  // 主机互通：把这份身份（id + 显示名）报到宿主侧，宿主据此铸出带令牌入口，
-  // 再把「自己 + 登记簿」推给其余主机。身份变更立即重报，另有慢轮询刷新
-  // 进程重启后的令牌。请求失败只是一条日志，页面照常。
-  const announcer = startFederationAnnounce({
-    identity: () => {
-      const current = section.identity()
-      return { hostId: current.hostId, hostTitle: current.hostTitle }
-    },
-    subscribe: listener => section.subscribe(() => { listener() }),
-    log: message => { log.warn(message) },
-  })
-  ctx.effect(() => () => { announcer.dispose() }, 'threadharbor: federation announce')
   // Another tab of this host writing the document says so on the settings
   // channel; re-read so this tab's list and names follow.
   ctx.effect(() => settingsInvalidation(ctx, () => { hostStore.refresh() }), 'threadharbor: host storage invalidation')
@@ -434,46 +395,30 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
       posture: () => hostStore.posture(),
       subscribe: hostStore.subscribe,
     },
-    tailscale,
     listenStorage: handler => {
       window.addEventListener('storage', handler)
       return () => { window.removeEventListener('storage', handler) }
     },
     navigate: (url: string): void => { window.location.assign(url) },
   }
-  // The sidebar host switcher's "＋ add host" entry: bring the hosts panel to
-  // the main column, then tell it to open its add view. selectPanel comes from
-  // the layout service (same path remote-conversation uses); the event carries
-  // the "go to add" intent the panel cannot read off a slot selection.
-  const openAddHost = (): void => {
-    const layout = ctx.get('layout') as { selectPanel?: (id: string | null) => void } | undefined
-    if (typeof layout?.selectPanel === 'function') layout.selectPanel(PANEL_ID)
-    window.dispatchEvent(new CustomEvent('threadharbor:open-add-host'))
+  safeRegister('panel slots', () => registerPanelSlots(ctx.slots, face, () => t('panel.label')), message => log.warn(message))
+
+  // 侧栏整列替换的第一步（设计文档 §7）：官方外壳 fork 进场，占同名槽
+  // `sidebar`（七个洞同名同 kind）与 `shell.leading`，注入面照官方接。
+  // 官方那一行由 profile 覆盖层 `disabled: true` 关掉；本步只做到「注册进来、
+  // 编译与构建通过」，主机行、连接页、删除旧注册都是后面两步（所以旧的主机
+  // 面板/跨机会树/HostSwitcher 注册原样留着）。
+  // 回滚开关默认开：`threadharbor.sidebarFork` = `off` 时这里什么都不注册，
+  // 再去掉覆盖层的 disabled 即回到官方列（§7.4：两步都要做，只做一步会撞
+  // 「同槽重复注册」）。
+  if (forkSidebarEnabled()) {
+    safeRegister('sidebar fork', () => {
+      const fork = registerForkSidebar(ctx.slots as unknown as ForkSlotHost, forkSidebarFace(ctx, log))
+      ctx.effect(() => () => { fork.dispose() }, 'threadharbor: sidebar fork')
+    }, message => log.warn(message))
+  } else {
+    log.info('sidebar fork: off — the official ui-sidebar keeps the column')
   }
-  safeRegister('panel slots', () => registerPanelSlots(ctx.slots, face, () => t('panel.label'), openAddHost), message => log.warn(message))
-
-  // The shadow tree is opt-in now: by default nothing registers for
-  // sidebar.workspaces, so DSH's native browsing area keeps the slot and all
-  // of its own abilities (new project, unarchive, hover cards, shortcuts).
-  // Only `threadharbor.sidebarTree` = `on` brings the old shadowing tree back,
-  // as an experiment with the native list standing by.
-  safeRegister('sidebar tree', () => maybeRegisterSidebarTree(ctx.slots, ctx, registry), message => log.warn(message))
-
-  // The hosts surface reaches the main column through the sidebar's panel row
-  // (registered in registerPanelSlots): the row is a button the sidebar owns,
-  // and its click switches the main column to the hosts panel. Picking a host
-  // there and pressing "open" navigates the whole page to that machine's
-  // gateway path, so every machine runs its own native sidebar.
-
-  // Other hosts' sessions still run on their own machine. Selecting one swaps
-  // the main area for this panel; clicking a local session hands it back.
-  // With the shadow tree unregistered (the default) nothing reaches this panel
-  // any more: the tree was its only entry point (no sidebar icon). Task 6
-  // deletes this registration.
-  ctx.effect(
-    () => registerRemoteConversation(ctx.slots, sharedRemoteConversation()),
-    'threadharbor: remote conversation',
-  )
 
   // 输入框上的模型名：给外部 agent 的模型加一个 agent 前缀，好让选了谁在回答
   // 一眼看得见。2026-10-20 改法：不再替换整个「模型座位」，只占官方在
@@ -521,10 +466,9 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
                   if (existing === value) return
                   await pairingChannel.mutateDocument([{ kind: 'set', key: HOST_ACCESS_ORIGIN_KEY, value }])
                 }
-                // 宿主铸配对网址、以及把 self 推给对端时都读这份文档：立刻
-                // 重报一次，新地址不必等下一轮慢轮询。
+                // 宿主铸配对网址时读这份文档：立刻重读一次，新地址不必等
+                // 下一轮慢轮询。
                 hostStore.refresh()
-                announcer.announce()
               },
             },
           }),
@@ -535,76 +479,87 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
     ctx.effect(() => () => { pairing?.dispose() }, 'threadharbor: pairing surface')
   }
 
-  // A switched-away turn ends by naming the session that took over. This is
-  // what turns that ending into the on-page behavior the user asked for: a
-  // neutral notice where the error row used to be, and the view following the
-  // conversation into the new session. The progress surface rides along: the
-  // switch replaces the whole conversation panel, so it says so and loads the
-  // new session's first page before the notice jumps.
   // Self-report at mount. This panel is easy to mistake for a plugin that
   // never loaded; these lines are how anyone can tell the difference.
   const identity = section.identity()
-  log.info(`panel registered: id=${PANEL_ID}, slots=settings.section,sidebar.panellist,main, order=${PANEL_ORDER}/${HOST_ICON_PANEL_ORDER}`)
+  log.info(`panel registered: id=${PANEL_ID}, slots=settings.section, order=${PANEL_ORDER}`)
   log.info(`probe gateway: ${mountOpening.gateway === undefined ? `not open at mount (missing ${mountOpening.missing.join(', ')}); retried per use` : 'open'}`)
-  log.info(`roll-up identity: ${identity.hostId}${identity.derived ? ' (derived from page origin; configure it in the panel)' : ''}; session tree: DSH projections + remote pull via launchUrl`)
+  log.info(`roll-up identity: ${identity.hostId}${identity.derived ? ' (derived from page origin; configure it in the panel)' : ''}`)
 }
 
 /**
- * This host's session source over DSH's projections.
+ * The services the forked sidebar shell reads, taken off the page's context
+ * (design doc §7.2: the inject callbacks follow the official wiring).
+ *
+ * `layout` is the column's own service — the toggle and main-panel selection.
+ * `uiWorkspace` owns the New Session action. `shortcuts.catalog` supplies key
+ * hints; it is read optionally (an absent service means the controls render
+ * without hints, which upstream already handles) so a composition without the
+ * shortcuts package never keeps this whole client half from applying.
+ * `sidebar.panellist` is read through the slot core, so the panel rows follow
+ * registrations, and the locale service re-reads their label thunks on a
+ * language switch.
  * @param ctx - the browser plugin context.
- * @param t - reads the not-ready notes in the active language; absent
- * (tests, no locale service) it falls back to the dictionary's source text.
+ * @param log - where the fork reports what it registered.
+ * @returns the face `registerForkSidebar` hands to the shell.
  */
-export function hostSessionSource(ctx: ClientPanelContext, t?: RuntimeT): {
-  sessions(): readonly SectionSession[]
-  sourceNotes(): readonly string[]
-} {
-  let lastRead: SessionRead | undefined
-  const read = (): SessionRead => {
-    const { workspaces, sessions } = readSessionSources({
-      workspaces: readService(ctx, 'workspaces'),
-      sessions: readService(ctx, 'sessions'),
-    })
-    return buildHostSessions(workspaces, sessions, t)
+function forkSidebarFace(ctx: ClientPanelContext, log: { info(message: string): void; warn(message: string): void }): ForkSidebarFace {
+  const layout = readService(ctx, 'layout') as { toggleSidebar?: () => void; selectPanel?: (id: string) => void } | undefined
+  const workspaceNavigation = readService(ctx, 'uiWorkspace') as { startSession?: (workspaceId?: string) => void } | undefined
+  const analytics = readService(ctx, 'productAnalytics') as { track?: (name: string, props?: Record<string, unknown>) => void } | undefined
+  const slotCore = ctx.slots as unknown as {
+    entriesOfSlot?(key: string): readonly ForkSlotEntry[]
+    subscribe?(key: string, listener: () => void): () => void
+  }
+  // Read now, and again once the optional service mounts: the shell's inject
+  // face re-reads this getter whenever it is bound, so a late-arriving catalog
+  // still reaches the controls.
+  let shortcutCatalog: ForkSnapshot<readonly ForkShortcutRow[]> | undefined
+  const readShortcuts = (cursor: { get(name: string): unknown }): void => {
+    const service = readService(cursor, 'shortcuts')
+    const catalog = propertyOf(service, 'catalog')
+    shortcutCatalog = isRecord(catalog) && isFunction(catalog['getSnapshot']) && isFunction(catalog['subscribe'])
+      ? catalog as unknown as ForkSnapshot<readonly ForkShortcutRow[]>
+      : undefined
+  }
+  readShortcuts(ctx)
+  const localeSubscribe = localeSubscribeOf(ctx)
+  if (workspaceNavigation?.startSession === undefined) {
+    log.warn('sidebar fork: uiWorkspace offers no startSession — New Session renders but does nothing')
+  }
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['shortcuts'], child => { readShortcuts(child as { get(name: string): unknown }) })
   }
   return {
-    sessions: () => {
-      lastRead = read()
-      return lastRead.ok
-        ? lastRead.sessions.map(row => ({
-            projectId: row.projectId,
-            sessionId: row.sessionId,
-            title: row.title,
-            projectTitle: row.projectTitle,
-          }))
-        : []
+    workspaceNavigation: workspaceNavigation === undefined ? undefined : {
+      startSession: workspaceId => { workspaceNavigation.startSession?.(workspaceId) },
     },
-    sourceNotes: () => {
-      if (lastRead === undefined) lastRead = read()
-      return lastRead.ok ? [] : [lastRead.note]
+    layout: {
+      toggleSidebar: () => { layout?.toggleSidebar?.() },
+      selectPanel: id => { layout?.selectPanel?.(id) },
     },
+    get shortcutCatalog(): ForkSnapshot<readonly ForkShortcutRow[]> | undefined { return shortcutCatalog },
+    panellist: {
+      entries: () => slotCore.entriesOfSlot?.('sidebar.panellist') ?? [],
+      subscribe: listener => slotCore.subscribe === undefined ? () => {} : slotCore.subscribe('sidebar.panellist', listener),
+    },
+    locale: localeSubscribe === undefined ? undefined : { subscribe: localeSubscribe },
+    analytics: analytics === undefined ? undefined : {
+      track: (name, props) => { analytics.track?.(name, props) },
+    },
+    log: message => { log.info(message) },
   }
 }
 
-/** The glyph the sidebar draws. Self-contained so the panel needs no icon set. */
-function PanelIcon(props: PropsRuntime<'sidebar.panellist'>): ReturnType<typeof createElement> {
-  return createElement(
-    'svg',
-    {
-      width: props.size,
-      height: props.size,
-      viewBox: '0 0 16 16',
-      fill: 'none',
-      'aria-hidden': 'true',
-      style: { opacity: props.active ? 1 : 0.75 },
-    },
-    createElement('rect', { x: 1.5, y: 2.5, width: 13, height: 4, rx: 1, stroke: 'currentColor' }),
-    createElement('rect', { x: 1.5, y: 9.5, width: 13, height: 4, rx: 1, stroke: 'currentColor' }),
-  )
+/** The locale service's revision notification, when the service offers one. */
+function localeSubscribeOf(ctx: ClientPanelContext): ((listener: () => void) => unknown) | undefined {
+  const service = readService(ctx, 'locale')
+  const subscribe = propertyOf(service, 'subscribe')
+  return isFunction(subscribe) ? (listener => subscribe.call(service, listener)) : undefined
 }
 
 /** Whatever `ctx.get(name)` yields, without ever throwing or inventing one. */
-function readService(ctx: ClientPanelContext, name: string): unknown {
+function readService(ctx: { get(name: string): unknown }, name: string): unknown {
   try {
     const service = ctx.get(name)
     if (service !== undefined) return service
@@ -749,65 +704,6 @@ function hostStoreDeps(ctx: ClientPanelContext, log: (message: string) => void):
     },
   }
 }
-
-/**
- * The Tailscale picker's port, over the SAME settings channel the registry
- * uses — there is no other host-side door from the browser. `loadPeers` reads
- * the `dsh.tailscale.peers` key the host-side bridge writes; `refresh` drops a
- * demand timestamp and polls until the bridge answers it, so 「已重跑」 is told
- * apart from 「没人应答」 by the `dsh.tailscale.refreshed` marker.
- * @param ctx - the browser plugin context.
- * @param channel - the host-store settings channel, or undefined when this host offers none.
- * @param log - where a refused read/write is reported, never thrown at the page.
- * @param t - reads the picker's failure copy in the active language; absent
- * (tests, no locale service) it falls back to the dictionary's source text.
- * @returns the port the panel's 「从 Tailscale 选」 button drives.
- */
-function tailscalePort(ctx: ClientPanelContext, channel: HostStoreChannel | undefined, log: (message: string) => void, t?: RuntimeT): TailscalePort {
-  const say = t ?? fallbackT
-  const noChannel = (): TailscalePeersResult => ({ ok: false, message: say('panel.tailscale.noChannel') })
-  const readKey = async (key: string): Promise<string | undefined> => {
-    if (channel === undefined) return undefined
-    try {
-      const data = await channel.loadDocument()
-      return data?.[key]
-    } catch (error) {
-      log(`tailscale: 读清单失败：${error instanceof Error ? error.message : String(error)}`)
-      return undefined
-    }
-  }
-  const readPeers = async (): Promise<TailscalePeersResult> => {
-    if (channel === undefined) return noChannel()
-    const raw = await readKey(TAILSCALE_PEERS_KEY)
-    if (raw === undefined) return { ok: true, peers: [] }
-    try {
-      const peers = JSON.parse(raw) as TailscalePeer[]
-      const note = await readKey(TAILSCALE_ERROR_KEY)
-      return { ok: true, peers, ...(note === undefined ? {} : { note }) }
-    } catch {
-      return { ok: false, message: say('panel.tailscale.badList') }
-    }
-  }
-  return {
-    loadPeers: readPeers,
-    refresh: async () => {
-      if (channel === undefined) return noChannel()
-      const demand = String(Date.now())
-      try {
-        await channel.mutateDocument([{ kind: 'set', key: TAILSCALE_REFRESH_KEY, value: demand }])
-      } catch (error) {
-        return { ok: false, message: say('panel.tailscale.refreshDenied', { error: error instanceof Error ? error.message : String(error) }) }
-      }
-      // 轮询：等主机侧把 refreshed 写成我们的 demand；超时也读一次当前清单（可能是旧的），不当作失败。
-      for (let attempt = 0; attempt < 10; attempt += 1) {
-        await new Promise(resolve => { setTimeout(resolve, 300) })
-        if (await readKey(TAILSCALE_REFRESHED_KEY) === demand) return readPeers()
-      }
-      return readPeers()
-    },
-  }
-}
-
 
 /** Re-read the host storage when this document changes elsewhere (another tab). */
 function settingsInvalidation(ctx: ClientPanelContext, refresh: () => void): () => void {
