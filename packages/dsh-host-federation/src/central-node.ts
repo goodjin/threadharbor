@@ -29,7 +29,6 @@ import {
   CENTRAL_SSH_KEY,
   CENTRAL_TITLE_KEY,
   CENTRAL_TUNNEL_PATH,
-  FULL_UI_PAIR_PATH,
   hasRequiredSshFacts,
   parseCentralNodeRow,
   parseCentralSsh,
@@ -46,6 +45,7 @@ import {
   type TunnelCommandFacts,
 } from './central-command.ts'
 import {
+  FULL_UI_PAIR_PATH,
   HOST_ACCESS_ORIGIN_KEY,
   isLoopbackOrigin,
   normalizeAccessOrigin,
@@ -138,6 +138,7 @@ export type CentralNodeRuntime = {
   state(): CentralNodeState
   handleNodes(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleSwitch(req: IncomingMessage, res: ServerResponse): Promise<void>
+  handlePairUrl(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleTunnel(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleConnect(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleLegacyCleanup(req: IncomingMessage, res: ServerResponse): Promise<void>

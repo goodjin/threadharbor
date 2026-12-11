@@ -3,11 +3,11 @@
 # host-side multi-host surface and the browser UI that drives it.
 #
 # This one package plays two roles (DSH allows several):
-#   - bundle (host): the five host-side plugin rows below, all from this repo's
-#     packages/dsh-host-federation.
+#   - bundle (host): the host-side plugin rows below (host-store and
+#     central-node), all from this repo's packages/dsh-host-federation.
 #   - client (browser): the federation UI (host panel, cross-machine sidebar,
-#     pairing, SSH deploy surfaces), declared under `dsh.client` in
-#     package.json and built into lib/client.js.
+#     pairing), declared under `dsh.client` in package.json and built into
+#     lib/client.js.
 #
 # The boundary, 2026-11: agents (ACP presets, quota capsules, roster filter,
 # mermaid asset) no longer live here. They moved to @goodjin2/dsh-acp-agent,
@@ -18,10 +18,12 @@
 # goal, trajectory, deliverables and workflow-run panels consume its
 # uiConversation service and never activate when it is disabled.
 #
-# Agents run as DSH-native ACP plugins on each machine (migration phase 6
-# removed the old hostd proxy and its per-host port settings). Another
-# machine's sessions stay on that machine. threadharbor-host-gateway on the
-# machine serving this page forwards the browser's ordinary DSH calls there.
+# The architecture, 2026-12: each machine runs a central-node entry that
+# registers with the center and heartbeats every 30 seconds. The browser's
+# ordinary DSH calls are proxied to the center, which answers the node list,
+# the switch, the tunnel probe and the connect-page data — the old hostd
+# gateway, mesh federation sync, Tailscale bridge and SSH deploy surfaces are
+# gone (the center node replaces them).
 #
 # ui-sidebar is deliberately NOT disabled any more. It used to be, because the
 # hostd-backed sidebar replaced it; now that the ACP sessions are ordinary DSH
@@ -34,32 +36,13 @@
     # src/client/host-store.ts，写的是同一个 id 的命名空间。
     - id: threadharbor-host-store
       name: '@goodjin2/dsh-host-federation/host-store'
-    # 主机侧的 Tailscale 桥：在提供页面的这台机器上跑 `tailscale status
-    # --json`，把 peer 清单写进 threadharbor-host-store 的 data 字典
-    # （dsh.tailscale.peers），浏览器侧的「从 Tailscale 选」读同一个键。
-    # 面板自己没有执行主机命令的通道，所以这半边桥必须在这里。没有自己的
-    # volatile 字段，就不会多出一个设置页；刷新走 data.dsh.tailscale.refresh。
-    - id: threadharbor-tailscale
-      name: '@goodjin2/dsh-host-federation/tailscale'
-    - id: threadharbor-ssh-deploy
-      name: '@goodjin2/dsh-host-federation/ssh-deploy'
-    # 同源网关：浏览器仍调 DSH 自己的接口，只是路径挂在本机
-    # /threadharbor/gateway/<主机标识>/ 下面，由这台机器转到登记簿里的地址。
-    # 登录 cookie 留在这台机器上，不写进浏览器，也不接收浏览器传来的任意网址。
-    - id: threadharbor-host-gateway
-      name: '@goodjin2/dsh-host-federation/host-gateway'
-    # 主机互通：浏览器报到自己的身份，宿主铸出带令牌的入口，再把「自己 +
-    # 登记簿」推给每一台已知主机；对端只补缺失、不改本机已登记的地址与
-    # SSH 事实。手机配对接口也在这里（完整 DSH 界面，不是中转页）。
-    - id: threadharbor-federation-sync
-      name: '@goodjin2/dsh-host-federation/federation-sync'
     # 中心节点插件：启动后向中心登记、每 30 秒心跳，并把浏览器要的节点
     # 列表、切换、隧道探测、连接页数据、旧键清理代理到中心（设计 §5.9）。
     # 四个配置项（centralBaseUrl / sharedToken / nodeId / dshPort）写在
     # profile 覆盖层的这一行里，不经设置通道进浏览器（设计 §6.2）。
     - id: threadharbor-central-node
       name: '@goodjin2/dsh-host-federation/central-node'
-    # 浏览器 UI（联邦界面）：主机面板、跨机侧栏、手机配对、SSH 部署界面。
+    # 浏览器 UI（联邦界面）：主机面板、跨机侧栏、手机配对。
     #
     # 行名必须是**裸包名**。DSH 不按 package.json 的 dsh.client 自动装载浏览器
     # 包：客户端模块系统扫的是 Loader 的行，只有 name 恰好等于包名时那个包才会进

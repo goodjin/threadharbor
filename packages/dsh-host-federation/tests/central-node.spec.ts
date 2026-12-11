@@ -19,9 +19,8 @@ import {
   CENTRAL_TUNNEL_PATH,
   CENTRAL_SSH_KEY,
   CENTRAL_TITLE_KEY,
-  FULL_UI_PAIR_PATH,
 } from '../src/central-keys.ts'
-import { HOST_ACCESS_ORIGIN_KEY } from '../src/federation-keys.ts'
+import { FULL_UI_PAIR_PATH, HOST_ACCESS_ORIGIN_KEY } from '../src/federation-keys.ts'
 import { launchdPlist, systemdUnit, tunnelCommand, LAUNCHD_PLIST_PATH, SYSTEMD_UNIT_PATH } from '../src/central-command.ts'
 
 type Seen = {

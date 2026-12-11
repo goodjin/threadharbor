@@ -44,8 +44,13 @@ describe('remote Web bundle', () => {
     expect(patch).toContain('threadharbor-client')
     expect(patch).toContain("name: '@goodjin2/dsh-threadharbor'")
     expect(patch).not.toContain("name: '@goodjin2/dsh-threadharbor/client'")
-    expect(patch).toContain("threadharbor-ssh-deploy")
-    expect(patch).toContain("threadharbor-host-gateway")
+    // 中心节点取代旧网状联邦：旧宿主侧能力（Tailscale 桥、SSH 部署、主机互通
+    // 同步、同源网关）的组合行已随其实现一起删除，只留 host-store、central-node
+    // 与浏览器 UI 三行。下面钉住的就是「旧行不回来、新行在」。
+    expect(patch).toContain('threadharbor-central-node')
+    for (const retiredRow of ['threadharbor-tailscale', 'threadharbor-ssh-deploy', 'threadharbor-federation-sync', 'threadharbor-host-gateway']) {
+      expect(patch).not.toContain(retiredRow)
+    }
     // 手机中转已独立出仓（goodjin/dsh-mobile-relay），不再随本仓库分发。
     expect(patch).not.toContain('threadharbor-mobile-relay')
     // 手机页不再作为独立入口挂进 bundle：直连那套取消后，页面由中转自出（hub），
