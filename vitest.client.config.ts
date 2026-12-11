@@ -25,6 +25,7 @@ export default defineConfig({
     environment: 'node',
     environmentMatchGlobs: [
       ['tests-client/panel-mount.spec.ts', 'jsdom'],
+      ['tests-client/panel-interact.spec.ts', 'jsdom'],
       ['tests-client/rollup-section.spec.ts', 'jsdom'],
     ],
   },

@@ -249,7 +249,7 @@ class FakeRemote {
   }
 }
 
-describe('登记与身份的存储接线', () => {
+describe('连接页与旧键的接线', () => {
   /**
    * A slot host that captures the face exactly as the renderer receives it:
    * `inject` on the registration options is what hands props over, so the spy
@@ -284,29 +284,24 @@ describe('登记与身份的存储接线', () => {
 
   const settled = (): Promise<void> => new Promise(resolve => { setTimeout(resolve, 0) })
 
-  it('本机页面：面板拿到主机存储，水合后姿态 host', async () => {
+  it('本机页面：面板拿到连接 store，旧键读口在设置通道里看到旧登记', async () => {
     const { ctx, faces } = mountWithRemote()
     expect(() => { void ctx }).not.toThrow()
-    expect(faces[0]?.hostStore).toBeDefined()
+    expect(faces[0]?.connect).toBeDefined()
     await settled()
-    expect(faces[0]?.hostStore?.posture()).toEqual({ kind: 'host' })
+    // 旧登记簿 dsh.host.registry 还在设置通道里：旧键读口把它列出来（§11.1）。
+    const keys = await faces[0]!.connect.legacyKeys()
+    expect(keys).toContain('dsh.host.registry')
   })
 
-  it('登记读取走接线好的存储：水合后 registry.list() 看到机器上的登记', async () => {
-    const { faces } = mountWithRemote()
+  it('设置通道里没有旧键时旧键读口为空：清理节不显示', async () => {
+    // 一台干净的机器：describe 返回空 namespaces，旧键读口返回空数组。
+    const core = new SlotCore()
+    shellWith(core)
+    const { host, faces } = capturingSlots(core)
+    const ctx = fakeCtx({ services: { ...remoteNamespaces(), remote: { $host: { isLoopback: true }, settings: { describe: async () => ({ namespaces: [] }), mutate: async () => ({}) }, $on: () => () => {} } }, slots: host })
+    apply(ctx)
     await settled()
-    expect(faces[0]?.registry.list().map(item => item.hostId)).toEqual(['bench'])
-  })
-
-  it('登记写入经 face 落到设置通道：逐键 mutate，命名空间是对的', async () => {
-    const { ctx, faces } = mountWithRemote()
-    await settled()
-    expect(faces[0]?.registry.add({ hostId: 'lab', hostTitle: '实验机', address: 'http://192.168.1.30:3081' }).ok).toBe(true)
-    await settled()
-    const settings = (ctx.get('remote') as FakeRemote).settings
-    expect(settings.mutations.at(-1)?.ns).toBe('threadharbor-host-store')
-    const lastOps = settings.mutations.at(-1)?.ops as { op: string; path: string[] }[]
-    expect(lastOps[0]?.op).toBe('set')
-    expect(lastOps[0]?.path).toEqual(['data', 'dsh.host.registry'])
+    expect(await faces[0]!.connect.legacyKeys()).toEqual([])
   })
 })

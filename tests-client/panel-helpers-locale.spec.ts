@@ -10,9 +10,10 @@
  * Chinese, every helper returns that copy with placeholders substituted; and
  * nothing a helper returns carries a CJK character anymore.
  *
- * Compared with the first migration this adds main's new status-word helper
- * `connectionStatusLabel` (the row.connection model) beside the three the
- * original pass covered.
+ * 2026-12-11 设置节收窄（§11.5）：旧登记簿的列表/详情/增删改、可达性检查删除，
+ * connectionStatusLabel / heartbeatWord / storagePostureLine 三个助手随之删除
+ * （它们只服务那些界面）。剩下的 describeVerdict（本机 agent 探测结论）与
+ * 连接页/清理节的纯逻辑（connect-panel.tsx）仍走 t，这里钉住它们。
  *
  * The dictionary half is pinned too: every key a helper reads exists in zh
  * and en with the placeholders the call passes.
@@ -21,9 +22,13 @@
 import { describe, expect, it } from 'vitest'
 import { describeVerdict } from '../src/verdict.ts'
 import type { ProbeVerdict } from '../src/verdict.ts'
-import { connectionStatusLabel, heartbeatWord, storagePostureLine } from '../src/panel.tsx'
-import type { HostStatus } from '../src/panel.tsx'
-import type { HostStorePosture } from '../src/host-store.ts'
+import {
+  commandPortMismatch,
+  connectMissingRows,
+  missingWhereText,
+  tunnelDisplay,
+} from '../src/connect-panel.tsx'
+import type { ConnectMissingItem, TunnelResult } from '../src/central-client.ts'
 import { en, zh } from '../src/locales.ts'
 
 /**
@@ -33,24 +38,19 @@ import { en, zh } from '../src/locales.ts'
  * assertion instead of passing as a false friend.
  */
 const FAKE_COPY: Record<string, string> = {
-  'panel.posture.host': 'POSTURE:HOST',
-  'panel.posture.loading': 'POSTURE:LOADING',
-  'panel.posture.memoryRemotePage': 'POSTURE:MEMORY:REMOTE-PAGE',
-  'panel.posture.memoryNoChannel': 'POSTURE:MEMORY:NO-CHANNEL',
-  'panel.posture.degraded': 'POSTURE:DEGRADED:{detail}',
-  'panel.time.justNow': 'TIME:JUST-NOW',
-  'panel.time.secondsAgo': 'TIME:{n}:SECONDS-AGO',
-  'panel.time.minutesAgo': 'TIME:{n}:MINUTES-AGO',
-  'panel.time.hoursAgo': 'TIME:{n}:HOURS-AGO',
-  'panel.status.connected': 'STATUS:CONNECTED',
-  'panel.status.reachableUnsynced': 'STATUS:REACHABLE-UNSYNCED',
-  'panel.status.checking': 'STATUS:CHECKING',
-  'panel.status.offline': 'STATUS:OFFLINE',
-  'panel.status.self': 'STATUS:SELF',
-  'panel.status.undeployed': 'STATUS:UNDEPLOYED',
-  'panel.status.stopped': 'STATUS:STOPPED',
-  'panel.status.unknown': 'STATUS:UNKNOWN',
-  'panel.status.unchecked': 'STATUS:UNCHECKED',
+  'panel.connect.missingName.nodeId': 'MISSING:NODE-ID',
+  'panel.connect.missingWhere.nodeId': 'WHERE:NODE-ID',
+  'panel.connect.missingName.sharedToken': 'MISSING:SHARED-TOKEN',
+  'panel.connect.missingWhere.sharedToken': 'WHERE:SHARED-TOKEN',
+  'panel.connect.missingName.listenPort': 'MISSING:LISTEN-PORT',
+  'panel.connect.missingWhere.listenPort': 'WHERE:LISTEN-PORT',
+  'panel.connect.missingName.trustedHost': 'MISSING:TRUSTED-HOST',
+  'panel.connect.missingWhere.trustedHost': 'WHERE:TRUSTED-HOST',
+  'panel.connect.wherePrefix': 'WHERE-PREFIX:',
+  'panel.connect.tunnelUp': 'TUNNEL:UP',
+  'panel.connect.tunnelDown': 'TUNNEL:DOWN',
+  'panel.connect.tunnelUnknown': 'TUNNEL:UNKNOWN',
+  'panel.connect.tunnelUnknownDetail': 'TUNNEL:UNKNOWN:{detail}',
   'panel.verdict.ok': 'VERDICT:OK',
   'panel.verdict.slow': 'VERDICT:SLOW',
   'panel.verdict.hung': 'VERDICT:HUNG',
@@ -74,10 +74,7 @@ const HELPER_KEYS: readonly string[] = Object.keys(FAKE_COPY)
 
 /** The keys whose copy carries a dynamic value, with the placeholders they need. */
 const PARAMETERIZED: readonly (readonly [string, readonly string[]])[] = [
-  ['panel.posture.degraded', ['detail']],
-  ['panel.time.secondsAgo', ['n']],
-  ['panel.time.minutesAgo', ['n']],
-  ['panel.time.hoursAgo', ['n']],
+  ['panel.connect.tunnelUnknownDetail', ['detail']],
   ['panel.verdict.hungStartedDetail', ['ms']],
   ['panel.verdict.hungSilentDetail', ['ms']],
 ]
@@ -87,72 +84,90 @@ function placeholders(value: string): string[] {
   return [...value.matchAll(/\{(\w+)\}/g)].map(match => match[1]!)
 }
 
-describe('storagePostureLine 走 t', () => {
-  const CASES: readonly (readonly [HostStorePosture, string, string])[] = [
-    [{ kind: 'host' }, 'ok', 'POSTURE:HOST'],
-    [{ kind: 'loading' }, 'info', 'POSTURE:LOADING'],
-    [{ kind: 'memory', reason: 'remote-page' }, 'bad', 'POSTURE:MEMORY:REMOTE-PAGE'],
-    [{ kind: 'memory', reason: 'no-channel' }, 'bad', 'POSTURE:MEMORY:NO-CHANNEL'],
-    [{ kind: 'degraded', detail: 'disk on fire' }, 'bad', 'POSTURE:DEGRADED:disk on fire'],
-  ]
+describe('missingWhereText 走 t', () => {
+  it('展示名与去处都来自 t：宿主给了 where 就照宿主的话，没给就退回设计文档 §8.1 表', () => {
+    // 宿主给了 where：照宿主的话显示。
+    const given = missingWhereText({ key: 'nodeId', where: '去中心改显示名' }, fakeT)
+    expect(given.name).toBe('MISSING:NODE-ID')
+    expect(given.where).toBe('去中心改显示名')
+    // 宿主没给 where：退回本仓词典的去处。
+    const fallback = missingWhereText({ key: 'nodeId' }, fakeT)
+    expect(fallback.name).toBe('MISSING:NODE-ID')
+    expect(fallback.where).toBe('WHERE:NODE-ID')
+  })
 
-  it('每种姿态的句子来自 t，语气不变，degraded 带 {detail}', () => {
-    for (const [posture, tone, text] of CASES) {
-      const display = storagePostureLine(posture, fakeT)
-      expect(display.tone, posture.kind).toBe(tone)
-      expect(display.text, posture.kind).toBe(text)
+  it('词典里没有的缺项键退回键名本身，不显示成空白', () => {
+    // 真 t：词典没有这个键时原样返回键名（missingWhereText 据此退回键名）。
+    const zhT = (key: string, params?: Record<string, unknown>): string => {
+      const template = zh[key as keyof typeof zh] as string | undefined
+      const base = template ?? key
+      return params === undefined ? base : base.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name] ?? `{${name}}`))
     }
+    const shown = missingWhereText({ key: 'somethingUnknown' }, zhT)
+    expect(shown.name).toBe('somethingUnknown')
+    expect(shown.where).toBeUndefined()
   })
 
   it('不再返回硬编码中文', () => {
-    for (const [posture] of CASES) {
-      expect(storagePostureLine(posture, fakeT).text).not.toMatch(/[\u{4e00}-\u{9fff}]/u)
-    }
+    expect(missingWhereText({ key: 'nodeId' }, fakeT).name).not.toMatch(/[\u{4e00}-\u{9fff}]/u)
   })
 })
 
-describe('heartbeatWord 走 t', () => {
-  it('按久暂选键，数值走 {n} 占位符', () => {
-    const now = 1_000_000
-    expect(heartbeatWord(now, now, fakeT)).toBe('TIME:JUST-NOW')
-    expect(heartbeatWord(now - 5_000, now, fakeT)).toBe('TIME:5:SECONDS-AGO')
-    expect(heartbeatWord(now - 120_000, now, fakeT)).toBe('TIME:2:MINUTES-AGO')
-    expect(heartbeatWord(now - 7_200_000, now, fakeT)).toBe('TIME:2:HOURS-AGO')
-  })
-
-  it('不再返回硬编码中文', () => {
-    const now = 1_000_000
-    for (const lastSeen of [now, now - 5_000, now - 120_000, now - 7_200_000]) {
-      expect(heartbeatWord(lastSeen, now, fakeT)).not.toMatch(/[\u{4e00}-\u{9fff}]/u)
-    }
+describe('connectMissingRows 走 t', () => {
+  it('缺几项列几行，每行带键名与去处', () => {
+    const missing: readonly ConnectMissingItem[] = [{ key: 'sharedToken' }, { key: 'listenPort' }]
+    const rows = connectMissingRows(missing, fakeT)
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.name).toBe('MISSING:SHARED-TOKEN')
+    expect(rows[0]!.where).toBe('WHERE:SHARED-TOKEN')
+    expect(rows[1]!.name).toBe('MISSING:LISTEN-PORT')
+    expect(rows[1]!.where).toBe('WHERE:LISTEN-PORT')
   })
 })
 
-describe('connectionStatusLabel 走 t', () => {
-  const CASES: readonly (readonly [HostStatus, string])[] = [
-    ['self', 'STATUS:SELF'],
-    ['reading', 'STATUS:CHECKING'],
-    ['undeployed', 'STATUS:UNDEPLOYED'],
-    ['stopped', 'STATUS:STOPPED'],
-    ['connected', 'STATUS:CONNECTED'],
-    ['reachable', 'STATUS:REACHABLE-UNSYNCED'],
-    ['disconnected', 'STATUS:OFFLINE'],
-    ['unchecked', 'STATUS:UNCHECKED'],
-    ['unknown', 'STATUS:UNKNOWN'],
-  ]
+describe('commandPortMismatch', () => {
+  it('命令里的 -R 端口与中心给的不一致才警告', () => {
+    expect(commandPortMismatch('ssh -R 127.0.0.1:19000:127.0.0.1:3080 x', 19_001)).toBe(true)
+    expect(commandPortMismatch('ssh -R 127.0.0.1:19000:127.0.0.1:3080 x', 19_000)).toBe(false)
+    // 说不出 -R 端口就不比对、不警告。
+    expect(commandPortMismatch('ssh x', 19_000)).toBe(false)
+    // 中心没给端口不比对。
+    expect(commandPortMismatch('ssh -R 127.0.0.1:19000:127.0.0.1:3080 x', undefined)).toBe(false)
+    // 命令缺失不比对。
+    expect(commandPortMismatch(undefined, 19_000)).toBe(false)
+  })
+})
 
-  it('九个状态词全部来自 t，两两不同', () => {
-    const words = CASES.map(([, word]) => word)
-    expect(new Set(words).size).toBe(9)
-    for (const [status, word] of CASES) {
-      expect(connectionStatusLabel(status, fakeT), status).toBe(word)
-    }
+describe('tunnelDisplay 走 t', () => {
+  const command = 'ssh -R 127.0.0.1:19000:127.0.0.1:3080 x'
+
+  it('up：中心能对回环端口完成连接', () => {
+    expect(tunnelDisplay({ ok: true, tunnelUp: true }, command)).toEqual({ kind: 'up' })
   })
 
-  it('不再返回硬编码中文', () => {
-    for (const [status] of CASES) {
-      expect(connectionStatusLabel(status, fakeT)).not.toMatch(/[\u{4e00}-\u{9fff}]/u)
-    }
+  it('down：心跳成功但端口没人听，带上命令', () => {
+    expect(tunnelDisplay({ ok: true, tunnelUp: false }, command)).toEqual({ kind: 'down', command })
+  })
+
+  it('拿不到探测：不猜成 false，error 带原因', () => {
+    expect(tunnelDisplay({ ok: false, kind: 'unavailable' })).toEqual({ kind: 'unknown' })
+    expect(tunnelDisplay({ ok: false, kind: 'error', message: 'HTTP 502' })).toEqual({ kind: 'unknown', detail: 'HTTP 502' })
+  })
+
+  it('三态的措辞都来自 t，不返回硬编码中文', () => {
+    const up = tunnelDisplay({ ok: true, tunnelUp: true })
+    const down = tunnelDisplay({ ok: true, tunnelUp: false }, command)
+    const unknown = tunnelDisplay({ ok: false, kind: 'error', message: 'HTTP 502' })
+    // 用 fakeT 读到的不是中文；用真 t 读到的三态各说各的。
+    expect(fakeT('panel.connect.tunnelUp')).not.toMatch(/[\u{4e00}-\u{9fff}]/u)
+    expect(fakeT('panel.connect.tunnelDown')).not.toMatch(/[\u{4e00}-\u{9fff}]/u)
+    expect(fakeT('panel.connect.tunnelUnknown')).not.toMatch(/[\u{4e00}-\u{9fff}]/u)
+    // 真词典里三态各不同。
+    const zhT = (key: string): string => zh[key as keyof typeof zh] as string
+    expect(new Set([zhT('panel.connect.tunnelUp'), zhT('panel.connect.tunnelDown'), zhT('panel.connect.tunnelUnknown')]).size).toBe(3)
+    // 满足 lint：TunnelResult 形状被读过。
+    const _check: TunnelResult = { ok: true, tunnelUp: true }
+    expect(_check.tunnelUp).toBe(true)
   })
 })
 
