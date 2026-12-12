@@ -171,6 +171,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   let listenPort: number | undefined
   let tunnelUp: boolean | null = null
   let registeredToken: string | undefined
+  /** 未配置时只提示一次，避免每次心跳都刷同一条日志。 */
+  let notedProblem: string | undefined
   let registrationError: string | undefined
   let lastHeartbeatAt: number | undefined
   let lastLoggedFailure: string | undefined
@@ -318,9 +320,13 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       const problem = configProblem()
       if (problem !== undefined) {
         registrationError = problem
-        failure(`not registering: ${problem}`)
+        if (notedProblem !== problem) {
+          notedProblem = problem
+          failure(`not registering: ${problem} (will stay quiet until configured)`)
+        }
         return
       }
+      notedProblem = undefined
       const settings = deps.settings()
       if (settings === undefined) {
         failure('not registering: settings-unavailable')
