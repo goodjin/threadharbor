@@ -363,6 +363,9 @@ describe('外层壳与嵌框', () => {
     const { container, root } = await mount({ handler: switchHandler() })
     await select(container, 2)
     const first = document.querySelector('iframe')!
+    // Cold tunnel startup on a real node took 32s, well past the grant request timeout.
+    act(() => { vi.advanceTimersByTime(32_000) })
+    expect(document.querySelector('iframe')).toBe(first)
     const doc = document.implementation.createHTMLDocument()
     Object.defineProperty(doc, 'URL', { value: '/h/beta/?embed=1' })
     Object.defineProperty(first, 'contentDocument', { value: doc })
@@ -410,6 +413,18 @@ describe('外层壳与嵌框', () => {
       ? reply(NODES_BODY) : reply({ path: 'https://invalid.example/h/beta/?switch=1' }) })
     await select(container, 4)
     expect(calls.at(-1)?.init?.body).toBe(JSON.stringify({ nodeId: 'beta' }))
+    expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.switchFailed'))
+    expect(document.querySelector('iframe')).toBeNull()
+    await unmount(root)
+  })
+
+  it('切换申请仍在 15 秒后提示失败，不等嵌框的冷启动时限', async () => {
+    vi.useFakeTimers()
+    const { container, root } = await mount({ handler: url =>
+      url === CENTRAL_NODES_PATH ? reply(NODES_BODY) : new Promise<FakeResponse>(() => {}),
+    })
+    await select(container, 2)
+    act(() => { vi.advanceTimersByTime(15_000) })
     expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.switchFailed'))
     expect(document.querySelector('iframe')).toBeNull()
     await unmount(root)

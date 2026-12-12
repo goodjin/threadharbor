@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import clsx from 'clsx'
 import type { RuntimeT } from '../locales.ts'
-import { HostFrame, FRAME_TIMEOUT_MS } from './HostFrame.tsx'
+import { HostFrame } from './HostFrame.tsx'
 import css from './HostRow.module.css'
 
 /** 当前节点插件给页面的同源路径（中心上的 `/central/v1/*` 不直连）。 */
@@ -109,6 +109,7 @@ function placeholderNode(nodeId: string): HostNode {
   return { nodeId, title: '', online: null, tunnelUp: false, lastHeartbeatAt: null }
 }
 
+const SWITCH_TIMEOUT_MS = 15_000
 export const PREVIOUS_HOST_KEY = 'threadharbor.previousHost'
 
 function readPrevious(): string | undefined {
@@ -218,7 +219,7 @@ export function HostRow({ t, wide, fetchImpl, onViewingChange }: HostRowProps): 
       controller.abort()
       setSwitching(false)
       setNotice(t('hostRow.switchFailed'))
-    }, FRAME_TIMEOUT_MS)
+    }, SWITCH_TIMEOUT_MS)
     controller.signal.addEventListener('abort', () => { window.clearTimeout(timeout) }, { once: true })
     setSwitching(true)
     try {

@@ -4,7 +4,8 @@ import type { RuntimeT } from '../locales.ts'
 import css from './HostRow.module.css'
 import sidebar from './ForkSidebar.module.css'
 
-export const FRAME_TIMEOUT_MS = 15_000
+// A cold DSH page can spend over 30s downloading the client bundles via the tunnel.
+export const FRAME_TIMEOUT_MS = 60_000
 const NEW_SESSION = 'threadharbor:new-session'
 
 /** The owning iframe keeps its original src even after an in-frame navigation. */
