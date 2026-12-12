@@ -7,7 +7,7 @@
  * Copied so this plugin can own the `sidebar` column without forking the
  * package: the component name and the stylesheet moved to `ForkSidebar`, and
  * the prop/locale block below was retyped against this repo's own surfaces.
- * Everything from `COLLAPSE_SETTLE_MS` down is upstream's, unchanged — the
+ * Local changes: host row and local/outer/embedded visibility. The
  * seven holes and the way they are rendered must stay identical, or the
  * official occupants (brand mark, badges, panel rows, workspace browser,
  * settings, footer actions) land somewhere else.
@@ -49,6 +49,7 @@ import type {
   SidebarPanelMetadata, SidebarRootComponentProps, SidebarRootInjected, SidebarSectionOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { RuntimeT } from '../locales.ts'
+import { isEmbeddedPage, useShellNewSession } from './HostFrame.tsx'
 import { HostRow } from './HostRow.tsx'
 import css from './ForkSidebar.module.css'
 
@@ -135,6 +136,9 @@ export function ForkSidebar({
   t,
   renderSlot,
 }: ForkSidebarProps) {
+  const [embedded] = useState(isEmbeddedPage)
+  const [viewing, setViewing] = useState(false)
+  const newSession = useShellNewSession(embedded, viewing, startSession)
   const panels = usePanels(snapshot => snapshot)
   const shortcut = useShortcuts(rows => rows.find(row => row.id === 'sidebar.left.toggle'))
   const newShortcut = useShortcuts(rows => rows.find(row => row.id === 'session.new'))
@@ -155,7 +159,7 @@ export function ForkSidebar({
     () => ({ useSectionScroller: scrollHandoff.useSectionScroller }),
     [scrollHandoff],
   )
-  const wide = windowsTitlebar ? !collapsed : !collapsed || !settled
+  const wide = viewing || (windowsTitlebar ? !collapsed : !collapsed || !settled)
   // The Windows caption menus occupy the strip to the right of these controls
   // (that is what --dsh-windows-menu-start reserves), so a right-side bubble
   // lands under their text. Below the caption is the only clear side.
@@ -244,9 +248,12 @@ export function ForkSidebar({
   return (
     <div
       ref={column}
+      data-threadharbor-sidebar=""
+      data-threadharbor-shell={viewing ? '' : undefined}
       className={clsx(
         css.root, !wide && css.collapsed, !wide && everWide.current && css.railIn,
-        collapsed && wide && css.fading, !pointerInside && css.quietBars,
+        !viewing && collapsed && wide && css.fading, !pointerInside && css.quietBars,
+        viewing && css.shell, embedded && css.embedded,
       )}
       style={wide ? { width: collapsed ? lastWideWidth.current : width } : undefined}
       onPointerEnter={() => {
@@ -255,10 +262,11 @@ export function ForkSidebar({
       }}
       onPointerLeave={() => { armLinger() }}
     >
+      {!embedded && <>
       {/* macOS hiddenInset titlebar: the strip shares the row with the
           traffic lights and keeps the toggle at the sidebar's top-right. */}
-      {darwinDesktop && <div className={css.topStrip} data-window-drag>{toggle}</div>}
-      <div className={css.logoRow} data-window-drag>
+      {darwinDesktop && <div className={css.topStrip} data-window-drag>{!viewing && toggle}</div>}
+      <div className={css.logoRow} data-threadharbor-header="" data-window-drag>
         {/* Expanded, the brand doubles as a New Session shortcut — except on
             macOS, where it stays part of the logo row's window-drag surface
             (a button would subtract itself through the global no-drag rule);
@@ -291,23 +299,24 @@ export function ForkSidebar({
                 className={clsx(css.brand, css.wide)}
                 aria-label={t('session.new.label')}
                 aria-keyshortcuts={newShortcut?.aria}
-                onClick={() => { startSession() }}
+                onClick={newSession}
               >
                 {identity}
               </button>
             )
         })()}
-        {!darwinDesktop && toggle}
+        {!darwinDesktop && !viewing && toggle}
       </div>
 
       {/* The label fades before the hover/focus shortcut, including on translucent backgrounds. */}
       <Tooltip label={t('session.new.label')} shortcutKeys={newShortcut?.keys} delayMs={500} side={captionTooltipSide} disabled={wide}>
         <button
           type="button"
+          data-threadharbor-header=""
           className={css.newSession}
           aria-label={t('session.new.label')}
           aria-keyshortcuts={newShortcut?.aria}
-          onClick={() => { startSession() }}
+          onClick={newSession}
         >
           <span className={css.newSessionLabelMask}><span className={css.newSessionContent}>
             {wide
@@ -321,13 +330,11 @@ export function ForkSidebar({
         </button>
       </Tooltip>
 
-      {/* The host row is the shell's own control (design doc §7.2, item 3):
-          it sits between New Session and the official panel rows, and is not
-          an eighth hole. Its data comes from the current node's same-origin
-          central endpoints (§5.9); nothing else in this copied shell changes. */}
-      <HostRow t={t} wide={wide} />
+      {/* Host selection stays with the outer page, never inside the frame. */}
+      <HostRow t={t} wide={wide} onViewingChange={setViewing} />
+      </>}
 
-      {panels.length > 0 && (
+      {!embedded && !viewing && panels.length > 0 && (
         <nav className={css.panelList} aria-label={t('panels.label')}>
           {panels.map(({ id, label }) => (
             <PanelRow
@@ -343,6 +350,7 @@ export function ForkSidebar({
         </nav>
       )}
 
+      {!viewing && <>
       {/* The browsing region fills the column between the controls and the
           foot in both states; its rail icon column rides the same slot. */}
       <div className={css.regionArea}>
@@ -358,13 +366,14 @@ export function ForkSidebar({
 
       {/* Footer actions stack above Settings in both sidebar widths. */}
       <div className={css.footArea}>
-        <div className={css.footerActions}>
+        {!embedded && <div className={css.footerActions}>
           {renderSlot('sidebar.footer.action', { wide })}
-        </div>
+        </div>}
         <div className={css.settingsArea}>
           {renderSlot('sidebar.settings', { wide })}
         </div>
       </div>
+      </>}
     </div>
   )
 }

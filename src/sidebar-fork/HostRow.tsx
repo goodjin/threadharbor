@@ -1,25 +1,12 @@
 /**
- * 主机行：侧栏里切换「整页正在看哪一台」的入口（设计文档 §3.2 / §5.9 /
- * §7.2 / §10）。它插在「新建会话」下面、官方面板行上面，是外壳自己的组件，
- * 不是第 8 个洞——官方外壳只多一处 `HostRow`，其余结构不动。
- *
- * 数据只走当前页面所在那台 DSH 的同源路径（§5.9）：浏览器不直连中心。
- * - `GET /api/threadharbor.central.nodes` → `{ nodes, pageNodeId }`；
- * - `POST /api/threadharbor.central.switch`，body `{ nodeId }`，
- *   应答 `{ path }`（形如 `/h/<id>/?switch=<凭据>`），拿到就整页导航过去。
- *
- * 降级（§10）：一次都没拿到就只显示当前这一台，名字未知时用「本机」占位，
- * 侧栏不空白；拿到过再失败则保留上一次的列表，并标注「名单可能过期」。
- * 当前页判定：应答里的 `pageNodeId` 优先，其次解析地址栏 `/h/<id>/`。
- *
- * 折叠态只有一行（显示名 + 在线点 + 展开箭头），展开就在原地把下面顶下去，
- * 不做浮层。离线行带「离线」，点了只提示、不发请求。当前页那行高亮并带
- * 「本机」，切到别处后这段标记跟着新的页主走（整页换掉，重新判定）。
+ * 主机行常驻外层。名单和一次性切换授权都取自原页面；只有 iframe
+ * 加载目标节点。返回原页面直接卸载 iframe，不重载本地会话。
  */
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import clsx from 'clsx'
 import type { RuntimeT } from '../locales.ts'
+import { HostFrame, FRAME_TIMEOUT_MS } from './HostFrame.tsx'
 import css from './HostRow.module.css'
 
 /** 当前节点插件给页面的同源路径（中心上的 `/central/v1/*` 不直连）。 */
@@ -42,8 +29,7 @@ export type HostRowProps = {
   wide: boolean
   /** 发请求的面，默认 `globalThis.fetch`；测试注入假实现。 */
   fetchImpl?: typeof fetch
-  /** 切换成功的整页导航，默认 `window.location.assign`。 */
-  navigate?: (url: string) => void
+  onViewingChange?: (viewing: boolean) => void
 }
 
 type NodesPayload = {
@@ -123,27 +109,32 @@ function placeholderNode(nodeId: string): HostNode {
   return { nodeId, title: '', online: null, tunnelUp: false, lastHeartbeatAt: null }
 }
 
-/**
- * 渲染主机行与就地展开的主机列表。
- * @param props - 词典、宽窄标志与可注入的网络/导航面。
- * @returns 主机行元素；窄栏下不渲染。
- */
-export function HostRow({ t, wide, fetchImpl, navigate }: HostRowProps): ReactElement | null {
+export const PREVIOUS_HOST_KEY = 'threadharbor.previousHost'
+
+function readPrevious(): string | undefined {
+  try { return sessionStorage.getItem(PREVIOUS_HOST_KEY) ?? undefined } catch { return undefined }
+}
+
+export function HostRow({ t, wide, fetchImpl, onViewingChange }: HostRowProps): ReactElement | null {
   // Pinned for the component's lifetime: a fresh default fetch would change the
   // effect's dependency every render and refetch forever.
   const fetchFace = useRef<typeof fetch>(fetchImpl ?? ((input, init) => globalThis.fetch(input, init))).current
-  const go = navigate ?? ((url: string): void => { window.location.assign(url) })
+  const [frame, setFrame] = useState<{ nodeId: string; src: string }>()
+  const [previous, setPrevious] = useState(readPrevious)
+  const readyHost = useRef<string | undefined>(undefined)
+  const failed = useRef(false)
+  const request = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => { request.current?.abort() }, [])
   const [nodes, setNodes] = useState<readonly HostNode[] | undefined>(undefined)
   const [responsePageId, setResponsePageId] = useState<string | undefined>(undefined)
   const [stale, setStale] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [switchingId, setSwitchingId] = useState<string | undefined>(undefined)
+  const [switching, setSwitching] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
   // Bumped when the list opens, so the roster is re-read at the moment the
   // user is about to look at it (and a failed re-read can keep the old list).
   const [refreshSeq, setRefreshSeq] = useState(0)
-  // The address bar is read once per mount: a switch navigates the whole page,
-  // so a new id arrives as a new mount, never as an in-place edit.
+  // The outer page stays put, even as the viewed host changes.
   const pathname = useRef(currentPathname()).current
   const alive = useRef(true)
 
@@ -159,7 +150,7 @@ export function HostRow({ t, wide, fetchImpl, navigate }: HostRowProps): ReactEl
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const parsed = parseNodesPayload(await response.json())
         if (parsed === undefined) throw new Error('unexpected nodes payload')
-        if (!alive.current) return
+        if (!alive.current || signal?.aborted === true) return
         setNodes(parsed.nodes)
         setResponsePageId(parsed.pageNodeId)
         setStale(false)
@@ -181,64 +172,90 @@ export function HostRow({ t, wide, fetchImpl, navigate }: HostRowProps): ReactEl
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSeq])
 
-  const currentId = resolvePageNodeId(responsePageId, pathname)
+  const localId = resolvePageNodeId(responsePageId, pathname)
+  const currentId = frame?.nodeId ?? localId
   const rows: readonly HostNode[] = nodes === undefined
-    ? (currentId === undefined ? [] : [placeholderNode(currentId)])
-    : (currentId !== undefined && !nodes.some(node => node.nodeId === currentId)
-        ? [placeholderNode(currentId), ...nodes]
+    ? (localId === undefined ? [] : [placeholderNode(localId)])
+    : (localId !== undefined && !nodes.some(node => node.nodeId === localId)
+        ? [placeholderNode(localId), ...nodes]
         : nodes)
   const current: HostNode | undefined = currentId === undefined ? undefined : rows.find(node => node.nodeId === currentId)
-  const switching = switchingId !== undefined
 
   const displayName = (node: HostNode): string => {
     const title = node.title.trim()
     return title === '' ? t('hostRow.selfPlaceholder') : title
   }
 
-  const switchTo = async (node: HostNode): Promise<void> => {
-    if (node.nodeId === currentId) {
+  const remember = (id: string): void => {
+    setPrevious(id)
+    // Store the node id only, never a grant. In-memory back still works if denied.
+    try { sessionStorage.setItem(PREVIOUS_HOST_KEY, id) } catch { /* optional */ }
+  }
+
+  const switchTo = async (nodeId: string): Promise<void> => {
+    request.current?.abort()
+    setSwitching(false)
+    setNotice(undefined)
+    if (nodeId === localId || nodeId === '') {
+      if (frame) {
+        remember(frame.nodeId)
+        readyHost.current = undefined
+        setFrame(undefined)
+        onViewingChange?.(false)
+      }
       setExpanded(false)
       return
     }
-    if (node.online === false) {
+    if (nodeId === currentId && !failed.current) { setExpanded(false); return }
+    const node = rows.find(row => row.nodeId === nodeId)
+    if (node?.online === false) {
       setNotice(t('hostRow.offlineNotice', { title: displayName(node) }))
       return
     }
-    // A placeholder row is the page's own node with no list to verify it
-    // against; nothing to switch to. A switch already in flight ignores clicks.
-    if (node.online === null || switching) return
-    setNotice(undefined)
-    setSwitchingId(node.nodeId)
+    const controller = new AbortController()
+    request.current = controller
+    const timeout = window.setTimeout(() => {
+      controller.abort()
+      setSwitching(false)
+      setNotice(t('hostRow.switchFailed'))
+    }, FRAME_TIMEOUT_MS)
+    controller.signal.addEventListener('abort', () => { window.clearTimeout(timeout) }, { once: true })
+    setSwitching(true)
     try {
       const response = await fetchFace(CENTRAL_SWITCH_PATH, {
         method: 'POST',
+        signal: controller.signal,
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ nodeId: node.nodeId }),
+        body: JSON.stringify({ nodeId }),
       })
-      if (!response.ok) {
-        setNotice(t('hostRow.switchFailed'))
-        return
-      }
+      if (!response.ok) throw new Error('switch failed')
       const payload: unknown = await response.json()
-      const path = isRecord(payload) && typeof payload['path'] === 'string' && payload['path'] !== ''
-        ? payload['path']
-        : undefined
-      if (path === undefined) {
-        setNotice(t('hostRow.switchFailed'))
-        return
+      if (controller.signal.aborted) return
+      const path = isRecord(payload) ? payload['path'] : undefined
+      const prefix = `/h/${encodeURIComponent(nodeId)}/?switch=`
+      if (typeof path !== 'string' || !path.startsWith(prefix) || !/^[^&#]+$/.test(path.slice(prefix.length))) {
+        throw new Error('unexpected switch path')
       }
-      go(path)
+      // Skip failed or superseded loads: back should lead to a usable host.
+      if (readyHost.current === nodeId) readyHost.current = undefined
+      remember(readyHost.current ?? localId ?? '')
+      failed.current = false
+      setFrame({ nodeId, src: `${path}&embed=1` })
+      onViewingChange?.(true)
+      setExpanded(false)
     } catch {
-      setNotice(t('hostRow.switchFailed'))
+      if (!controller.signal.aborted) setNotice(t('hostRow.switchFailed'))
     } finally {
-      setSwitchingId(undefined)
+      window.clearTimeout(timeout)
+      if (!controller.signal.aborted) setSwitching(false)
     }
   }
 
-  if (!wide) return null
+  if (!wide && !frame) return null
 
-  const triggerName = current === undefined ? t('hostRow.selfPlaceholder') : displayName(current)
+  const triggerName = frame ? t('hostRow.viewing', { nodeId: frame.nodeId })
+    : current === undefined ? t('hostRow.selfPlaceholder') : displayName(current)
   const triggerOnline = current?.online ?? null
 
   return (
@@ -249,7 +266,6 @@ export function HostRow({ t, wide, fetchImpl, navigate }: HostRowProps): ReactEl
         aria-label={t('hostRow.label')}
         aria-expanded={expanded}
         aria-busy={switching}
-        disabled={switching}
         data-phase={switching ? 'switching' : 'idle'}
         onClick={() => {
           if (!expanded) setRefreshSeq(seq => seq + 1)
@@ -277,10 +293,9 @@ export function HostRow({ t, wide, fetchImpl, navigate }: HostRowProps): ReactEl
                 type="button"
                 className={css.item}
                 aria-current={isCurrent ? 'true' : undefined}
-                disabled={switching}
                 data-current={isCurrent ? 'true' : undefined}
                 data-offline={offline ? 'true' : undefined}
-                onClick={() => { void switchTo(node) }}
+                onClick={() => { void switchTo(node.nodeId) }}
               >
                 <span
                   className={css.dot}
@@ -289,13 +304,29 @@ export function HostRow({ t, wide, fetchImpl, navigate }: HostRowProps): ReactEl
                 />
                 <span className={css.itemName}>{displayName(node)}</span>
                 {offline && <span className={css.offlineText}>{t('hostRow.offline')}</span>}
-                {isCurrent && <span className={css.selfTag}>{t('hostRow.selfTag')}</span>}
+                {node.nodeId === localId && <span className={css.selfTag}>{t('hostRow.selfTag')}</span>}
               </button>
             )
           })}
+          {previous !== undefined && previous !== currentId && (
+            <button type="button" className={css.item} onClick={() => { void switchTo(previous) }}>
+              {t('hostRow.previous')}
+            </button>
+          )}
         </div>
       )}
 
+      {frame && (
+        <HostFrame
+          key={frame.src}
+          t={t}
+          {...frame}
+          previous={previous || t('hostRow.selfPlaceholder')}
+          onBack={() => { void switchTo(previous ?? '') }}
+          onReady={() => { readyHost.current = frame.nodeId }}
+          onFailed={() => { failed.current = true }}
+        />
+      )}
       {notice !== undefined && (
         <div className={css.status} role="status" aria-live="polite">{notice}</div>
       )}

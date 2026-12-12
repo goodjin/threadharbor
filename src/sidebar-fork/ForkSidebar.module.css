@@ -612,3 +612,17 @@
     animation: none;
   }
 }
+
+/* Leave the full area below the shell to the iframe, including pointer input. */
+.root.shell {
+  position: fixed;
+  z-index: 1001;
+  height: auto;
+  max-height: 100vh;
+  overflow-y: auto;
+  background: var(--dsw-specific-sidebar-fill, Canvas);
+}
+
+/* Web header: 6 + 64 + 50 + 42 + 6. The parent measures the actual inset
+   (including the open host list); this fallback also works without injection. */
+.root.embedded { padding-top: 168px; }

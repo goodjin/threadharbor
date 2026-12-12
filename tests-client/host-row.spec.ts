@@ -2,8 +2,7 @@
  * 主机行（src/sidebar-fork/HostRow.tsx）的行为覆盖：列表渲染、当前行标记、
  * 离线不可切、展开收起、切换成功/失败、接口失败保留旧列表。
  *
- * 网络全用假 fetch，导航注入一个记录器（不碰真的 location.assign），所以
- * 这几个场景不需要连任何服务、也不会把 jsdom 带到真实跳转上。
+ * 网络使用假 fetch，检查真实渲染的 iframe 地址与外层页面。
  *
  * @vitest-environment jsdom
  */
@@ -13,9 +12,11 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
 import {
-  CENTRAL_NODES_PATH, CENTRAL_SWITCH_PATH, HostRow,
+  CENTRAL_NODES_PATH, CENTRAL_SWITCH_PATH, HostRow, PREVIOUS_HOST_KEY,
 } from '../src/sidebar-fork/HostRow.tsx'
 import type { HostRowProps } from '../src/sidebar-fork/HostRow.tsx'
+import { FRAME_TIMEOUT_MS, isEmbeddedPage } from '../src/sidebar-fork/HostFrame.tsx'
+import { ForkSidebar } from '../src/sidebar-fork/ForkSidebar.tsx'
 import { zh } from '../src/locales.ts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -63,7 +64,6 @@ type Mounted = {
   container: HTMLElement
   root: Root
   calls: Array<{ url: string; init: RequestInit | undefined }>
-  navigate: ReturnType<typeof vi.fn>
 }
 
 /** 等挂在 effect 里的异步加载落地（假 fetch 是微任务，几拍就够）。 */
@@ -75,25 +75,22 @@ async function flush(): Promise<void> {
 
 async function mount(options: {
   handler: Handler
-  navigate?: (url: string) => void
   wide?: boolean
 }): Promise<Mounted> {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
-  const navigate = vi.fn(options.navigate ?? (() => {}))
   const { fetchImpl, calls } = makeFetch(options.handler)
   const props: HostRowProps = {
     t,
     wide: options.wide ?? true,
     fetchImpl,
-    navigate: url => { navigate(url) },
   }
   await act(async () => {
     root.render(createElement(HostRow, props))
   })
   await flush()
-  return { container, root, calls, navigate }
+  return { container, root, calls }
 }
 
 async function unmount(root: Root): Promise<void> {
@@ -120,6 +117,10 @@ const rows = (container: HTMLElement): HTMLElement[] =>
   Array.from(container.querySelectorAll<HTMLElement>(`[aria-label="${t('hostRow.listLabel')}"] button`))
 
 afterEach(() => {
+  sessionStorage.clear()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   document.body.innerHTML = ''
   window.history.replaceState({}, '', '/')
 })
@@ -195,13 +196,13 @@ describe('主机行：列表与当前页标记', () => {
 })
 
 describe('主机行：切换', () => {
-  it('点在线主机：POST 当前节点的同源切换接口，拿到 path 就导航过去', async () => {
+  it('点在线主机：POST 当前节点的同源切换接口，只设置嵌框地址，不导航外层', async () => {
     const handler: Handler = (url) => {
       if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
       if (url === CENTRAL_SWITCH_PATH) return reply({ path: '/h/beta/?switch=one-shot' })
       throw new Error(`unexpected url ${url}`)
     }
-    const { container, root, calls, navigate } = await mount({ handler })
+    const { container, root, calls } = await mount({ handler })
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
 
@@ -212,8 +213,10 @@ describe('主机行：切换', () => {
     expect(post).toBeDefined()
     expect(post?.init?.method).toBe('POST')
     expect(JSON.parse(String(post?.init?.body))).toEqual({ nodeId: 'beta' })
-    expect(navigate).toHaveBeenCalledTimes(1)
-    expect(navigate).toHaveBeenCalledWith('/h/beta/?switch=one-shot')
+    expect(window.location.pathname).toBe('/')
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/beta/?switch=one-shot&embed=1')
+    expect(text(trigger(container))).toContain('正在看 beta')
+    expect(sessionStorage.getItem(PREVIOUS_HOST_KEY)).toBe('alpha')
     await unmount(root)
   })
 
@@ -222,14 +225,15 @@ describe('主机行：切换', () => {
       if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
       return reply({ error: 'bad-gateway' }, 502)
     }
-    const { container, root, navigate } = await mount({ handler })
+    const { container, root } = await mount({ handler })
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
 
     click(container, `[aria-label="${t('hostRow.listLabel')}"] button:nth-child(2)`)
     await flush()
 
-    expect(navigate).not.toHaveBeenCalled()
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(window.location.pathname).toBe('/')
     expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.switchFailed'))
     await unmount(root)
   })
@@ -239,14 +243,15 @@ describe('主机行：切换', () => {
       if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
       return reply({ ok: true })
     }
-    const { container, root, navigate } = await mount({ handler })
+    const { container, root } = await mount({ handler })
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
 
     click(container, `[aria-label="${t('hostRow.listLabel')}"] button:nth-child(2)`)
     await flush()
 
-    expect(navigate).not.toHaveBeenCalled()
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(window.location.pathname).toBe('/')
     expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.switchFailed'))
     await unmount(root)
   })
@@ -303,6 +308,182 @@ describe('主机行：接口失败时的降级', () => {
     const current = rows(container).filter(row => row.getAttribute('data-current') === 'true')
     expect(current).toHaveLength(1)
     expect(text(current[0] ?? null)).toContain(t('hostRow.selfTag'))
+    await unmount(root)
+  })
+})
+
+const hostButton = `[aria-label="${t('hostRow.label')}"]`
+const item = (n: number): string => `[role="group"] button:nth-child(${n})`
+
+async function select(container: HTMLElement, n: number): Promise<void> {
+  click(container, hostButton)
+  await flush()
+  click(container, item(n))
+  await flush()
+}
+
+function switchHandler(): Handler {
+  let grant = 0
+  return (url, init) => {
+    if (url === CENTRAL_NODES_PATH) return reply({
+      ...NODES_BODY, nodes: NODES_BODY.nodes.map(node => ({ ...node, online: true })),
+    })
+    const { nodeId } = JSON.parse(String(init?.body))
+    return reply({ path: `/h/${nodeId}/?switch=${++grant}` })
+  }
+}
+
+function frameEvent(type: 'error' | 'load'): void {
+  act(() => { document.querySelector('iframe')!.dispatchEvent(new Event(type)) })
+}
+
+describe('外层壳与嵌框', () => {
+  it.each(['error', 'timeout', 'plain-text'])('加载失败（%s）仍能打开主机行，一键回本机无需再申请', async reason => {
+    vi.useFakeTimers()
+    const { container, root, calls } = await mount({ handler: switchHandler() })
+    await select(container, 2)
+    if (reason === 'timeout') act(() => { vi.advanceTimersByTime(FRAME_TIMEOUT_MS) })
+    else if (reason === 'plain-text') {
+      Object.defineProperty(document.querySelector('iframe')!.contentDocument!, 'contentType', { value: 'text/plain' })
+      frameEvent('load')
+    } else frameEvent('error')
+    expect(text(document.querySelector('[role="alert"] button'))).toBe('回到 alpha')
+    click(container, hostButton)
+    await flush()
+    expect(text(rows(container)[1]!)).toContain('gpu-server')
+    click(document.body, '[role="alert"] button')
+    expect(document.querySelector('iframe, [role="alert"]')).toBeNull()
+    expect(text(trigger(container))).toContain('MacBook')
+    expect(calls.filter(call => call.url === CENTRAL_SWITCH_PATH)).toHaveLength(1)
+    await unmount(root)
+  })
+
+  it('切换两台远程主机，菜单返回重新取授权；成功加载取消超时并注入样式', async () => {
+    vi.useFakeTimers()
+    const { container, root } = await mount({ handler: switchHandler() })
+    await select(container, 2)
+    const first = document.querySelector('iframe')!
+    const doc = document.implementation.createHTMLDocument()
+    Object.defineProperty(doc, 'URL', { value: '/h/beta/?embed=1' })
+    Object.defineProperty(first, 'contentDocument', { value: doc })
+    frameEvent('load')
+    expect(doc.head.textContent).toContain('padding-top')
+    act(() => { vi.advanceTimersByTime(FRAME_TIMEOUT_MS) })
+    expect(document.querySelector('iframe')).toBe(first)
+    await select(container, 3)
+    expect(document.querySelectorAll('iframe')).toHaveLength(1)
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/gamma/?switch=2&embed=1')
+    expect(sessionStorage.getItem(PREVIOUS_HOST_KEY)).toBe('beta')
+    frameEvent('load')
+    click(container, hostButton)
+    await flush()
+    expect(text(rows(container).at(-1)!)).toBe('返回上一台')
+    click(container, item(4))
+    await flush()
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/beta/?switch=3&embed=1')
+    expect(sessionStorage.getItem(PREVIOUS_HOST_KEY)).toBe('gamma')
+    await unmount(root)
+    expect(document.querySelector('iframe')).toBeNull()
+  })
+
+  it('样式写入失败仍显示目标页；下一次加载报错可重新申请回上一台', async () => {
+    const { container, root } = await mount({ handler: switchHandler() })
+    await select(container, 2)
+    const doc = document.querySelector('iframe')!.contentDocument!
+    vi.spyOn(doc, 'createElement').mockImplementation(() => { throw new Error('style denied') })
+    frameEvent('load')
+    expect(document.querySelector('iframe')?.parentElement?.dataset.phase).toBe('ready')
+    await select(container, 3)
+    frameEvent('error')
+    expect(text(document.querySelector('[role="alert"] button'))).toBe('回到 beta')
+    click(document.body, '[role="alert"] button')
+    await flush()
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/beta/?switch=3&embed=1')
+    frameEvent('error')
+    expect(text(document.querySelector('[role="alert"] button'))).toBe('回到 alpha')
+    await unmount(root)
+  })
+
+  it('重新挂载时读回上一台，不能把外部地址当成切换结果', async () => {
+    sessionStorage.setItem(PREVIOUS_HOST_KEY, 'beta')
+    const { container, root, calls } = await mount({ handler: url => url === CENTRAL_NODES_PATH
+      ? reply(NODES_BODY) : reply({ path: 'https://invalid.example/h/beta/?switch=1' }) })
+    await select(container, 4)
+    expect(calls.at(-1)?.init?.body).toBe(JSON.stringify({ nodeId: 'beta' }))
+    expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.switchFailed'))
+    expect(document.querySelector('iframe')).toBeNull()
+    await unmount(root)
+  })
+
+  it('放弃慢请求后，迟到的授权不能覆盖新选择', async () => {
+    const slow = Promise.withResolvers<FakeResponse>()
+    const handler = switchHandler()
+    const { container, root } = await mount({ handler: (url, init) =>
+      url === CENTRAL_SWITCH_PATH && String(init?.body).includes('beta') ? slow.promise : handler(url, init),
+    })
+    await select(container, 2)
+    click(container, item(3))
+    await flush()
+    slow.resolve(reply({ path: '/h/beta/?switch=late' }))
+    await flush()
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/gamma/?switch=1&embed=1')
+    await unmount(root)
+  })
+
+  it('iframe 路由丢参数后仍从所属框的 src 识别嵌入；外层不受影响', () => {
+    const frame = document.createElement('iframe')
+    frame.src = '/h/beta/?switch=once&embed=1'
+    expect(isEmbeddedPage()).toBe(false)
+    vi.spyOn(window, 'frameElement', 'get').mockReturnValue(frame)
+    expect(isEmbeddedPage()).toBe(true)
+  })
+})
+
+async function mountSidebar() {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const startSession = vi.fn()
+  const { fetchImpl, calls } = makeFetch(switchHandler())
+  vi.stubGlobal('fetch', fetchImpl)
+  const props = {
+    t, collapsed: false, width: 284, startSession,
+    usePanels: () => [{ id: 'plugins', label: 'Plugins' }],
+    usePanelInfo: () => false, useShortcuts: () => undefined,
+    renderSlot: (name: string) => createElement('span', { 'data-slot': name }),
+  } as unknown as Parameters<typeof ForkSidebar>[0]
+  await act(async () => { root.render(createElement(ForkSidebar, props)) })
+  return { container, root, startSession, calls }
+}
+
+describe('ForkSidebar', () => {
+  it('embed=1 只有工作区与设置，不重复渲染品牌、新会话、主机或面板行', async () => {
+    window.history.replaceState({}, '', '/h/beta/?embed=1')
+    const { container, root, calls, startSession } = await mountSidebar()
+    expect(container.querySelector('[data-threadharbor-header], button, nav')).toBeNull()
+    expect(Array.from(container.querySelectorAll('[data-slot]'), el => el.getAttribute('data-slot')))
+      .toEqual(['sidebar.workspaces', 'sidebar.settings'])
+    expect(calls).toHaveLength(0)
+    window.dispatchEvent(new Event('threadharbor:new-session'))
+    expect(startSession).toHaveBeenCalledOnce()
+    await unmount(root)
+  })
+
+  it('外层只保留顶部，新会话转到目标窗口；返回本机恢复原槽位', async () => {
+    const { container, root, startSession } = await mountSidebar()
+    const localSlots = 'nav, [data-slot="sidebar.workspaces"], [data-slot="sidebar.settings"], [data-slot="sidebar.footer.action"]'
+    expect(container.querySelectorAll(localSlots)).toHaveLength(4)
+    await select(container, 2)
+    expect(container.querySelectorAll(localSlots)).toHaveLength(0)
+    expect(container.querySelector('[data-slot="sidebar.brand.mark"]')).not.toBeNull()
+    const remote = vi.fn()
+    document.querySelector('iframe')!.contentWindow!.addEventListener('threadharbor:new-session', remote)
+    click(container, 'button[data-threadharbor-header]')
+    expect(remote).toHaveBeenCalledOnce()
+    expect(startSession).not.toHaveBeenCalled()
+    await select(container, 1)
+    expect(container.querySelectorAll(localSlots)).toHaveLength(4)
+    expect(document.querySelector('iframe')).toBeNull()
     await unmount(root)
   })
 })
