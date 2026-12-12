@@ -4,7 +4,8 @@
  * The center is a path router here, nothing more. It sends the request to the node's
  * tunnel port with the browser's `Host`, `Cookie`, `Origin`, method, and query string
  * unchanged, and hands the node's response — including `Set-Cookie` — straight back.
- * The only edits are the ones that keep the page under `/h/<id>/`: absolute paths in
+ * Opt-in forwarding policies can relax anti-framing headers and namespace login
+ * cookies; with both disabled, the only edits keep the page under `/h/<id>/`: absolute paths in
  * HTML, CSS, and JS bodies, and `Location` headers.
  *
  * The one piece of state this module can touch is a re-exchange: when a request that
@@ -16,6 +17,7 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse, type IncomingHttpHeaders } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { REWRITE_LIMIT_BYTES } from './constants.ts'
+import { nodeResponseHeaders } from './forward-policy.ts'
 import { rewriteBody, rewriteKind, rewriteLocation } from './rewrite.ts'
 
 /** Request headers that belong to this hop only and must not be forwarded (§5.7). */
@@ -59,6 +61,8 @@ export type ForwardOptions = {
   /** The node's tunnel port on the center's loopback. */
   readonly port: number
   readonly nodeId: string
+  readonly allowEmbedding?: boolean
+  readonly cookieIsolation?: boolean
   readonly upstreamPath: string
   readonly search: string
   /** The public domain, used to recognize redirects that point at the center. */
@@ -130,11 +134,12 @@ export async function forwardUpgrade(
 
     upstream.on('upgrade', (upRes, upSocket, upHead) => {
       const lines = [`HTTP/1.1 ${upRes.statusCode ?? 101} ${upRes.statusMessage ?? 'Switching Protocols'}`]
-      for (const [key, value] of Object.entries(upRes.headers)) {
+      for (const [key, value] of Object.entries(nodeResponseHeaders(upRes.headers, options))) {
         if (value === undefined) continue
         const list = Array.isArray(value) ? value : [value]
         for (const item of list) lines.push(`${key}: ${item}`)
       }
+      for (const cookie of lastRefreshSetCookie) lines.push(`set-cookie: ${cookie}`)
       socket.write(`${lines.join('\r\n')}\r\n\r\n`)
       if (upHead.length > 0) socket.write(upHead)
       if (head.length > 0) upSocket.write(head)
@@ -167,13 +172,14 @@ export async function forwardUpgrade(
             writeRawResponse(socket, 502, '这台主机没连上')
             return
           }
+          if (options.cookieIsolation) lastRefreshSetCookie = refreshed.setCookie
           options.log(`node ${options.nodeId}: upgrade 401, replayed once with a fresh cookie`)
           void attempt(refreshed.cookie, true)
         })
         return
       }
       const extra = retried ? lastRefreshSetCookie : []
-      writeRawResponse(socket, status, status === 401 ? '这台主机要求重新登录' : '这台主机没连上', upRes.headers, extra)
+      writeRawResponse(socket, status, status === 401 ? '这台主机要求重新登录' : '这台主机没连上', nodeResponseHeaders(upRes.headers, options), extra)
     })
 
     upstream.on('error', () => {
@@ -183,18 +189,7 @@ export async function forwardUpgrade(
   }
 
   let lastRefreshSetCookie: readonly string[] = []
-  const refresh = options.refresh
-  const wrapped: ForwardOptions = refresh === undefined
-    ? options
-    : {
-      ...options,
-      refresh: async () => {
-        const outcome = await refresh()
-        if (outcome.ok) lastRefreshSetCookie = outcome.setCookie
-        return outcome
-      },
-    }
-  await attempt(wrapped.cookie, false)
+  await attempt(options.cookie, false)
 }
 
 /** One upstream attempt: either a live response to read, or a connection failure. */
@@ -365,7 +360,7 @@ function responseHeaders(
 ): Record<string, string | string[]> {
   const headers: Record<string, string | string[]> = {}
   const origins = [`http://127.0.0.1:${options.port}`, `https://${options.publicHost}`, `http://${options.publicHost}`]
-  for (const [key, value] of Object.entries(up.headers)) {
+  for (const [key, value] of Object.entries(nodeResponseHeaders(up.headers, options))) {
     if (value === undefined || HOP_BY_HOP_RESPONSE.has(key.toLowerCase())) continue
     if (rewritten && (key.toLowerCase() === 'content-length' || key.toLowerCase() === 'content-encoding')) continue
     if (key.toLowerCase() === 'location') {

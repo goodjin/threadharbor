@@ -22,11 +22,13 @@ afterEach(async () => {
 })
 
 /** A fake node: a cookie exchange on `/`, an upgrade handler on everything else. */
-async function startUpstream(): Promise<{ port: number; upgrades: UpgradeSeen[] }> {
+const AUTH_NAME = 'dsh-auth-1KhMFoqPnRzZtgKLXXWBLOl2iHMhR0wNVcFms8ptl0g'
+
+async function startUpstream(authName = 'node_session', rejectOnce = false): Promise<{ port: number; upgrades: UpgradeSeen[] }> {
   const upgrades: UpgradeSeen[] = []
   const server = createServer((req, res) => {
     if ((req.url ?? '').startsWith('/?token=')) {
-      res.writeHead(303, { 'set-cookie': 'node_session=abc; Path=/' })
+      res.writeHead(303, { 'set-cookie': `${authName}=abc; Path=/` })
       res.end()
       return
     }
@@ -35,6 +37,10 @@ async function startUpstream(): Promise<{ port: number; upgrades: UpgradeSeen[] 
   })
   server.on('upgrade', (req, socket) => {
     upgrades.push({ url: req.url ?? '', headers: req.headers })
+    if (rejectOnce && upgrades.length === 1) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+      return
+    }
     socket.write(
       'HTTP/1.1 101 Switching Protocols\r\n'
       + 'connection: Upgrade\r\n'
@@ -101,6 +107,30 @@ function upgradeRequest(path: string, cookie?: string): string {
 }
 
 describe('WebSocket 升级', () => {
+  it.each([false, true])('isolates upgrade cookies, including a 401 replay: %s', async rejectOnce => {
+    const upstream = await startUpstream(AUTH_NAME, rejectOnce)
+    const center = await startCenter(upstream.port, undefined, { cookieIsolation: true })
+    closers.push(center.close)
+    await registerNode(center.port)
+    const { cookie } = await switchAndGetCookie(center.port, 'mini')
+    expect(cookie).toContain(`${AUTH_NAME}--mini=abc`)
+    const raw = await openRaw(center.port)
+    closers.push(async () => { raw.socket.destroy() })
+    raw.socket.write(upgradeRequest('/h/mini/api/remote.mux',
+      cookie.replace('=abc', '=stale') + `; ${AUTH_NAME}--other=foreign; ${AUTH_NAME}=legacy`))
+    await raw.waitFor('101 Switching Protocols')
+    expect(upstream.upgrades).toHaveLength(rejectOnce ? 2 : 1)
+    expect(upstream.upgrades[0]!.headers.cookie).toContain(`${AUTH_NAME}=stale`)
+    for (const seen of upstream.upgrades) {
+      expect(seen.headers.cookie).not.toMatch(/--mini|--other|foreign|legacy/)
+    }
+    if (rejectOnce) {
+      expect(upstream.upgrades[1]!.headers.cookie).toContain(`${AUTH_NAME}=abc`)
+      expect(raw.text()).toContain(`set-cookie: ${AUTH_NAME}--mini=abc; Path=/`)
+      expect(raw.text()).not.toContain(`set-cookie: ${AUTH_NAME}=`)
+    }
+  })
+
   it('升级请求转到节点真实路径 /api/remote.mux，Cookie 与查询串原样，字节双向通', async () => {
     const upstream = await startUpstream()
     const center = await startCenter(upstream.port)
