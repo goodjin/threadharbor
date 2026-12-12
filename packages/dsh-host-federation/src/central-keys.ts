@@ -104,6 +104,8 @@ export type CentralNodeRow = {
 export type CentralNodesResponse = {
   readonly nodes: readonly CentralNodeRow[]
   readonly pageNodeId: string
+  /** Public HTTP(S) origin only; never expose the node credentials. */
+  readonly centralBaseUrl: string
 }
 
 /** 从设置文档里解析 SSH 事实；坏 JSON 或非字符串字段一律当没填。 */

@@ -403,7 +403,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       const row = parseCentralNodeRow(item)
       return row === undefined ? [] : [row]
     })
-    const body: CentralNodesResponse = { nodes, pageNodeId: config.nodeId }
+    const body: CentralNodesResponse = { nodes, pageNodeId: config.nodeId, centralBaseUrl: config.centralBaseUrl }
     return json(res, 200, body, true)
   }
 

@@ -557,13 +557,12 @@ function localeSubscribeOf(ctx: ClientPanelContext): ((listener: () => void) => 
 /** Whatever `ctx.get(name)` yields, without ever throwing or inventing one. */
 function readService(ctx: { get(name: string): unknown }, name: string): unknown {
   try {
-    const service = ctx.get(name)
-    if (service !== undefined) return service
+    // Cordis permits optional reads through get(). Falling back to ctx[name]
+    // when absent throws for undeclared services and drops the whole sidebar.
+    return ctx.get(name)
   } catch {
-    // A context that refuses undeclared reads lands here; the property walk
-    // below is how gateway.ts reaches the same service.
+    return undefined
   }
-  return (ctx as unknown as Record<string, unknown>)[name]
 }
 
 /**

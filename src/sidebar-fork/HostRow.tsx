@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import clsx from 'clsx'
 import type { RuntimeT } from '../locales.ts'
-import { HostFrame, FRAME_TIMEOUT_MS } from './HostFrame.tsx'
+import { HostFrame } from './HostFrame.tsx'
 import css from './HostRow.module.css'
 
 /** 当前节点插件给页面的同源路径（中心上的 `/central/v1/*` 不直连）。 */
@@ -35,10 +35,21 @@ export type HostRowProps = {
 type NodesPayload = {
   nodes: HostNode[]
   pageNodeId: string | undefined
+  centralBaseUrl: string | undefined
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
+
+/** Older nodes omit the center origin. Never resolve grants against a non-HTTP URL. */
+function centralOrigin(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const url = new URL(value)
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.origin
+  } catch { /* missing or invalid: use the original relative path */ }
+  return undefined
+}
 
 /** 一台主机的字段归一：缺字段或类型不对的整条丢弃，不猜。 */
 function parseNode(value: unknown): HostNode | undefined {
@@ -70,7 +81,11 @@ export function parseNodesPayload(body: unknown): NodesPayload | undefined {
   if (!Array.isArray(nodes)) return undefined
   const parsed = nodes.map(parseNode).filter((node): node is HostNode => node !== undefined)
   const pageNodeId = body['pageNodeId']
-  return { nodes: parsed, pageNodeId: typeof pageNodeId === 'string' && pageNodeId !== '' ? pageNodeId : undefined }
+  return {
+    nodes: parsed,
+    pageNodeId: typeof pageNodeId === 'string' && pageNodeId !== '' ? pageNodeId : undefined,
+    centralBaseUrl: centralOrigin(body['centralBaseUrl']),
+  }
 }
 
 /**
@@ -109,6 +124,7 @@ function placeholderNode(nodeId: string): HostNode {
   return { nodeId, title: '', online: null, tunnelUp: false, lastHeartbeatAt: null }
 }
 
+const SWITCH_TIMEOUT_MS = 15_000
 export const PREVIOUS_HOST_KEY = 'threadharbor.previousHost'
 
 function readPrevious(): string | undefined {
@@ -119,14 +135,14 @@ export function HostRow({ t, wide, fetchImpl, onViewingChange }: HostRowProps): 
   // Pinned for the component's lifetime: a fresh default fetch would change the
   // effect's dependency every render and refetch forever.
   const fetchFace = useRef<typeof fetch>(fetchImpl ?? ((input, init) => globalThis.fetch(input, init))).current
-  const [frame, setFrame] = useState<{ nodeId: string; src: string }>()
+  const [frame, setFrame] = useState<{ nodeId: string; src: string; missingCenter: boolean }>()
   const [previous, setPrevious] = useState(readPrevious)
   const readyHost = useRef<string | undefined>(undefined)
   const failed = useRef(false)
   const request = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => { request.current?.abort() }, [])
-  const [nodes, setNodes] = useState<readonly HostNode[] | undefined>(undefined)
-  const [responsePageId, setResponsePageId] = useState<string | undefined>(undefined)
+  const [list, setList] = useState<NodesPayload>()
+  const { nodes, pageNodeId: responsePageId, centralBaseUrl } = list ?? {}
   const [stale, setStale] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [switching, setSwitching] = useState(false)
@@ -151,8 +167,7 @@ export function HostRow({ t, wide, fetchImpl, onViewingChange }: HostRowProps): 
         const parsed = parseNodesPayload(await response.json())
         if (parsed === undefined) throw new Error('unexpected nodes payload')
         if (!alive.current || signal?.aborted === true) return
-        setNodes(parsed.nodes)
-        setResponsePageId(parsed.pageNodeId)
+        setList(parsed)
         setStale(false)
       } catch {
         // Aborting on unmount is not a failed fetch, and neither is a response
@@ -218,7 +233,7 @@ export function HostRow({ t, wide, fetchImpl, onViewingChange }: HostRowProps): 
       controller.abort()
       setSwitching(false)
       setNotice(t('hostRow.switchFailed'))
-    }, FRAME_TIMEOUT_MS)
+    }, SWITCH_TIMEOUT_MS)
     controller.signal.addEventListener('abort', () => { window.clearTimeout(timeout) }, { once: true })
     setSwitching(true)
     try {
@@ -241,7 +256,10 @@ export function HostRow({ t, wide, fetchImpl, onViewingChange }: HostRowProps): 
       if (readyHost.current === nodeId) readyHost.current = undefined
       remember(readyHost.current ?? localId ?? '')
       failed.current = false
-      setFrame({ nodeId, src: `${path}&embed=1` })
+      const relative = `${path}&embed=1`
+      const src = centralBaseUrl && centralBaseUrl !== window.location.origin
+        ? new URL(relative, centralBaseUrl).href : relative
+      setFrame({ nodeId, src, missingCenter: !centralBaseUrl && !pageNodeIdFromPath(pathname ?? '') })
       onViewingChange?.(true)
       setExpanded(false)
     } catch {
