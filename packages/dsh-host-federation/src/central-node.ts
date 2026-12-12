@@ -201,6 +201,16 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return undefined
   }
 
+  /**
+   * 只看不做节点时也要能用：地址与共享令牌齐了，就能拉列表、申请切换。
+   * 登记仍走 configProblem，缺 nodeId/dshPort 时只跳过登记。
+   */
+  function proxyProblem(): string | undefined {
+    if (config.centralBaseUrl === '') return 'central-base-url-invalid'
+    if (config.sharedToken === '') return 'shared-token-missing'
+    return undefined
+  }
+
   /** 本进程的启动令牌：只从 connection 的带令牌入口取，不落盘。 */
   function launchToken(): string | undefined {
     if (deps.connection.authenticatedUrl === undefined) return undefined
@@ -381,6 +391,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
 
   async function handleNodes(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (denied(req, res)) return
+    const nodeProblem = proxyProblem()
+    if (nodeProblem !== undefined) return json(res, 503, { error: 'central-not-configured', detail: nodeProblem })
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
     const reply = await central('GET', CENTRAL_NODES_API_PATH)
     if (!reply.ok) {
@@ -397,13 +409,15 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
 
   async function handleSwitch(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (denied(req, res)) return
+    const switchProblem = proxyProblem()
+    if (switchProblem !== undefined) return json(res, 503, { error: 'central-not-configured', detail: switchProblem })
     if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
     const body = await readJson(req, SWITCH_LIMIT_BYTES)
     if (!body.ok) return json(res, body.status, { error: body.error })
     const nodeId = nonEmpty(body.value['nodeId'])
     if (nodeId === undefined) return json(res, 400, { error: 'bad-request' })
     // 中心 §5.8 口径是 fromNodeId/toNodeId：本机发起方在前，浏览器给的 nodeId 在后。
-    const reply = await central('POST', CENTRAL_SWITCH_API_PATH, { fromNodeId: config.nodeId, toNodeId: nodeId })
+    const reply = await central('POST', CENTRAL_SWITCH_API_PATH, { fromNodeId: config.nodeId === '' ? 'local' : config.nodeId, toNodeId: nodeId })
     if (!reply.ok) return json(res, 502, { error: 'central-unreachable' })
     // 中心 §5.8 发的是 { grant, toNodeId, expiresAt }：节点用它拼出浏览器要跳的地址。
     const issued = isRecord(reply.value) ? reply.value : undefined
@@ -417,6 +431,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
 
   async function handleTunnel(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (denied(req, res)) return
+    const tunnelProblem = proxyProblem()
+    if (tunnelProblem !== undefined) return json(res, 503, { error: 'central-not-configured', detail: tunnelProblem })
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
     return json(res, 200, { tunnelUp }, true)
   }

@@ -371,6 +371,34 @@ describe('同源代理', () => {
     }
   })
 
+  it('只看不做节点：地址与令牌齐了列表可用，缺配置回 503', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const observer = createCentralNode({
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', dshPort: Number.NaN },
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    const bare = createCentralNode({
+      config: { centralBaseUrl: '', sharedToken: '', nodeId: '', dshPort: Number.NaN },
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const listed = await invoke(observer.handleNodes, 'GET')
+      expect(listed.status).toBe(200)
+      const refused = await invoke(bare.handleNodes, 'GET')
+      expect(refused.status).toBe(503)
+      expect(jsonBody(refused)).toMatchObject({ error: 'central-not-configured' })
+    } finally {
+      observer.stop()
+      bare.stop()
+      await central.close()
+    }
+  })
+
   it('隧道探测：回最近一次心跳的 tunnelUp；没心跳过就是 null', async () => {
     const central = await createCentral({ tunnelUp: false })
     const settings = createSettings(fullSettings())
