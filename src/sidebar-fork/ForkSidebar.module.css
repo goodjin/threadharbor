@@ -622,7 +622,3 @@
   overflow-y: auto;
   background: var(--dsw-specific-sidebar-fill, Canvas);
 }
-
-/* Web header: 6 + 64 + 50 + 42 + 6. The parent measures the actual inset
-   (including the open host list); this fallback also works without injection. */
-.root.embedded { padding-top: 168px; }

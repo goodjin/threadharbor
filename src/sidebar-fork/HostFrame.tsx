@@ -1,59 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { createPortal } from 'react-dom'
 import type { RuntimeT } from '../locales.ts'
 import css from './HostRow.module.css'
-import sidebar from './ForkSidebar.module.css'
+import { DEFAULT_HEADER_HEIGHT, EMBED } from './embed.ts'
 
 // A cold DSH page can spend over 30s downloading the client bundles via the tunnel.
 export const FRAME_TIMEOUT_MS = 60_000
-const FRAME_READY = 'threadharbor:frame-ready'
-const NEW_SESSION = 'threadharbor:new-session'
 
-/** The owning iframe keeps its original src even after an in-frame navigation. */
-export function isEmbeddedPage(): boolean {
-  if (new URLSearchParams(window.location.search).get('embed') === '1') return true
-  const src = window.frameElement?.getAttribute('src')
-  return !!src && new URL(src, window.location.href).searchParams.get('embed') === '1'
-}
-
-/** Keep the native new-session action in the document that owns the workspace. */
-export function useShellNewSession(embedded: boolean, viewing: boolean, startSession: () => void): () => void {
-  useEffect(() => {
-    if (!embedded) return
-    // Only a readiness signal (no URL, grant or session data) crosses origins.
-    if (window.parent !== window && !window.frameElement) window.parent.postMessage(FRAME_READY, '*')
-    const start = (): void => { startSession() }
-    window.addEventListener(NEW_SESSION, start)
-    return () => { window.removeEventListener(NEW_SESSION, start) }
-  }, [embedded, startSession])
-  return () => {
-    if (!viewing) { startSession(); return }
-    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-threadharbor-frame]')
-    frame?.contentDocument?.defaultView?.dispatchEvent(new Event(NEW_SESSION))
-  }
-}
-
-/** Stable markers for this fork; CSS module names also cover the preceding build. */
-function insetSidebar(doc: Document): () => void {
-  const shell = document.querySelector<HTMLElement>('[data-threadharbor-shell]')
-  const style = doc.createElement('style')
-  const update = (): void => {
-    const bottom = Math.ceil(shell?.getBoundingClientRect().bottom ?? 0) || 168
-    style.textContent = `
-      [data-threadharbor-header], .${sidebar.logoRow}, .${sidebar.newSession}, .${sidebar.topStrip}, .${css.wrap} { display: none !important; }
-      [data-threadharbor-sidebar], .${sidebar.root} { padding-top: ${bottom}px !important; }
-    `
-  }
-  update()
-  doc.head.appendChild(style)
-  const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update)
-  if (shell) observer?.observe(shell)
-  return () => { observer?.disconnect(); style.remove() }
-}
+export type SessionRef = Ref<() => void>
 
 type HostFrameProps = {
   t: RuntimeT
   src: string
+  origin: string
+  sessionRef: SessionRef | undefined
   nodeId: string
   previous: string
   missingCenter: boolean
@@ -63,52 +23,63 @@ type HostFrameProps = {
 }
 
 /** One mount per grant. A new host or a return home disposes the entire frame. */
-export function HostFrame({ t, src, nodeId, previous, missingCenter, onBack, onReady, onFailed }: HostFrameProps) {
-  const [phase, setPhase] = useState<'loading' | 'ready' | 'failed'>('loading')
+export function HostFrame({
+  t, src, origin, sessionRef, nodeId, previous, missingCenter, onBack, onReady, onFailed,
+}: HostFrameProps) {
+  const [readyOrigin, setReadyOrigin] = useState<string>()
+  const [failed, setFailed] = useState(false)
+  const phase = failed ? 'failed' : readyOrigin === origin ? 'ready' : 'loading'
+  const [loadCount, setLoadCount] = useState(0)
   const frameRef = useRef<HTMLIFrameElement>(null)
-  const origin = new URL(src, window.location.href).origin
   const crossOrigin = origin !== window.location.origin
-  // A cross-origin load event also fires on a 401 or a blocked frame. Wait for
-  // the target plugin instead, checking both its origin and the active window.
+  const sendLayout = useCallback(() => {
+    const shell = document.querySelector<HTMLElement>('[data-threadharbor-shell]')
+    const headerHeight = Math.ceil(shell?.getBoundingClientRect().bottom ?? 0) || DEFAULT_HEADER_HEIGHT
+    frameRef.current?.contentWindow?.postMessage({ type: EMBED.layout, headerHeight }, origin)
+  }, [origin])
+  useImperativeHandle(sessionRef, () => () => {
+    if (phase === 'ready') frameRef.current?.contentWindow?.postMessage({ type: EMBED.newSession }, origin)
+  }, [phase, origin])
+
   useEffect(() => {
-    if (!crossOrigin || phase !== 'loading') return
+    if (phase === 'failed') return
     const receive = (event: MessageEvent): void => {
-      if (event.origin !== origin || event.source !== frameRef.current?.contentWindow || event.data !== FRAME_READY) return
-      setPhase('ready')
-      onReady()
+      const target = frameRef.current?.contentWindow
+      if (!target || event.source !== target || event.origin !== origin) return
+      if (event.data?.type === EMBED.error && typeof event.data.message === 'string') {
+        setFailed(true)
+      } else if (event.data?.type === EMBED.ready && phase === 'loading') {
+        setReadyOrigin(origin)
+        onReady()
+      }
     }
     window.addEventListener('message', receive)
     return () => { window.removeEventListener('message', receive) }
-  }, [crossOrigin, origin, phase, onReady])
-  const removeInset = useRef<(() => void) | undefined>(undefined)
+  }, [origin, phase, onReady])
+
+  // Load also fires for a blocked frame or 401. Retry layout while the target
+  // plugin starts asynchronously, but only its ready message can reveal it.
+  useEffect(() => {
+    if (phase === 'failed' || (loadCount === 0 && phase === 'loading')) return
+    sendLayout()
+    if (phase === 'loading') {
+      const retry = window.setInterval(sendLayout, 1000)
+      return () => { window.clearInterval(retry) }
+    }
+    const shell = document.querySelector<HTMLElement>('[data-threadharbor-shell]')
+    if (!shell || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(sendLayout)
+    observer.observe(shell)
+    return () => { observer.disconnect() }
+  }, [loadCount, phase, sendLayout])
   useEffect(() => {
     if (phase !== 'loading') return
-    const timer = window.setTimeout(() => { setPhase('failed') }, FRAME_TIMEOUT_MS)
+    const timer = window.setTimeout(() => { setFailed(true) }, FRAME_TIMEOUT_MS)
     return () => { window.clearTimeout(timer) }
   }, [phase])
   useEffect(() => {
-    if (phase === 'failed') {
-      removeInset.current?.()
-      removeInset.current = undefined
-      onFailed()
-    }
+    if (phase === 'failed') onFailed()
   }, [phase, onFailed])
-  useEffect(() => () => { removeInset.current?.() }, [])
-
-  const loaded = (frame: HTMLIFrameElement): void => {
-    removeInset.current?.()
-    // Browsers fire load even for blocked frames and the center's plain-text
-    // 401/502 responses. Do not interpret these as a working host page.
-    if (crossOrigin) return
-    const doc = frame.contentDocument
-    if (!doc || doc.contentType !== 'text/html' || doc.URL === 'about:blank') {
-      setPhase('failed')
-      return
-    }
-    try { removeInset.current = insetSidebar(doc) } catch { /* Styling is optional. */ }
-    setPhase('ready')
-    onReady()
-  }
 
   return createPortal(
     <div className={css.frameLayer} data-phase={phase}>
@@ -127,8 +98,8 @@ export function HostFrame({ t, src, nodeId, previous, missingCenter, onBack, onR
             data-threadharbor-frame=""
             title={t('hostRow.viewing', { nodeId })}
             src={src}
-            onLoad={event => { loaded(event.currentTarget) }}
-            onErrorCapture={() => { setPhase('failed') }}
+            onLoad={() => { setLoadCount(count => count + 1) }}
+            onErrorCapture={() => { setFailed(true) }}
           />
         </>
       )}

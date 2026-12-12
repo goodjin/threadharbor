@@ -15,7 +15,7 @@ import {
   CENTRAL_NODES_PATH, CENTRAL_SWITCH_PATH, HostRow, PREVIOUS_HOST_KEY,
 } from '../src/sidebar-fork/HostRow.tsx'
 import type { HostRowProps } from '../src/sidebar-fork/HostRow.tsx'
-import { FRAME_TIMEOUT_MS, isEmbeddedPage } from '../src/sidebar-fork/HostFrame.tsx'
+import { FRAME_TIMEOUT_MS } from '../src/sidebar-fork/HostFrame.tsx'
 import { ForkSidebar } from '../src/sidebar-fork/ForkSidebar.tsx'
 import { zh } from '../src/locales.ts'
 
@@ -337,6 +337,14 @@ function frameEvent(type: 'error' | 'load'): void {
   act(() => { document.querySelector('iframe')!.dispatchEvent(new Event(type)) })
 }
 
+function message(source: Window | null, origin: string, data: unknown): void {
+  act(() => { window.dispatchEvent(new MessageEvent('message', { source, origin, data })) })
+}
+
+function ready(frame = document.querySelector('iframe')!, origin = window.location.origin): void {
+  message(frame.contentWindow, origin, { type: 'threadharbor:embed-ready' })
+}
+
 describe('中心与直连入口', () => {
   const path = '/h/beta/?switch=one%2Bshot'
   const center = 'https://center.example:8443'
@@ -358,14 +366,15 @@ describe('中心与直连入口', () => {
     const frame = document.querySelector('iframe')!
     expect(frame.getAttribute('src')).toBe(`${center}${path}&embed=1`)
     expect(window.location.pathname).toBe('/')
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
     frameEvent('load')
-    const notify = (origin: string, source: Window | null): void => {
-      act(() => { window.dispatchEvent(new MessageEvent('message', { origin, source, data: 'threadharbor:frame-ready' })) })
-    }
-    notify('https://other.example', frame.contentWindow)
-    notify(center, window)
+    expect(post).toHaveBeenCalledWith({ type: 'threadharbor:embed', headerHeight: 168 }, center)
+    ready(frame, 'https://other.example')
+    message(window, center, { type: 'threadharbor:embed-ready' })
+    message(frame.contentWindow, center, 'threadharbor:frame-ready')
+    message(frame.contentWindow, center, null)
     expect(frame.parentElement?.dataset.phase).toBe('loading')
-    notify(center, frame.contentWindow)
+    ready(frame, center)
     expect(frame.parentElement?.dataset.phase).toBe('ready')
     await unmount(root)
   })
@@ -395,15 +404,20 @@ describe('中心与直连入口', () => {
 })
 
 describe('外层壳与嵌框', () => {
-  it.each(['error', 'timeout', 'plain-text'])('加载失败（%s）仍能打开主机行，一键回本机无需再申请', async reason => {
+  it.each(['error', 'timeout', 'load-only', 'embed-error'])('加载失败（%s）仍能打开主机行，一键回本机无需再申请', async reason => {
     vi.useFakeTimers()
     const { container, root, calls } = await mount({ handler: switchHandler() })
     await select(container, 2)
-    if (reason === 'timeout') act(() => { vi.advanceTimersByTime(FRAME_TIMEOUT_MS) })
-    else if (reason === 'plain-text') {
-      Object.defineProperty(document.querySelector('iframe')!.contentDocument!, 'contentType', { value: 'text/plain' })
-      frameEvent('load')
-    } else frameEvent('error')
+    if (reason === 'error') frameEvent('error')
+    else if (reason === 'embed-error') {
+      message(document.querySelector('iframe')!.contentWindow, window.location.origin,
+        { type: 'threadharbor:embed-error', message: 'failed' })
+    } else {
+      if (reason === 'load-only') frameEvent('load')
+      act(() => { vi.advanceTimersByTime(FRAME_TIMEOUT_MS - 1) })
+      expect(document.querySelector('iframe')?.parentElement?.dataset.phase).toBe('loading')
+      act(() => { vi.advanceTimersByTime(1) })
+    }
     expect(text(document.querySelector('[role="alert"] button'))).toBe('回到 alpha')
     click(container, hostButton)
     await flush()
@@ -415,7 +429,7 @@ describe('外层壳与嵌框', () => {
     await unmount(root)
   })
 
-  it('切换两台远程主机，菜单返回重新取授权；成功加载取消超时并注入样式', async () => {
+  it('切换两台远程主机，菜单返回重新取授权；收到就绪通知后取消超时并停止重发', async () => {
     vi.useFakeTimers()
     const { container, root } = await mount({ handler: switchHandler() })
     await select(container, 2)
@@ -423,18 +437,22 @@ describe('外层壳与嵌框', () => {
     // Cold tunnel startup on a real node took 32s, well past the grant request timeout.
     act(() => { vi.advanceTimersByTime(32_000) })
     expect(document.querySelector('iframe')).toBe(first)
-    const doc = document.implementation.createHTMLDocument()
-    Object.defineProperty(doc, 'URL', { value: '/h/beta/?embed=1' })
-    Object.defineProperty(first, 'contentDocument', { value: doc })
+    const post = vi.spyOn(first.contentWindow!, 'postMessage').mockImplementation(() => {})
     frameEvent('load')
-    expect(doc.head.textContent).toContain('padding-top')
+    act(() => { vi.advanceTimersByTime(1000) })
+    expect(post).toHaveBeenCalledTimes(2)
+    ready()
+    post.mockClear()
     act(() => { vi.advanceTimersByTime(FRAME_TIMEOUT_MS) })
+    expect(post).not.toHaveBeenCalled()
     expect(document.querySelector('iframe')).toBe(first)
     await select(container, 3)
     expect(document.querySelectorAll('iframe')).toHaveLength(1)
     expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/gamma/?switch=2&embed=1')
     expect(sessionStorage.getItem(PREVIOUS_HOST_KEY)).toBe('beta')
-    frameEvent('load')
+    ready(first)
+    expect(document.querySelector('iframe')?.parentElement?.dataset.phase).toBe('loading')
+    ready()
     click(container, hostButton)
     await flush()
     expect(text(rows(container).at(-1)!)).toBe('返回上一台')
@@ -446,12 +464,14 @@ describe('外层壳与嵌框', () => {
     expect(document.querySelector('iframe')).toBeNull()
   })
 
-  it('样式写入失败仍显示目标页；下一次加载报错可重新申请回上一台', async () => {
+  it('同源握手不访问嵌框文档；下一次加载报错可重新申请回上一台', async () => {
     const { container, root } = await mount({ handler: switchHandler() })
     await select(container, 2)
-    const doc = document.querySelector('iframe')!.contentDocument!
-    vi.spyOn(doc, 'createElement').mockImplementation(() => { throw new Error('style denied') })
+    const frame = document.querySelector('iframe')!
+    const access = vi.spyOn(frame, 'contentDocument', 'get').mockImplementation(() => { throw new Error('denied') })
     frameEvent('load')
+    ready()
+    expect(access).not.toHaveBeenCalled()
     expect(document.querySelector('iframe')?.parentElement?.dataset.phase).toBe('ready')
     await select(container, 3)
     frameEvent('error')
@@ -502,21 +522,35 @@ describe('外层壳与嵌框', () => {
     await unmount(root)
   })
 
-  it('iframe 路由丢参数后仍从所属框的 src 识别嵌入；外层不受影响', () => {
-    const frame = document.createElement('iframe')
-    frame.src = '/h/beta/?switch=once&embed=1'
-    expect(isEmbeddedPage()).toBe(false)
-    vi.spyOn(window, 'frameElement', 'get').mockReturnValue(frame)
-    expect(isEmbeddedPage()).toBe(true)
+  it('中心配置变化后，继续用新 origin 校验消息和发送布局', async () => {
+    let origin = 'https://one.example'
+    const { container, root } = await mount({ handler: url => url === CENTRAL_NODES_PATH
+      ? reply({ ...NODES_BODY, centralBaseUrl: origin }) : reply({ path: '/h/beta/?switch=once' }) })
+    await select(container, 2)
+    const frame = document.querySelector('iframe')!
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
+    frameEvent('load')
+    expect(post).toHaveBeenLastCalledWith({ type: 'threadharbor:embed', headerHeight: 168 }, origin)
+    ready(frame, origin)
+    expect(frame.parentElement?.dataset.phase).toBe('ready')
+    origin = 'https://two.example'
+    click(container, hostButton)
+    await flush()
+    expect(post).toHaveBeenLastCalledWith({ type: 'threadharbor:embed', headerHeight: 168 }, origin)
+    ready(frame, 'https://one.example')
+    expect(frame.parentElement?.dataset.phase).toBe('loading')
+    await unmount(root)
   })
 })
 
-async function mountSidebar() {
+async function mountSidebar(centralBaseUrl?: string) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
   const startSession = vi.fn()
-  const { fetchImpl, calls } = makeFetch(switchHandler())
+  const handler = switchHandler()
+  const { fetchImpl, calls } = makeFetch((url, init) => url === CENTRAL_NODES_PATH
+    ? reply({ ...NODES_BODY, centralBaseUrl }) : handler(url, init))
   vi.stubGlobal('fetch', fetchImpl)
   const props = {
     t, collapsed: false, width: 284, startSession,
@@ -536,24 +570,90 @@ describe('ForkSidebar', () => {
     expect(Array.from(container.querySelectorAll('[data-slot]'), el => el.getAttribute('data-slot')))
       .toEqual(['sidebar.workspaces', 'sidebar.settings'])
     expect(calls).toHaveLength(0)
-    window.dispatchEvent(new Event('threadharbor:new-session'))
-    expect(startSession).toHaveBeenCalledOnce()
+    expect(container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')?.style.paddingTop).toBe('168px')
+    message(window, window.location.origin, { type: 'threadharbor:new-session' })
+    expect(startSession).not.toHaveBeenCalled()
     await unmount(root)
   })
 
-  it('外层只保留顶部，新会话转到目标窗口；返回本机恢复原槽位', async () => {
+  it.each([window.location.origin, 'http://127.0.0.1:3091'])('URL 模式渲染后只向直接父窗口 %s 回一次 ready', async origin => {
+    window.history.replaceState({}, '', '/h/beta/?embed=1')
+    const parent = { postMessage: vi.fn() } as unknown as Window
+    vi.spyOn(window, 'parent', 'get').mockReturnValue(parent)
+    vi.spyOn(document, 'referrer', 'get').mockReturnValue(`${origin}/`)
     const { container, root, startSession } = await mountSidebar()
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: 'threadharbor:embed-ready' }, origin)
+    const sidebar = container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')!
+    message(parent, origin, { type: 'threadharbor:embed', headerHeight: 281 })
+    expect(sidebar.style.paddingTop).toBe('281px')
+    message(parent, origin, { type: 'threadharbor:embed', headerHeight: 168 })
+    expect(sidebar.style.paddingTop).toBe('168px')
+    expect(parent.postMessage).toHaveBeenCalledOnce()
+    message(window, origin, { type: 'threadharbor:new-session' })
+    message(parent, 'http://127.0.0.1:4000', { type: 'threadharbor:new-session' })
+    expect(startSession).not.toHaveBeenCalled()
+    message(parent, origin, { type: 'threadharbor:new-session' })
+    expect(startSession).toHaveBeenCalledOnce()
+    await unmount(root)
+    message(parent, origin, { type: 'threadharbor:new-session' })
+    expect(startSession).toHaveBeenCalledOnce()
+  })
+
+  it('URL 参数和 referrer 缺失时只能由可信父窗口发送有效高度进入嵌入模式', async () => {
+    const origin = 'http://127.0.0.1:3091'
+    const parent = { postMessage: vi.fn() } as unknown as Window
+    vi.spyOn(window, 'parent', 'get').mockReturnValue(parent)
+    const { container, root, startSession } = await mountSidebar()
+    const layout = { type: 'threadharbor:embed', headerHeight: 210 }
+    message(window, origin, layout)
+    message(parent, 'https://127.0.0.1.invalid', layout)
+    message(parent, 'null', layout)
+    message(parent, origin, { type: 'threadharbor:new-session' })
+    for (const headerHeight of [NaN, -1, Infinity, '20px', null]) message(parent, origin, { ...layout, headerHeight })
+    expect(parent.postMessage).not.toHaveBeenCalled()
+    expect(startSession).not.toHaveBeenCalled()
+    expect(container.querySelector('button[data-threadharbor-header]')).not.toBeNull()
+    message(parent, origin, layout)
+    expect(container.querySelector('button, nav, [data-threadharbor-header]')).toBeNull()
+    expect(container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')?.style.paddingTop).toBe('210px')
+    expect(Array.from(container.querySelectorAll('[data-slot]'), el => el.getAttribute('data-slot')))
+      .toEqual(['sidebar.workspaces', 'sidebar.settings'])
+    expect(parent.postMessage).toHaveBeenCalledWith({ type: 'threadharbor:embed-ready' }, origin)
+    message(parent, 'http://127.0.0.1:3001', { ...layout, headerHeight: 10 })
+    expect(container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')?.style.paddingTop).toBe('210px')
+    await unmount(root)
+  })
+
+  it.each([window.location.origin, 'https://center.example:8443'])('外层只保留顶部，向 %s 同步高度与新会话，返回本机恢复原槽位', async origin => {
+    const disconnect = vi.fn()
+    let resize: () => void
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resize = callback }
+      observe() {}
+      disconnect = disconnect
+    })
+    const { container, root, startSession } = await mountSidebar(origin)
     const localSlots = 'nav, [data-slot="sidebar.workspaces"], [data-slot="sidebar.settings"], [data-slot="sidebar.footer.action"]'
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     await select(container, 2)
     expect(container.querySelectorAll(localSlots)).toHaveLength(0)
     expect(container.querySelector('[data-slot="sidebar.brand.mark"]')).not.toBeNull()
-    const remote = vi.fn()
-    document.querySelector('iframe')!.contentWindow!.addEventListener('threadharbor:new-session', remote)
+    const frame = document.querySelector('iframe')!
+    const remote = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
+    const shell = container.querySelector<HTMLElement>('[data-threadharbor-shell]')!
+    const rect = vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue({ bottom: 180.5 } as DOMRect)
+    ready(frame, origin)
+    expect(remote).toHaveBeenLastCalledWith({ type: 'threadharbor:embed', headerHeight: 181 }, origin)
+    rect.mockReturnValue({ bottom: 281 } as DOMRect)
+    resize!()
+    expect(remote).toHaveBeenLastCalledWith({ type: 'threadharbor:embed', headerHeight: 281 }, origin)
     click(container, 'button[data-threadharbor-header]')
-    expect(remote).toHaveBeenCalledOnce()
+    expect(remote).toHaveBeenLastCalledWith({ type: 'threadharbor:new-session' }, origin)
     expect(startSession).not.toHaveBeenCalled()
     await select(container, 1)
+    expect(disconnect).toHaveBeenCalled()
+    click(container, 'button[data-threadharbor-header]')
+    expect(startSession).toHaveBeenCalledOnce()
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     expect(document.querySelector('iframe')).toBeNull()
     await unmount(root)
