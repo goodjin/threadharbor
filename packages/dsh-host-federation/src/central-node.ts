@@ -399,8 +399,12 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     // 中心 §5.8 口径是 fromNodeId/toNodeId：本机发起方在前，浏览器给的 nodeId 在后。
     const reply = await central('POST', CENTRAL_SWITCH_API_PATH, { fromNodeId: config.nodeId, toNodeId: nodeId })
     if (!reply.ok) return json(res, 502, { error: 'central-unreachable' })
-    const path = isRecord(reply.value) && typeof reply.value['path'] === 'string' ? reply.value['path'] : undefined
-    if (path === undefined) return json(res, 502, { error: 'central-bad-response' })
+    // 中心 §5.8 发的是 { grant, toNodeId, expiresAt }：节点用它拼出浏览器要跳的地址。
+    const issued = isRecord(reply.value) ? reply.value : undefined
+    const grant = issued !== undefined && typeof issued['grant'] === 'string' ? issued['grant'] : undefined
+    const target = issued !== undefined && typeof issued['toNodeId'] === 'string' ? issued['toNodeId'] : undefined
+    if (grant === undefined || target === undefined) return json(res, 502, { error: 'central-bad-response' })
+    const path = `/h/${encodeURIComponent(target)}/?switch=${encodeURIComponent(grant)}`
     // 应答只回 { path }：中心多给的字段不进浏览器。
     return json(res, 200, { path }, true)
   }

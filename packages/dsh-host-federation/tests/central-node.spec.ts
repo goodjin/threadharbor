@@ -114,7 +114,7 @@ async function createCentral(options: {
       })
     }
     if (req.method === 'POST' && req.url === '/central/v1/switch') {
-      return reply(200, { path: options.switchPath ?? '/h/macbook/?switch=one-shot', ignored: 'drop-me' })
+      return reply(200, { grant: 'one-shot', toNodeId: 'remote', expiresAt: 0, ignored: 'drop-me' })
     }
     return reply(404, { error: 'not-found' })
   })
@@ -362,7 +362,7 @@ describe('同源代理', () => {
     try {
       const reply = await invoke(runtime.handleSwitch, 'POST', { nodeId: 'remote' })
       expect(reply.status).toBe(200)
-      expect(jsonBody(reply)).toEqual({ path: '/h/macbook/?switch=one-shot' })
+      expect(jsonBody(reply)).toEqual({ path: '/h/remote/?switch=one-shot' })
       const forwarded = central.seen.find(entry => entry.path === '/central/v1/switch')
       expect(forwarded?.body).toEqual({ fromNodeId: 'macbook', toNodeId: 'remote' })
     } finally {
