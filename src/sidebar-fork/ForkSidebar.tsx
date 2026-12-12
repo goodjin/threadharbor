@@ -49,7 +49,7 @@ import type {
   SidebarPanelMetadata, SidebarRootComponentProps, SidebarRootInjected, SidebarSectionOwnerProps,
 } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { RuntimeT } from '../locales.ts'
-import { isEmbeddedPage, useShellNewSession } from './HostFrame.tsx'
+import { useEmbeddedSidebar } from './embed.ts'
 import { HostRow } from './HostRow.tsx'
 import css from './ForkSidebar.module.css'
 
@@ -136,9 +136,14 @@ export function ForkSidebar({
   t,
   renderSlot,
 }: ForkSidebarProps) {
-  const [embedded] = useState(isEmbeddedPage)
+  const headerHeight = useEmbeddedSidebar(startSession)
+  const embedded = headerHeight !== undefined
   const [viewing, setViewing] = useState(false)
-  const newSession = useShellNewSession(embedded, viewing, startSession)
+  const remoteSession = useRef<() => void>(null)
+  const newSession = (): void => {
+    if (viewing) remoteSession.current?.()
+    else startSession()
+  }
   const panels = usePanels(snapshot => snapshot)
   const shortcut = useShortcuts(rows => rows.find(row => row.id === 'sidebar.left.toggle'))
   const newShortcut = useShortcuts(rows => rows.find(row => row.id === 'session.new'))
@@ -253,9 +258,12 @@ export function ForkSidebar({
       className={clsx(
         css.root, !wide && css.collapsed, !wide && everWide.current && css.railIn,
         !viewing && collapsed && wide && css.fading, !pointerInside && css.quietBars,
-        viewing && css.shell, embedded && css.embedded,
+        viewing && css.shell,
       )}
-      style={wide ? { width: collapsed ? lastWideWidth.current : width } : undefined}
+      style={{
+        width: wide ? (collapsed ? lastWideWidth.current : width) : undefined,
+        paddingTop: headerHeight,
+      }}
       onPointerEnter={() => {
         cancelLinger()
         setPointerInside(true)
@@ -331,7 +339,7 @@ export function ForkSidebar({
       </Tooltip>
 
       {/* Host selection stays with the outer page, never inside the frame. */}
-      <HostRow t={t} wide={wide} onViewingChange={setViewing} />
+      <HostRow t={t} wide={wide} sessionRef={remoteSession} onViewingChange={setViewing} />
       </>}
 
       {!embedded && !viewing && panels.length > 0 && (
