@@ -21,7 +21,7 @@ import { isValidNodeId, NodeRegistry, publicSshFacts, type NodeRecord } from './
 import { probeLoopbackPort } from './tunnel.ts'
 import { renderStatusPage, statusRow, type StatusPageData } from './status-page.ts'
 import { HEARTBEAT_INTERVAL_SEC, MARKER_COOKIE_NAME, OFFLINE_AFTER_SEC, SWITCH_QUERY } from './constants.ts'
-import { isolateSetCookie, upstreamCookie } from './forward-policy.ts'
+import { nodeSetCookie, upstreamCookie } from './forward-policy.ts'
 import { forwardHttp, forwardUpgrade, type RefreshOutcome } from './forward.ts'
 import { FORWARD_PREFIX, parseForwardRequest } from './rewrite.ts'
 import {
@@ -470,8 +470,8 @@ export class CentralServer {
       ok: true,
       cookie: mergeCookieHeader(this.#config.cookieIsolation ? upstreamCookie(browserCookie, record.nodeId) : browserCookie, fresh),
       setCookie: [
-        ...result.setCookie.map(line => this.#config.cookieIsolation ? isolateSetCookie(line, record.nodeId) : line),
-        this.#marker.cookie(record.nodeId, marker),
+        ...result.setCookie.map(line => nodeSetCookie(line, record.nodeId, this.#config)),
+        this.#marker.cookie(record.nodeId, marker, this.#config.allowEmbedding),
       ],
     }
   }

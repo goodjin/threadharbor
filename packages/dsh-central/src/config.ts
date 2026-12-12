@@ -43,7 +43,7 @@ export type CentralConfig = {
   readonly switchGrantTtlSec: number
   /** How long the `th_slot` marker cookie stays valid, in seconds (§5.8). */
   readonly markerTtlSec: number
-  /** Opt-in: remove upstream anti-framing headers on node forwarding only. Default false. */
+  /** Opt-in: relax anti-framing headers and allow cross-site cookies for node routes only. Default false. */
   readonly allowEmbedding: boolean
   /** Opt-in: namespace DSH login cookies by node. Default false. */
   readonly cookieIsolation: boolean

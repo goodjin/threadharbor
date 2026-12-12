@@ -42,6 +42,32 @@ export function upstreamCookie(header: string | undefined, nodeId: string): stri
   return pairs.join(';').trim() || undefined
 }
 
+type CookiePolicy = { allowEmbedding?: boolean; cookieIsolation?: boolean }
+
+/** Keep the name/value and unrelated attributes intact, including commas in Expires. */
+function crossSiteCookie(line: string): string {
+  const parts = line.split(';')
+  let sameSite = false
+  let secure = false
+  for (let i = 1; i < parts.length; i++) {
+    const attribute = parts[i]!.trim()
+    if (/^samesite\s*=/i.test(attribute)) {
+      parts[i] = ' SameSite=None'
+      sameSite = true
+    }
+    if (/^secure$/i.test(attribute)) secure = true
+  }
+  if (!sameSite) parts.push(' SameSite=None')
+  if (!secure) parts.push(' Secure')
+  return parts.join(';')
+}
+
+/** Apply the same browser-facing policy to node responses and token exchanges. */
+export function nodeSetCookie(line: string, nodeId: string, options: CookiePolicy): string {
+  const cookie = options.cookieIsolation ? isolateSetCookie(line, nodeId) : line
+  return options.allowEmbedding ? crossSiteCookie(cookie) : cookie
+}
+
 /** Remove only frame-ancestors, including in comma-combined CSP policies. */
 function withoutFrameAncestors(csp: string): string {
   return csp.split(',').map(policy => policy.split(';')
@@ -51,7 +77,7 @@ function withoutFrameAncestors(csp: string): string {
 
 export function nodeResponseHeaders(
   headers: IncomingHttpHeaders,
-  options: { nodeId: string; allowEmbedding?: boolean; cookieIsolation?: boolean },
+  options: CookiePolicy & { nodeId: string },
 ): IncomingHttpHeaders {
   const result = { ...headers }
   for (const [key, value] of Object.entries(result)) {
@@ -60,8 +86,8 @@ export function nodeResponseHeaders(
     if (options.allowEmbedding && lower === 'content-security-policy' && value !== undefined) {
       result[key] = Array.isArray(value) ? value.map(withoutFrameAncestors) : withoutFrameAncestors(value)
     }
-    if (options.cookieIsolation && lower === 'set-cookie' && value !== undefined) {
-      result[key] = (Array.isArray(value) ? value : [value]).map(line => isolateSetCookie(line, options.nodeId))
+    if ((options.allowEmbedding || options.cookieIsolation) && lower === 'set-cookie' && value !== undefined) {
+      result[key] = (Array.isArray(value) ? value : [value]).map(line => nodeSetCookie(line, options.nodeId, options))
     }
   }
   return result
