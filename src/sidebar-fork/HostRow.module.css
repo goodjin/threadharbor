@@ -176,3 +176,34 @@
 .stale {
   color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-label-tertiary));
 }
+
+/* The frame covers the local conversation and sidebar. Only the shell's
+   measured header sits above it; the rest belongs to the target page. */
+.frameLayer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: var(--dsw-alias-bg-base, Canvas);
+  color: var(--dsw-alias-label-primary, CanvasText);
+}
+
+.frameLayer iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.frameLayer[data-phase='loading'] iframe { visibility: hidden; }
+.failure { text-align: center; }
+.failure button {
+  cursor: pointer;
+  padding: 8px 14px;
+  border: none;
+  border-radius: var(--dsw-radius-md, 8px);
+  color: inherit;
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+}

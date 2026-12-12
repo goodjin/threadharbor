@@ -47,6 +47,11 @@ export const zh = {
   'hostRow.offlineNotice': '「{title}」当前离线，无法切换。',
   'hostRow.switchFailed': '切换失败，请稍后重试。',
   'hostRow.stale': '名单可能过期',
+  'hostRow.viewing': '正在看 {nodeId}',
+  'hostRow.previous': '返回上一台',
+  'hostRow.backTo': '回到 {previous}',
+  'hostRow.loading': '正在加载 {nodeId}…',
+  'hostRow.loadFailed': '无法加载 {nodeId}，请检查主机连接或重新切换。',
   /** 侧栏行名：主机列表面板。 */
   'panel.label': '各主机',
   /** 手机配对 section：侧栏行名与面板三种状态。 */
@@ -306,6 +311,11 @@ export const en = {
   'hostRow.offlineNotice': '“{title}” is offline; cannot switch to it.',
   'hostRow.switchFailed': 'Switch failed. Try again.',
   'hostRow.stale': 'The host list may be out of date',
+  'hostRow.viewing': 'Viewing {nodeId}',
+  'hostRow.previous': 'Return to previous host',
+  'hostRow.backTo': 'Back to {previous}',
+  'hostRow.loading': 'Loading {nodeId}…',
+  'hostRow.loadFailed': 'Could not load {nodeId}. Check the connection or switch hosts again.',
   'panel.label': 'Hosts',
   /** Answer card: copy button for a turn's final answer. */
   'pairing.label': 'Mobile pairing',
