@@ -60,12 +60,27 @@ describe('opt-in forwarding policies', () => {
     expect(upstream.seen.at(-1)!.headers.cookie).toBe(cookie)
   })
 
+  it.each([false, true])('enables cross-site cookies on switch and 401 replay (isolation=%s)', async cookieIsolation => {
+    const { center, cookie, reply: switched } = await setup({ allowEmbedding: true, cookieIsolation })
+    const login = cookieIsolation ? `${NAME}--mini` : NAME
+    const attrs = ATTRS.replace('SameSite=Strict', 'SameSite=None')
+    const marker = expect.stringMatching(/^th_slot=[^;]+; Path=\/h\/mini\/; Max-Age=\d+; HttpOnly; SameSite=None; Secure$/)
+    expect(setCookieLines(switched)).toEqual([`${login}=fresh${attrs}`, marker])
+    const reply = await call(center.port, 'GET', '/h/mini/expired', { cookie: cookie.replace('=fresh', '=stale') })
+    expect(reply.status).toBe(200)
+    expect(setCookieLines(reply)).toEqual([
+      `${login}=page${attrs}`, 'ordinary=unchanged; Path=/; SameSite=None; Secure',
+      `${login}=fresh${attrs}`, marker,
+    ])
+  })
+
   it('renames switch and regular Set-Cookie, then restores request Cookie without changing attributes', async () => {
     const { center, upstream, cookie, reply: switched } = await setup({ cookieIsolation: true })
     expect(setCookieLines(switched)[0]).toBe(`${NAME}--mini=fresh${ATTRS}`)
     const marker = setCookieLines(switched)[1]!
     expect(marker).toContain('th_slot=')
     expect(marker).toContain('Path=/h/mini/;')
+    expect(marker).toContain('HttpOnly; SameSite=Strict; Secure')
     const reply = await call(center.port, 'GET', '/h/mini/', { cookie: `${cookie}; other=a=b` })
     expect(upstream.seen.at(-1)!.headers.cookie).toBe(`${cookie.replace(`${NAME}--mini`, NAME)}; other=a=b`)
     expect(setCookieLines(reply)).toEqual([`${NAME}--mini=page${ATTRS}`, 'ordinary=unchanged; Path=/'])
@@ -106,7 +121,7 @@ describe('opt-in forwarding policies', () => {
   it('does not change central control or other site responses', async () => {
     const off = await setup()
     const on = await setup({ allowEmbedding: true, cookieIsolation: true })
-    for (const path of ['/central/v1/unknown', '/missing', '/']) {
+    for (const path of ['/central/', '/central/v1/status', '/central/v1/unknown', '/missing', '/']) {
       const a = await call(off.center.port, 'GET', path)
       const b = await call(on.center.port, 'GET', path)
       expect(b.status).toBe(a.status)
@@ -118,6 +133,21 @@ describe('opt-in forwarding policies', () => {
 })
 
 describe('policy edge cases', () => {
+  it.each([
+    ['sid=a=b; SameSite=Strict; HttpOnly', 'sid=a=b; SameSite=None; HttpOnly; Secure'],
+    ['sid=; Max-Age=0; sAmEsItE = Lax; secure', 'sid=; Max-Age=0; SameSite=None; secure'],
+    ['lang=en; SameSite=None', 'lang=en; SameSite=None; Secure'],
+    ['Secure=SameSite=Strict; Path=/secure', 'Secure=SameSite=Strict; Path=/secure; SameSite=None; Secure'],
+    ['theme=dark', 'theme=dark; SameSite=None; Secure'],
+  ])('only changes cookie attributes with embedding enabled: %s', (input, expected) => {
+    const headers = { 'set-cookie': [input] }
+    const options = { nodeId: 'mini', allowEmbedding: true }
+    const updated = nodeResponseHeaders(headers, options)
+    expect(updated['set-cookie']).toEqual([expected])
+    expect(nodeResponseHeaders(updated, options)).toEqual(updated)
+    expect(nodeResponseHeaders(headers, { ...options, allowEmbedding: false })['set-cookie']).toEqual([input])
+  })
+
   it('handles repeated policies, mixed case and frame-ancestors as the only directive', () => {
     const result = nodeResponseHeaders({
       'content-security-policy': "frame-ancestors 'none', default-src 'self'; FRAME-ANCESTORS https://example.com; frame-src 'self'",

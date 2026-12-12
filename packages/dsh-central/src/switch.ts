@@ -121,9 +121,9 @@ export class MarkerSigner {
       && record['expiresAt'] > now
   }
 
-  /** The `Set-Cookie` line for a marker: path-limited, HttpOnly, Strict, Secure (§5.8). */
-  cookie(nodeId: string, value: string): string {
-    return `${MARKER_COOKIE_NAME}=${value}; Path=/h/${nodeId}/; Max-Age=${this.#ttlSec}; HttpOnly; SameSite=Strict; Secure`
+  /** The `Set-Cookie` line for a marker: path-limited, HttpOnly, Secure and Strict unless embedded (§5.8). */
+  cookie(nodeId: string, value: string, allowEmbedding = false): string {
+    return `${MARKER_COOKIE_NAME}=${value}; Path=/h/${nodeId}/; Max-Age=${this.#ttlSec}; HttpOnly; SameSite=${allowEmbedding ? 'None' : 'Strict'}; Secure`
   }
 
   #signature(body: string): Buffer {
