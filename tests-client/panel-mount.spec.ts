@@ -185,6 +185,25 @@ describe('面板挂载', () => {
     expect(ctx.core.entriesOfSlot('main').some(entry => entry.options.key === 'threadharbor-remote-session')).toBe(false)
   })
 
+  it('官方侧栏关闭且可选服务未提供时，入口仍实际挂载侧栏与工作区槽', () => {
+    // In the fork profile the layout owns both slots, but ui-sidebar is off.
+    // A successful apply alone is not enough: safeRegister catches failures.
+    const core = new SlotCore()
+    core.register({
+      name: 'root',
+      children: {
+        sidebar: { kind: 'single', scope: 'root' },
+        'shell.leading': { kind: 'single', scope: 'root' },
+      },
+    }, () => null)
+    const ctx = fakeCtx({ slots: slotHost(core) })
+    apply(ctx)
+    expect(ctx.warnings.filter(message => message.includes('sidebar fork unavailable'))).toEqual([])
+    expect(core.entriesOfSlot('sidebar')).toHaveLength(1)
+    expect(core.entriesOfSlot('shell.leading')).toHaveLength(1)
+    expect(core.spec('sidebar.workspaces')?.kind).toBe('single')
+  })
+
   it('入口声明了模型座位那条路要读的服务', () => {
     // 座位占用者在渲染时调 models.directoryFor()。cordis 把服务内部用的上下文
     // 换成调用方这份，于是那些读算在本入口头上：ModelDirectoryResolver 自己
