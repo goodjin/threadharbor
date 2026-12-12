@@ -24,6 +24,8 @@ export function testConfig(overrides: Partial<CentralConfig> = {}): CentralConfi
     ignoreNodeIds: [],
     switchGrantTtlSec: 60,
     markerTtlSec: 604800,
+    allowEmbedding: false,
+    cookieIsolation: false,
     ...overrides,
   }
 }

@@ -1,0 +1,68 @@
+/** Opt-in policies, called only on the /h/<nodeId>/ forwarding boundary. */
+import type { IncomingHttpHeaders } from 'node:http'
+import { isValidNodeId } from './registry.ts'
+
+// DSH BrowserAuth uses base64url(SHA-256(authority)), exactly 43 characters.
+// A fixed-width hash also makes `--` inside a hash or node id unambiguous.
+const AUTH_NAME = /^dsh-auth-[A-Za-z0-9_-]{43}$/
+const SCOPED_AUTH_NAME = /^(dsh-auth-[A-Za-z0-9_-]{43})--(.+)$/
+
+function checkNodeId(nodeId: string): void {
+  if (!isValidNodeId(nodeId) || /[^a-z0-9-]/.test(nodeId)) throw new Error('Invalid cookie isolation node id')
+}
+
+/** Rename just the login cookie name; values and every attribute remain byte-identical. */
+export function isolateSetCookie(line: string, nodeId: string): string {
+  checkNodeId(nodeId)
+  const at = line.indexOf('=')
+  if (at < 0 || !AUTH_NAME.test(line.slice(0, at))) return line
+  return `${line.slice(0, at)}--${nodeId}${line.slice(at)}`
+}
+
+/**
+ * Only this node's namespaced login reaches the upstream. Drop other nodes' login
+ * cookies and legacy unscoped logins (otherwise stale/duplicate names can win).
+ * This never deletes cookies in the browser; it only filters this upstream hop.
+ * All non-login cookies, including the path-limited th_slot, remain untouched.
+ */
+export function upstreamCookie(header: string | undefined, nodeId: string): string | undefined {
+  checkNodeId(nodeId)
+  if (header === undefined) return undefined
+  const pairs = header.split(';').flatMap(segment => {
+    const at = segment.indexOf('=')
+    if (at < 0) return [segment]
+    const name = segment.slice(0, at).trim()
+    const scoped = SCOPED_AUTH_NAME.exec(name)
+    if (scoped) {
+      if (scoped[2] !== nodeId) return []
+      return [segment.replace(name, scoped[1]!)]
+    }
+    return AUTH_NAME.test(name) ? [] : [segment]
+  })
+  return pairs.join(';').trim() || undefined
+}
+
+/** Remove only frame-ancestors, including in comma-combined CSP policies. */
+function withoutFrameAncestors(csp: string): string {
+  return csp.split(',').map(policy => policy.split(';')
+    .filter(directive => !/^\s*frame-ancestors(?:\s|$)/i.test(directive))
+    .join(';')).join(',')
+}
+
+export function nodeResponseHeaders(
+  headers: IncomingHttpHeaders,
+  options: { nodeId: string; allowEmbedding?: boolean; cookieIsolation?: boolean },
+): IncomingHttpHeaders {
+  const result = { ...headers }
+  for (const [key, value] of Object.entries(result)) {
+    const lower = key.toLowerCase()
+    if (options.allowEmbedding && lower === 'x-frame-options') delete result[key]
+    if (options.allowEmbedding && lower === 'content-security-policy' && value !== undefined) {
+      result[key] = Array.isArray(value) ? value.map(withoutFrameAncestors) : withoutFrameAncestors(value)
+    }
+    if (options.cookieIsolation && lower === 'set-cookie' && value !== undefined) {
+      result[key] = (Array.isArray(value) ? value : [value]).map(line => isolateSetCookie(line, options.nodeId))
+    }
+  }
+  return result
+}

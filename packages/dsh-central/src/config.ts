@@ -43,6 +43,10 @@ export type CentralConfig = {
   readonly switchGrantTtlSec: number
   /** How long the `th_slot` marker cookie stays valid, in seconds (§5.8). */
   readonly markerTtlSec: number
+  /** Opt-in: remove upstream anti-framing headers on node forwarding only. Default false. */
+  readonly allowEmbedding: boolean
+  /** Opt-in: namespace DSH login cookies by node. Default false. */
+  readonly cookieIsolation: boolean
 }
 
 /** The fields a missing one is fatal for; the rest fall back to the documented defaults. */
@@ -58,6 +62,8 @@ const KNOWN_FIELDS = new Set<string>([
   'ignoreNodeIds',
   'switchGrantTtlSec',
   'markerTtlSec',
+  'allowEmbedding',
+  'cookieIsolation',
 ])
 
 /** Defaults for the fields §12.1 shows but does not call mandatory. */
@@ -143,6 +149,9 @@ export function loadConfig(path: string): CentralConfig {
   const markerTtlSec = parseInteger(raw.markerTtlSec, 'markerTtlSec', DEFAULTS.markerTtlSec, problems)
   const ignoreNodeIds = parseIgnoreNodeIds(raw.ignoreNodeIds, problems)
 
+  const allowEmbedding = parseBoolean(raw.allowEmbedding, 'allowEmbedding', problems)
+  const cookieIsolation = parseBoolean(raw.cookieIsolation, 'cookieIsolation', problems)
+
   if (problems.length > 0) throw new ConfigError(path, problems)
 
   return {
@@ -154,6 +163,8 @@ export function loadConfig(path: string): CentralConfig {
     portBase: portBase!,
     portSpan: portSpan!,
     ignoreNodeIds,
+    allowEmbedding,
+    cookieIsolation,
     switchGrantTtlSec: switchGrantTtlSec!,
     markerTtlSec: markerTtlSec!,
   }
@@ -282,4 +293,12 @@ function parseIgnoreNodeIds(value: unknown, problems: ConfigProblem[]): string[]
     if (!ids.includes(entry)) ids.push(entry)
   }
   return ids
+}
+
+/** Flags must be actual YAML booleans; quoted "false" must never enable a policy. */
+function parseBoolean(value: unknown, field: string, problems: ConfigProblem[]): boolean {
+  if (value === undefined) return false
+  if (typeof value === 'boolean') return value
+  problems.push({ field, message: '必须是布尔值' })
+  return false
 }

@@ -16,6 +16,7 @@ import {
 } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { CentralServer } from '../src/server.ts'
+import type { CentralConfig } from '../src/config.ts'
 import { testConfig } from './helpers.ts'
 
 /** The shared token the tests configure and send. */
@@ -107,8 +108,9 @@ export async function startUpstream(
 export async function startCenter(
   upstreamPort: number,
   clock?: { now(): number; advance(ms: number): void },
+  overrides: Partial<CentralConfig> = {},
 ): Promise<{ readonly server: CentralServer; readonly port: number; readonly close: () => Promise<void> }> {
-  const server = new CentralServer(testConfig({ listenPort: 0, portBase: upstreamPort, portSpan: 1 }))
+  const server = new CentralServer(testConfig({ listenPort: 0, portBase: upstreamPort, portSpan: 1, ...overrides }))
   if (clock !== undefined) server.now = () => clock.now()
   await server.listen()
   const port = server.listeningPort

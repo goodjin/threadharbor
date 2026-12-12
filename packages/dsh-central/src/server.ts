@@ -21,6 +21,7 @@ import { isValidNodeId, NodeRegistry, publicSshFacts, type NodeRecord } from './
 import { probeLoopbackPort } from './tunnel.ts'
 import { renderStatusPage, statusRow, type StatusPageData } from './status-page.ts'
 import { HEARTBEAT_INTERVAL_SEC, MARKER_COOKIE_NAME, OFFLINE_AFTER_SEC, SWITCH_QUERY } from './constants.ts'
+import { isolateSetCookie, upstreamCookie } from './forward-policy.ts'
 import { forwardHttp, forwardUpgrade, type RefreshOutcome } from './forward.ts'
 import { FORWARD_PREFIX, parseForwardRequest } from './rewrite.ts'
 import {
@@ -376,7 +377,9 @@ export class CentralServer {
       upstreamPath: route.upstreamPath,
       search: route.search,
       publicHost: this.#config.publicHost,
-      cookie: browserCookie,
+      allowEmbedding: this.#config.allowEmbedding,
+      cookieIsolation: this.#config.cookieIsolation,
+      cookie: this.#config.cookieIsolation ? upstreamCookie(browserCookie, record.nodeId) : browserCookie,
       refresh: () => this.refreshCookie(record, browserCookie),
       log: message => this.log(message),
     })
@@ -415,7 +418,9 @@ export class CentralServer {
       upstreamPath: route.upstreamPath,
       search: route.search,
       publicHost: this.#config.publicHost,
-      cookie: browserCookie,
+      allowEmbedding: this.#config.allowEmbedding,
+      cookieIsolation: this.#config.cookieIsolation,
+      cookie: this.#config.cookieIsolation ? upstreamCookie(browserCookie, record.nodeId) : browserCookie,
       refresh: () => this.refreshCookie(record, browserCookie),
       log: message => this.log(message),
     })
@@ -463,8 +468,11 @@ export class CentralServer {
     const marker = this.#marker.sign(record.nodeId, this.now())
     return {
       ok: true,
-      cookie: mergeCookieHeader(browserCookie, fresh),
-      setCookie: [...result.setCookie, this.#marker.cookie(record.nodeId, marker)],
+      cookie: mergeCookieHeader(this.#config.cookieIsolation ? upstreamCookie(browserCookie, record.nodeId) : browserCookie, fresh),
+      setCookie: [
+        ...result.setCookie.map(line => this.#config.cookieIsolation ? isolateSetCookie(line, record.nodeId) : line),
+        this.#marker.cookie(record.nodeId, marker),
+      ],
     }
   }
 
