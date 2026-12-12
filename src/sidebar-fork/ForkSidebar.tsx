@@ -34,7 +34,8 @@
  * scrollbar indirection away while it is elsewhere, so a list the user is not
  * pointing at carries no bar.
  */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createScrollHandoff } from './scroll-handoff.ts'
 import clsx from 'clsx'
 import {
   FishLogo, IconNewChatOutlineMedium, IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, isDarwinDesktop, ShortcutKeys, Tooltip,
@@ -147,6 +148,13 @@ export function ForkSidebar({
     return () => { window.clearTimeout(timer) }
   }, [collapsed])
   const windowsTitlebar = document.documentElement.hasAttribute('data-windows-titlebar')
+  // v0.2.2 hands the workspaces section a scroll hook through `hookContext`;
+  // without it the section mounts nothing (session list disappears).
+  const [scrollHandoff] = useState(createScrollHandoff)
+  const sectionHookContext = useMemo(
+    () => ({ useSectionScroller: scrollHandoff.useSectionScroller }),
+    [scrollHandoff],
+  )
   const wide = windowsTitlebar ? !collapsed : !collapsed || !settled
   // The Windows caption menus occupy the strip to the right of these controls
   // (that is what --dsh-windows-menu-start reserves), so a right-side bubble
@@ -338,10 +346,14 @@ export function ForkSidebar({
       {/* The browsing region fills the column between the controls and the
           foot in both states; its rail icon column rides the same slot. */}
       <div className={css.regionArea}>
-        {renderSlot('sidebar.workspaces', {
+        {(renderSlot as unknown as (
+          name: string,
+          props: unknown,
+          options?: unknown,
+        ) => React.ReactNode)('sidebar.workspaces', {
           wide,
           expandSidebar: () => { if (collapsed) toggleSidebar() },
-        })}
+        }, { hookContext: sectionHookContext })}
       </div>
 
       {/* Footer actions stack above Settings in both sidebar widths. */}

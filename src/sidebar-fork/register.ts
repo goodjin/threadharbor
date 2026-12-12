@@ -37,14 +37,30 @@ export const SIDEBAR_FORK_STORAGE_KEY = 'threadharbor.sidebarFork'
  * declared here lands nowhere, and a list declared `single` (or vice versa)
  * makes the shell's `renderSlot` calls dispatch the wrong way.
  */
+/**
+ * Upstream's hook wiring for the section slots (`ui-sidebar` v0.2.2-rc.5).
+ * The workspaces section asks for `sectionScroller`; with no `inject` it mounts
+ * nothing, so the session list silently disappears.
+ */
+const SIDEBAR_SECTION_INJECT = {
+  hooks: {
+    sectionScroller: (
+      _standard: unknown,
+      { useSectionScroller }: { useSectionScroller: unknown },
+    ) => useSectionScroller,
+  },
+} as const
+
 export const SIDEBAR_FORK_CHILDREN = {
   'sidebar.brand.mark': { kind: 'single', scope: 'root' },
   'sidebar.brand.name': { kind: 'single', scope: 'root' },
   'sidebar.toggle.badge': { kind: 'single', scope: 'root' },
+  'sidebar.panellist.actions': { kind: 'list', scope: 'root' },
   'sidebar.panellist': { kind: 'list', scope: 'root' },
-  'sidebar.workspaces': { kind: 'single', scope: 'root' },
+  'sidebar.workspaces': { kind: 'single', scope: 'root', inject: SIDEBAR_SECTION_INJECT },
   'sidebar.settings': { kind: 'single', scope: 'root' },
   'sidebar.footer.action': { kind: 'list', scope: 'root' },
+  'sidebar.session.action': { kind: 'hoc', scope: 'root' },
 } as const
 
 /** One global panel list entry as the slot core hands it back. */
@@ -82,7 +98,7 @@ export type ForkSlotHost = {
   register(options: {
     name: string
     locale?: string
-    children?: Record<string, { kind: string; scope: string }>
+    children?: Record<string, { kind: string; scope: string; inject?: unknown }>
     inject?: () => unknown
   }, component: unknown): () => void
 }

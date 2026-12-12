@@ -27,7 +27,7 @@ import type { ForkSidebarFace, ForkSlotEntry, ForkSlotHost } from '../src/sideba
 
 /**
  * The official declaration, copied by hand from
- * `ui-sidebar/src/client/index.ts:79-87` (v0.2.0-rc.2). Keeping the expected
+ * `ui-sidebar/src/client/index.ts` (v0.2.2-rc.5). Keeping the expected
  * table here — rather than deriving it from the module under test — is what
  * makes a dropped or retyped hole fail this spec.
  */
@@ -35,17 +35,19 @@ const OFFICIAL_HOLES: ReadonlyArray<readonly [string, string]> = [
   ['sidebar.brand.mark', 'single'],
   ['sidebar.brand.name', 'single'],
   ['sidebar.toggle.badge', 'single'],
+  ['sidebar.panellist.actions', 'list'],
   ['sidebar.panellist', 'list'],
   ['sidebar.workspaces', 'single'],
   ['sidebar.settings', 'single'],
   ['sidebar.footer.action', 'list'],
+  ['sidebar.session.action', 'hoc'],
 ]
 
 type RecordedRegistration = {
   options: {
     name: string
     locale?: string
-    children?: Record<string, { kind: string; scope: string }>
+    children?: Record<string, { kind: string; scope: string; inject?: unknown }>
     inject?: () => unknown
   }
   component: unknown
@@ -86,7 +88,7 @@ describe('registerForkSidebar（同名槽与七个洞）', () => {
     expect(registrations[1]?.component).toBe(ForkLeading)
   })
 
-  it('七个洞的名字与种类与官方一致，且词典用本插件的命名空间', () => {
+  it('九个洞的名字与种类与官方一致，且词典用本插件的命名空间', () => {
     const { slots, registrations } = makeSlots()
     registerForkSidebar(slots, makeFace())
     const sidebar = registrations[0]?.options
@@ -94,8 +96,15 @@ describe('registerForkSidebar（同名槽与七个洞）', () => {
     const children = sidebar?.children ?? {}
     expect(Object.keys(children)).toEqual(OFFICIAL_HOLES.map(([name]) => name))
     for (const [name, kind] of OFFICIAL_HOLES) {
-      expect(children[name]).toEqual({ kind, scope: 'root' })
+      const expected = name === 'sidebar.workspaces'
+        ? { kind, scope: 'root', inject: expect.anything() }
+        : { kind, scope: 'root' }
+      expect(children[name]).toEqual(expected)
     }
+    // The workspaces section mounts nothing without this hook wiring.
+    expect(children['sidebar.workspaces']?.inject).toEqual({
+      hooks: { sectionScroller: expect.any(Function) },
+    })
     // The module's own table is the same table (no second source of truth).
     expect(SIDEBAR_FORK_CHILDREN).toEqual(children)
   })
