@@ -337,6 +337,63 @@ function frameEvent(type: 'error' | 'load'): void {
   act(() => { document.querySelector('iframe')!.dispatchEvent(new Event(type)) })
 }
 
+describe('中心与直连入口', () => {
+  const path = '/h/beta/?switch=one%2Bshot'
+  const center = 'https://center.example:8443'
+  const handler = (centralBaseUrl?: string): Handler => url => url === CENTRAL_NODES_PATH
+    ? reply({ ...NODES_BODY, centralBaseUrl }) : reply({ path })
+
+  it('已通过中心打开：同源 /h/ 地址保留相对路径与授权的原始编码', async () => {
+    window.history.replaceState({}, '', '/h/alpha/')
+    const { container, root } = await mount({ handler: handler(`${window.location.origin}/`) })
+    await select(container, 2)
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe(`${path}&embed=1`)
+    expect(window.location.pathname).toBe('/h/alpha/')
+    await unmount(root)
+  })
+
+  it('直连节点：用中心 origin 而非本机地址；仅接受目标嵌框发出的就绪通知', async () => {
+    const { container, root } = await mount({ handler: handler(`${center}/`) })
+    await select(container, 2)
+    const frame = document.querySelector('iframe')!
+    expect(frame.getAttribute('src')).toBe(`${center}${path}&embed=1`)
+    expect(window.location.pathname).toBe('/')
+    frameEvent('load')
+    const notify = (origin: string, source: Window | null): void => {
+      act(() => { window.dispatchEvent(new MessageEvent('message', { origin, source, data: 'threadharbor:frame-ready' })) })
+    }
+    notify('https://other.example', frame.contentWindow)
+    notify(center, window)
+    expect(frame.parentElement?.dataset.phase).toBe('loading')
+    notify(center, frame.contentWindow)
+    expect(frame.parentElement?.dataset.phase).toBe('ready')
+    await unmount(root)
+  })
+
+  it.each([undefined, 'javascript:alert(1)', 'invalid'])('直连时中心地址缺失或无效（%s）：保留相对路径并诊断失败', async value => {
+    const { container, root } = await mount({ handler: handler(value) })
+    await select(container, 2)
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe(`${path}&embed=1`)
+    frameEvent('error')
+    expect(text(document.querySelector('[role="alert"]'))).toContain('centralBaseUrl')
+    click(document.body, '[role="alert"] button')
+    expect(text(trigger(container))).toContain('MacBook')
+    await unmount(root)
+  })
+
+  it('跨源只收到 load，不误把登录错误当作成功，超时仍可返回', async () => {
+    vi.useFakeTimers()
+    const { container, root } = await mount({ handler: handler(center) })
+    await select(container, 2)
+    frameEvent('load')
+    act(() => { vi.advanceTimersByTime(FRAME_TIMEOUT_MS) })
+    expect(text(document.querySelector('[role="alert"]'))).toContain('跨站登录')
+    click(document.body, '[role="alert"] button')
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    await unmount(root)
+  })
+})
+
 describe('外层壳与嵌框', () => {
   it.each(['error', 'timeout', 'plain-text'])('加载失败（%s）仍能打开主机行，一键回本机无需再申请', async reason => {
     vi.useFakeTimers()

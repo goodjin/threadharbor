@@ -321,11 +321,11 @@ describe('登记与心跳', () => {
 })
 
 describe('同源代理', () => {
-  it('节点列表：只回认识的字段，并补 pageNodeId', async () => {
+  it('节点列表：只回认识的字段，并补 pageNodeId 与归一后的中心地址', async () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())
     const runtime = createCentralNode({
-      config: configFor(central.origin),
+      config: configFor(`  ${central.origin}/ignored/?token=private#secret  `),
       settings: () => settings.face,
       connection: createConnection(),
       log: () => {},
@@ -343,6 +343,7 @@ describe('同源代理', () => {
           lastHeartbeatAt: 1_700_000_000_000,
         }],
         pageNodeId: 'macbook',
+        centralBaseUrl: central.origin,
       })
     } finally {
       runtime.stop()
