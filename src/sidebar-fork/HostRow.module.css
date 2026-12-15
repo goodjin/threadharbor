@@ -165,6 +165,92 @@
   line-height: 15px;
 }
 
+/* 本机改名：展开列表下方的一小块表单区。 */
+.titleEditor {
+  padding: 2px 8px 6px 16px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.18));
+}
+
+.renameOpen {
+  width: 100%;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.renameOpen:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+}
+
+.renameOpen:focus-visible,
+.titleButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4d6bfe));
+  outline-offset: -2px;
+}
+
+.titleForm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.titleInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.3));
+  border-radius: var(--dsw-radius-md, 8px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.titleInput:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, #4d6bfe));
+  outline-offset: -1px;
+}
+
+.titleActions {
+  display: flex;
+  gap: 6px;
+}
+
+.titleButton {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.titleButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.titleError {
+  color: var(--dsw-alias-state-error-primary, #d93025);
+  font-size: 12px;
+  line-height: 16px;
+}
+
 /* 提示行：离线点选、切换失败、「名单可能过期」。 */
 .status {
   padding: 0 8px 4px;

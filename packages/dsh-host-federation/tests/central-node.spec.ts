@@ -19,6 +19,7 @@ import {
   CENTRAL_TUNNEL_PATH,
   CENTRAL_SSH_KEY,
   CENTRAL_TITLE_KEY,
+  CENTRAL_TITLE_PATH,
 } from '../src/central-keys.ts'
 import { FULL_UI_PAIR_PATH, HOST_ACCESS_ORIGIN_KEY } from '../src/federation-keys.ts'
 import { launchdPlist, systemdUnit, tunnelCommand, LAUNCHD_PLIST_PATH, SYSTEMD_UNIT_PATH } from '../src/central-command.ts'
@@ -840,8 +841,86 @@ describe('手机配对网址', () => {
   })
 })
 
+describe('节点改名', () => {
+  it('POST 把名称写进 host-store 的 dsh.central.title，并立即重新登记让中心刷新', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      const before = central.seen.filter(entry => entry.path === '/central/v1/register')
+      expect(before).toHaveLength(1)
+      expect((before[0]?.body as Record<string, unknown>)['title']).toBe('工作室主机')
+
+      const reply = await invoke(runtime.handleTitle, 'POST', { title: '  新名字  ' })
+      expect(reply.status).toBe(200)
+      expect(jsonBody(reply)).toEqual({ title: '新名字', synced: true })
+      expect(reply.headers['cache-control']).toBe('no-store')
+      expect(settings.data.get(CENTRAL_TITLE_KEY)).toBe('新名字')
+
+      const registers = central.seen.filter(entry => entry.path === '/central/v1/register')
+      expect(registers).toHaveLength(2)
+      expect((registers[1]?.body as Record<string, unknown>)['title']).toBe('新名字')
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('非法名称回 400 title-invalid，不写设置也不重新登记', async () => {
+    const central = await createCentral()
+    for (const title of ['', '   ', 'x'.repeat(65), 'bad\u0007name', 'line\nbreak', 42]) {
+      const settings = createSettings(fullSettings())
+      const runtime = createCentralNode({
+        config: configFor(central.origin),
+        settings: () => settings.face,
+        connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+        log: () => {},
+      })
+      try {
+        const reply = await invoke(runtime.handleTitle, 'POST', { title })
+        expect(reply.status).toBe(400)
+        expect(jsonBody(reply)).toEqual({ error: 'title-invalid' })
+        expect(settings.mutateCalls).toEqual([])
+        expect(settings.data.get(CENTRAL_TITLE_KEY)).toBe('工作室主机')
+        expect(central.seen).toEqual([])
+      } finally {
+        runtime.stop()
+      }
+    }
+    await central.close()
+  })
+
+  it('设置里的名称在外部改掉后，下一轮 tick 也会重新登记新名字', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      settings.data.set(CENTRAL_TITLE_KEY, '外部改名')
+      await runtime.tick()
+      const registers = central.seen.filter(entry => entry.path === '/central/v1/register')
+      expect(registers).toHaveLength(2)
+      expect((registers[1]?.body as Record<string, unknown>)['title']).toBe('外部改名')
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+})
+
 describe('组合行接线', () => {
-  it('apply 挂上六条精确同源路由，并在清理时停掉心跳', async () => {
+  it('apply 挂上七条精确同源路由，并在清理时停掉心跳', async () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())
     const routes = new Map<string, string>()
@@ -870,6 +949,7 @@ describe('组合行接线', () => {
         CENTRAL_TUNNEL_PATH,
         CENTRAL_CONNECT_PATH,
         CENTRAL_LEGACY_CLEANUP_PATH,
+        CENTRAL_TITLE_PATH,
         FULL_UI_PAIR_PATH,
       ].sort())
       expect([...routes.values()].every(kind => kind === 'exact')).toBe(true)

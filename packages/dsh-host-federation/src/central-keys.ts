@@ -10,6 +10,7 @@
 /** 节点浏览器插件的同源路径（挂在节点自己的 DSH 上，不是中心上）。 */
 export const CENTRAL_NODES_PATH = '/api/threadharbor.central.nodes'
 export const CENTRAL_SWITCH_PATH = '/api/threadharbor.central.switch'
+export const CENTRAL_TITLE_PATH = '/api/threadharbor.central.title'
 export const CENTRAL_TUNNEL_PATH = '/api/threadharbor.central.tunnel'
 export const CENTRAL_CONNECT_PATH = '/api/threadharbor.central.connect'
 export const CENTRAL_LEGACY_CLEANUP_PATH = '/api/threadharbor.central.legacy-cleanup'
@@ -26,8 +27,18 @@ export const CENTRAL_HEARTBEAT_INTERVAL_MS = 30_000
 /** 节点 id 的字符集（设计 §5.1，比现有 isValidHostId 更严）。 */
 export const CENTRAL_NODE_ID_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
 
-/** 设置槽 data 里的显示名：改名不必重启，下一次心跳带上新名字。 */
+/** 设置槽 data 里的显示名：改名后立即重新登记，中心列表即刷新。 */
 export const CENTRAL_TITLE_KEY = 'dsh.central.title'
+
+/** 名称上限：1–64 个 Unicode 码位，不含控制字符（与中心登记校验对齐）。 */
+export const CENTRAL_TITLE_MAX_CODE_POINTS = 64
+
+/** 校验节点显示名：1–64 码位、无控制字符（C0/C1/DEL）。 */
+export function isValidCentralTitle(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const length = [...value].length
+  return length >= 1 && length <= CENTRAL_TITLE_MAX_CODE_POINTS && !/[\u0000-\u001f\u007f-\u009f]/.test(value)
+}
 
 /** 设置槽 data 里的 SSH 事实（JSON）：只存路径，不存私钥正文与密码。 */
 export const CENTRAL_SSH_KEY = 'dsh.central.ssh'

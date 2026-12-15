@@ -30,8 +30,11 @@ export {
   CENTRAL_SWITCH_PATH,
   CENTRAL_SSH_KEY,
   CENTRAL_TITLE_KEY,
+  CENTRAL_TITLE_MAX_CODE_POINTS,
+  CENTRAL_TITLE_PATH,
   CENTRAL_TUNNEL_PATH,
   hasRequiredSshFacts,
+  isValidCentralTitle,
   parseCentralNodeRow,
   parseCentralSsh,
 } from './central-keys.ts'

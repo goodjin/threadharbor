@@ -12,6 +12,13 @@ import css from './HostRow.module.css'
 /** 当前节点插件给页面的同源路径（中心上的 `/central/v1/*` 不直连）。 */
 export const CENTRAL_NODES_PATH = '/api/threadharbor.central.nodes'
 export const CENTRAL_SWITCH_PATH = '/api/threadharbor.central.switch'
+export const CENTRAL_TITLE_PATH = '/api/threadharbor.central.title'
+
+/** 名称规则：1–64 个 Unicode 码位，不含控制字符（与宿主路由校验一致）。 */
+export function isValidHostTitle(value: string): boolean {
+  const length = [...value].length
+  return length >= 1 && length <= 64 && !/[\u0000-\u001f\u007f-\u009f]/.test(value)
+}
 
 /** 列表里的一台主机；`online` 为 null 表示这一行是占位（状态未知）。 */
 export type HostNode = {
@@ -148,6 +155,10 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
   const [expanded, setExpanded] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
+  const [titleSaving, setTitleSaving] = useState(false)
+  const [titleError, setTitleError] = useState<string | undefined>(undefined)
   // Bumped when the list opens, so the roster is re-read at the moment the
   // user is about to look at it (and a failed re-read can keep the old list).
   const [refreshSeq, setRefreshSeq] = useState(0)
@@ -271,10 +282,45 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
     }
   }
 
+  async function saveTitle(): Promise<void> {
+    const title = titleDraft.trim()
+    if (!isValidHostTitle(title)) {
+      setTitleError(t('hostRow.rename.invalid'))
+      return
+    }
+    setTitleSaving(true)
+    setTitleError(undefined)
+    try {
+      const response = await fetchFace(CENTRAL_TITLE_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ title }),
+      })
+      if (!response.ok) {
+        setTitleError(response.status === 400 ? t('hostRow.rename.invalid') : t('hostRow.rename.failed'))
+        return
+      }
+      setEditingTitle(false)
+      setTitleDraft('')
+      setRefreshSeq(seq => seq + 1)
+    } catch {
+      setTitleError(t('hostRow.rename.failed'))
+    } finally {
+      setTitleSaving(false)
+    }
+  }
+
+  function openRename(): void {
+    const local = localId === undefined ? undefined : rows.find(node => node.nodeId === localId)
+    setTitleDraft(local === undefined ? '' : local.title.trim())
+    setTitleError(undefined)
+    setEditingTitle(true)
+  }
+
   if (!wide && !frame) return null
 
-  const triggerName = frame ? t('hostRow.viewing', { nodeId: frame.nodeId })
-    : current === undefined ? t('hostRow.selfPlaceholder') : displayName(current)
+  const triggerName = t('hostRow.triggerLabel')
   const triggerOnline = current?.online ?? null
 
   return (
@@ -287,6 +333,8 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
         aria-busy={switching}
         data-phase={switching ? 'switching' : 'idle'}
         onClick={() => {
+          setEditingTitle(false)
+          setTitleError(undefined)
           if (!expanded) setRefreshSeq(seq => seq + 1)
           setExpanded(open => !open)
         }}
@@ -332,6 +380,50 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
               {t('hostRow.previous')}
             </button>
           )}
+        </div>
+      )}
+
+      {expanded && localId !== undefined && (
+        <div className={css.titleEditor}>
+          {editingTitle
+            ? (
+                <form
+                  className={css.titleForm}
+                  onSubmit={event => { event.preventDefault(); void saveTitle() }}
+                >
+                  <input
+                    className={css.titleInput}
+                    type="text"
+                    value={titleDraft}
+                    aria-label={t('hostRow.rename.label')}
+                    placeholder={t('hostRow.rename.placeholder')}
+                    disabled={titleSaving}
+                    onChange={event => {
+                      setTitleDraft(event.target.value)
+                      if (titleError !== undefined) setTitleError(undefined)
+                    }}
+                  />
+                  <div className={css.titleActions}>
+                    <button type="submit" className={css.titleButton} disabled={titleSaving}>
+                      {titleSaving ? t('hostRow.rename.saving') : t('hostRow.rename.save')}
+                    </button>
+                    <button
+                      type="button"
+                      className={css.titleButton}
+                      disabled={titleSaving}
+                      onClick={() => { setEditingTitle(false); setTitleError(undefined) }}
+                    >
+                      {t('hostRow.rename.cancel')}
+                    </button>
+                  </div>
+                  {titleError !== undefined && <div className={css.titleError} role="alert">{titleError}</div>}
+                </form>
+              )
+            : (
+                <button type="button" className={css.renameOpen} onClick={openRename}>
+                  {t('hostRow.rename.open')}
+                </button>
+              )}
         </div>
       )}
 

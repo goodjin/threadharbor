@@ -28,8 +28,10 @@ import {
   CENTRAL_SWITCH_PATH,
   CENTRAL_SSH_KEY,
   CENTRAL_TITLE_KEY,
+  CENTRAL_TITLE_PATH,
   CENTRAL_TUNNEL_PATH,
   hasRequiredSshFacts,
+  isValidCentralTitle,
   parseCentralNodeRow,
   parseCentralSsh,
   type CentralConnectData,
@@ -75,6 +77,7 @@ export const Config: Schema = Schema.object({
 const FETCH_TIMEOUT_MS = 8_000
 const CONNECT_LIMIT_BYTES = 4 * 1024
 const SWITCH_LIMIT_BYTES = 4 * 1024
+const TITLE_LIMIT_BYTES = 1024
 
 type Admission = { readonly peer: unknown } | { readonly rejection: 401 | 403 }
 
@@ -142,6 +145,7 @@ export type CentralNodeRuntime = {
   handleTunnel(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
   handleConnect(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
   handleLegacyCleanup(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleTitle(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -171,6 +175,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   let listenPort: number | undefined
   let tunnelUp: boolean | null = null
   let registeredToken: string | undefined
+  let registeredTitle: string | undefined
   /** 未配置时只提示一次，避免每次心跳都刷同一条日志。 */
   let notedProblem: string | undefined
   let registrationError: string | undefined
@@ -227,12 +232,17 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return token === null || token === '' ? undefined : token
   }
 
-  function registrationBody(token: string, doc: DocSnapshot): Record<string, unknown> {
+  function titleOf(doc: DocSnapshot): string {
     const title = doc.data[CENTRAL_TITLE_KEY]?.trim()
+    return title === undefined || title === '' ? config.nodeId : title.slice(0, 64)
+  }
+
+  function registrationBody(token: string, doc: DocSnapshot): Record<string, unknown> {
+    const title = titleOf(doc)
     const ssh = parseCentralSsh(doc.data[CENTRAL_SSH_KEY])
     return {
       nodeId: config.nodeId,
-      title: title === undefined || title === '' ? config.nodeId : title.slice(0, 64),
+      title,
       dshPort: config.dshPort,
       launchToken: token,
       ssh: {
@@ -296,6 +306,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     listenPort = port
     registrationError = undefined
     registeredToken = token
+    registeredTitle = titleOf(doc)
     success(`registered with center as ${config.nodeId}, listen port ${String(port)}`)
   }
 
@@ -356,7 +367,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
         failure('not registering: launch-token-unavailable')
         return
       }
-      if (listenPort === undefined) {
+      if (listenPort === undefined || titleOf(doc) !== registeredTitle) {
         await register(token, doc)
       } else {
         await heartbeat(token)
@@ -525,6 +536,41 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return json(res, 200, { removed: present }, true)
   }
 
+  async function handleTitle(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (denied(req, res, peer)) return
+    if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
+    const settings = deps.settings()
+    if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
+    const body = await readJson(req, TITLE_LIMIT_BYTES)
+    if (!body.ok) return json(res, body.status, { error: body.error })
+    const rawTitle = body.value['title']
+    const title = typeof rawTitle === 'string' ? rawTitle.trim() : ''
+    if (!isValidCentralTitle(title)) return json(res, 400, { error: 'title-invalid' })
+    const doc = await readDoc(settings).catch(() => undefined)
+    if (doc === undefined) return json(res, 503, { error: 'settings-unreadable' })
+    try {
+      await settings.mutate(
+        HOST_STORE_ENTRY_ID,
+        [{ op: 'set', path: ['data', CENTRAL_TITLE_KEY], value: title }],
+        doc.revision,
+      )
+    } catch (error) {
+      return json(res, 503, { error: 'settings-write-failed', detail: messageOf(error) })
+    }
+    const nextDoc: DocSnapshot = {
+      data: { ...doc.data, [CENTRAL_TITLE_KEY]: title },
+      revision: doc.revision === undefined ? undefined : doc.revision + 1,
+    }
+    // 中心的心跳不带 title；重新登记同一 nodeId 会更新 title 并保留端口（设计 §5.2）。
+    let synced = false
+    const token = launchToken()
+    if (token !== undefined && configProblem() === undefined) {
+      await register(token, nextDoc)
+      synced = listenPort !== undefined && registrationError === undefined
+    }
+    return json(res, 200, { title, synced }, true)
+  }
+
   async function handlePairUrl(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
     if (denied(req, res, peer)) return
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
@@ -584,6 +630,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     handleTunnel,
     handleConnect,
     handleLegacyCleanup,
+    handleTitle,
     handlePairUrl,
   }
 }
@@ -607,6 +654,7 @@ export function apply(ctx: unknown, rawConfig?: unknown): void {
     { path: CENTRAL_TUNNEL_PATH, handler: runtime.handleTunnel },
     { path: CENTRAL_CONNECT_PATH, handler: runtime.handleConnect },
     { path: CENTRAL_LEGACY_CLEANUP_PATH, handler: runtime.handleLegacyCleanup },
+    { path: CENTRAL_TITLE_PATH, handler: runtime.handleTitle },
     { path: FULL_UI_PAIR_PATH, handler: runtime.handlePairUrl },
   ] as const
   for (const route of routes) {

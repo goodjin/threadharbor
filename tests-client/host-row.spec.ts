@@ -12,7 +12,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
 import {
-  CENTRAL_NODES_PATH, CENTRAL_SWITCH_PATH, HostRow, PREVIOUS_HOST_KEY,
+  CENTRAL_NODES_PATH, CENTRAL_SWITCH_PATH, CENTRAL_TITLE_PATH, HostRow, PREVIOUS_HOST_KEY,
 } from '../src/sidebar-fork/HostRow.tsx'
 import type { HostRowProps } from '../src/sidebar-fork/HostRow.tsx'
 import { FRAME_TIMEOUT_MS } from '../src/sidebar-fork/HostFrame.tsx'
@@ -126,13 +126,14 @@ afterEach(() => {
 })
 
 describe('主机行：列表与当前页标记', () => {
-  it('折叠时只有一行：当前页显示名 + 在线点 + 展开箭头；展开后列出全部主机', async () => {
+  it('折叠时只有一行：按钮固定显示「多主机管理」+ 在线点 + 展开箭头；展开后列出全部主机', async () => {
     const { container, root, calls } = await mount({ handler: () => reply(NODES_BODY) })
 
-    // 折叠：列表不在 DOM 里，行上就是当前页的名字，点是一个绿色在线点。
+    // 折叠：列表不在 DOM 里，触发按钮固定显示「多主机管理」，点是一个绿色在线点。
     expect(rows(container)).toHaveLength(0)
     const collapsed = trigger(container)
-    expect(text(collapsed)).toContain('MacBook Pro（办公室）')
+    expect(text(collapsed)).toContain(t('hostRow.triggerLabel'))
+    expect(text(collapsed)).not.toContain('MacBook Pro（办公室）')
     expect(collapsed.getAttribute('aria-expanded')).toBe('false')
     expect(collapsed.querySelector<HTMLElement>('[data-online]')?.dataset['online']).toBe('true')
     expect(calls.map(call => call.url)).toEqual([CENTRAL_NODES_PATH])
@@ -215,7 +216,7 @@ describe('主机行：切换', () => {
     expect(JSON.parse(String(post?.init?.body))).toEqual({ nodeId: 'beta' })
     expect(window.location.pathname).toBe('/')
     expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/beta/?switch=one-shot&embed=1')
-    expect(text(trigger(container))).toContain('正在看 beta')
+    expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
     expect(sessionStorage.getItem(PREVIOUS_HOST_KEY)).toBe('alpha')
     await unmount(root)
   })
@@ -265,7 +266,7 @@ describe('主机行：接口失败时的降级', () => {
       return reply(NODES_BODY)
     }
     const { container, root } = await mount({ handler })
-    expect(container.textContent).toContain('MacBook Pro（办公室）')
+    expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
     expect(container.textContent).not.toContain(t('hostRow.stale'))
 
     failures = true
@@ -285,7 +286,7 @@ describe('主机行：接口失败时的降级', () => {
     window.history.replaceState({}, '', '/h/alpha/')
     const { container, root } = await mount({ handler: () => reply({ error: 'central-unreachable' }, 502) })
 
-    expect(text(trigger(container))).toContain(t('hostRow.selfPlaceholder'))
+    expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
     expect(trigger(container).getAttribute('aria-expanded')).toBe('false')
     expect(trigger(container).querySelector<HTMLElement>('[data-online]')?.dataset['online']).toBe('unknown')
     expect(container.textContent).toContain(t('hostRow.stale'))
@@ -293,6 +294,7 @@ describe('主机行：接口失败时的降级', () => {
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
     expect(rows(container)).toHaveLength(1)
+    expect(text(rows(container)[0] ?? null)).toContain(t('hostRow.selfPlaceholder'))
     expect(text(rows(container)[0] ?? null)).toContain(t('hostRow.selfTag'))
     await unmount(root)
   })
@@ -304,8 +306,9 @@ describe('主机行：接口失败时的降级', () => {
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
 
-    expect(text(trigger(container))).toContain('gpu-server-01')
+    expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
     const current = rows(container).filter(row => row.getAttribute('data-current') === 'true')
+    expect(text(current[0] ?? null)).toContain('gpu-server-01')
     expect(current).toHaveLength(1)
     expect(text(current[0] ?? null)).toContain(t('hostRow.selfTag'))
     await unmount(root)
@@ -386,7 +389,7 @@ describe('中心与直连入口', () => {
     frameEvent('error')
     expect(text(document.querySelector('[role="alert"]'))).toContain('centralBaseUrl')
     click(document.body, '[role="alert"] button')
-    expect(text(trigger(container))).toContain('MacBook')
+    expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
     await unmount(root)
   })
 
@@ -424,7 +427,7 @@ describe('外层壳与嵌框', () => {
     expect(text(rows(container)[1]!)).toContain('gpu-server')
     click(document.body, '[role="alert"] button')
     expect(document.querySelector('iframe, [role="alert"]')).toBeNull()
-    expect(text(trigger(container))).toContain('MacBook')
+    expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
     expect(calls.filter(call => call.url === CENTRAL_SWITCH_PATH)).toHaveLength(1)
     await unmount(root)
   })
@@ -656,6 +659,114 @@ describe('ForkSidebar', () => {
     expect(startSession).toHaveBeenCalledOnce()
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     expect(document.querySelector('iframe')).toBeNull()
+    await unmount(root)
+  })
+})
+
+describe('主机行：本机改名', () => {
+  function renameOpenButton(container: HTMLElement): HTMLElement {
+    const button = Array.from(container.querySelectorAll('button'))
+      .find(candidate => candidate.textContent === t('hostRow.rename.open'))
+    if (button === undefined) throw new Error('rename button not found')
+    return button
+  }
+
+  function renameInput(container: HTMLElement): HTMLInputElement {
+    const input = container.querySelector<HTMLInputElement>(`input[aria-label="${t('hostRow.rename.label')}"]`)
+    if (input === null) throw new Error('rename input not found')
+    return input
+  }
+
+  function typeTitle(container: HTMLElement, value: string): void {
+    const input = renameInput(container)
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    act(() => {
+      setter?.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  function submitTitle(container: HTMLElement): void {
+    const form = container.querySelector('form')
+    if (form === null) throw new Error('rename form not found')
+    act(() => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+  }
+
+  it('展开后可从本机行改名：POST 本机标题接口、刷新名单看到新名字，按钮仍是「多主机管理」', async () => {
+    let title = 'MacBook Pro（办公室）'
+    const handler: Handler = (url, init) => {
+      if (url === CENTRAL_NODES_PATH) {
+        return reply({
+          ...NODES_BODY,
+          nodes: NODES_BODY.nodes.map(node => node.nodeId === 'alpha' ? { ...node, title } : node),
+        })
+      }
+      if (url === CENTRAL_TITLE_PATH) {
+        const body = JSON.parse(String(init?.body)) as { title: string }
+        title = body.title
+        return reply({ title, synced: true })
+      }
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root, calls } = await mount({ handler })
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+
+    act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    expect(renameInput(container).value).toBe('MacBook Pro（办公室）')
+    typeTitle(container, '  新本机名  ')
+    submitTitle(container)
+    await flush()
+
+    const post = calls.find(call => call.url === CENTRAL_TITLE_PATH)
+    expect(post?.init?.method).toBe('POST')
+    expect(JSON.parse(String(post?.init?.body))).toEqual({ title: '新本机名' })
+    expect(container.querySelector('form')).toBeNull()
+    expect(calls.filter(call => call.url === CENTRAL_NODES_PATH)).toHaveLength(3)
+    expect(rows(container).map(row => rowName(row))[0]).toBe('新本机名')
+    expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
+    await unmount(root)
+  })
+
+  it('名称非法时不发请求，就地提示规则', async () => {
+    const handler: Handler = (url) => {
+      if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root, calls } = await mount({ handler })
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+    act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+
+    typeTitle(container, 'a'.repeat(65))
+    submitTitle(container)
+    await flush()
+    expect(calls.some(call => call.url === CENTRAL_TITLE_PATH)).toBe(false)
+    expect(text(container.querySelector('[role="alert"]'))).toBe(t('hostRow.rename.invalid'))
+
+    typeTitle(container, 'bad\u0007name')
+    submitTitle(container)
+    await flush()
+    expect(calls.some(call => call.url === CENTRAL_TITLE_PATH)).toBe(false)
+    expect(text(container.querySelector('[role="alert"]'))).toBe(t('hostRow.rename.invalid'))
+    await unmount(root)
+  })
+
+  it('宿主拒绝保存时留在编辑态并给出失败提示', async () => {
+    const handler: Handler = (url) => {
+      if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
+      if (url === CENTRAL_TITLE_PATH) return reply({ error: 'title-invalid' }, 400)
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root } = await mount({ handler })
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+    act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    typeTitle(container, 'bad')
+    submitTitle(container)
+    await flush()
+    expect(container.querySelector('form')).not.toBeNull()
+    expect(text(container.querySelector('[role="alert"]'))).toBe(t('hostRow.rename.invalid'))
     await unmount(root)
   })
 })
