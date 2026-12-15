@@ -203,7 +203,7 @@ type Reply = { status: number; body: string; headers: Record<string, unknown> }
 
 /** Invoke one runtime handler the way webServer would. */
 async function invoke(
-  handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => Promise<void>,
+  handler: RouteHandler,
   method: string,
   body?: unknown,
   headers: Record<string, string> = {},
@@ -233,6 +233,61 @@ async function invoke(
 }
 
 const jsonBody = (reply: Reply): unknown => JSON.parse(reply.body)
+
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('waitFor timed out')
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+}
+
+type RouteHandler = (req: IncomingMessage, res: ServerResponse, peer?: unknown) => void | Promise<void>
+
+function applyNode(options: {
+  config: Config
+  settings: SettingsHarness
+  connection: Record<string, unknown>
+  emit?: (subject: unknown, event: string, baseUrl: string, entries: unknown[]) => void
+}): {
+  invokeRoute(path: string, method: string, req?: { headers?: Record<string, string>; peer?: unknown }): Promise<Reply>
+  dispose(): void
+} {
+  const handlers = new Map<string, RouteHandler>()
+  const disposers: Array<() => void> = []
+  const webServer = {
+    register(route: { kind: string; path: string; handler: RouteHandler }) {
+      handlers.set(route.path, route.handler)
+      return () => { handlers.delete(route.path) }
+    },
+  }
+  const ctx: Record<string, unknown> = {
+    effect(run: () => unknown) {
+      const dispose = run()
+      if (typeof dispose === 'function') disposers.push(dispose as () => void)
+    },
+    webServer,
+    connection: options.connection,
+    inject(names: readonly string[], run: (child: unknown) => void) {
+      if (names.includes('settings')) run({ settings: options.settings.face })
+    },
+  }
+  if (options.emit !== undefined) {
+    ctx['emit'] = (subject: unknown, event: string, baseUrl: string, entries: unknown[]) =>
+      options.emit!(subject, event, baseUrl, entries)
+  }
+  apply(ctx, options.config)
+  return {
+    async invokeRoute(path, method, req = {}) {
+      const handler = handlers.get(path)
+      if (handler === undefined) throw new Error(`route not registered: ${path}`)
+      return invoke(handler, method, undefined, req.headers ?? {}, req.peer)
+    },
+    dispose() {
+      for (const dispose of disposers.reverse()) dispose()
+    },
+  }
+}
 
 describe('登记与心跳', () => {
   it('登记 body 形状：id/标题/端口/启动令牌/ssh 事实，启动令牌取自带令牌入口', async () => {
@@ -671,6 +726,115 @@ describe('手机配对网址', () => {
       })
     } finally {
       runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('0.3.0：connection 无 authenticatedUrl 时经 webserver/entry-url 取带令牌网址，并用于登记令牌', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    let emitCalls = 0
+    const node = applyNode({
+      config: configFor(central.origin),
+      settings,
+      connection: {
+        admit: () => ({ peer: {} }),
+        trustedHosts: [new URL(central.origin).host],
+      },
+      emit(subject, event, baseUrl, entries) {
+        emitCalls += 1
+        expect(event).toBe('webserver/entry-url')
+        expect(subject).toBeDefined()
+        entries.push(
+          { label: 'other-origin', url: 'https://other.example/?token=wrong-origin' },
+          { label: 'other-path', url: `${baseUrl}other?token=wrong-path` },
+          { label: 'empty-token', url: `${baseUrl}?token=` },
+          { label: 'two-tokens', url: `${baseUrl}?token=a&token=b` },
+          { label: 'dsh web', url: `${baseUrl}?token=entry-token-1`, open: true },
+        )
+      },
+    })
+    try {
+      const reply = await node.invokeRoute(FULL_UI_PAIR_PATH, 'GET', { headers: { host: '127.0.0.1:3080' } })
+      expect(reply.status).toBe(200)
+      expect(jsonBody(reply)).toEqual({
+        url: 'http://127.0.0.1:3080/?token=entry-token-1',
+        origin: 'http://127.0.0.1:3080',
+        loopback: true,
+      })
+      expect(emitCalls).toBeGreaterThan(0)
+      await waitFor(() => central.seen.some(entry => entry.path === '/central/v1/register'))
+      const register = central.seen.find(entry => entry.path === '/central/v1/register')
+      expect((register?.body as Record<string, unknown>)['launchToken']).toBe('entry-token-1')
+    } finally {
+      node.dispose()
+      await central.close()
+    }
+  })
+
+  it('0.2.2：connection.authenticatedUrl 旧路优先，不触发 webserver/entry-url', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    let emitCalls = 0
+    const node = applyNode({
+      config: configFor(central.origin),
+      settings,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      emit() { emitCalls += 1 },
+    })
+    try {
+      const reply = await node.invokeRoute(FULL_UI_PAIR_PATH, 'GET', { headers: { host: '127.0.0.1:3080' } })
+      expect(reply.status).toBe(200)
+      expect(jsonBody(reply)).toMatchObject({ url: 'http://127.0.0.1:3080/?token=launch-token-1' })
+      await waitFor(() => central.seen.some(entry => entry.path === '/central/v1/register'))
+      const register = central.seen.find(entry => entry.path === '/central/v1/register')
+      expect((register?.body as Record<string, unknown>)['launchToken']).toBe('launch-token-1')
+      expect(emitCalls).toBe(0)
+    } finally {
+      node.dispose()
+      await central.close()
+    }
+  })
+
+  it('既无 connection.authenticatedUrl 也无 entry-url 时返回 500 authenticated-url-unavailable', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const node = applyNode({
+      config: configFor(central.origin),
+      settings,
+      connection: { admit: () => ({ peer: {} }) },
+    })
+    try {
+      const reply = await node.invokeRoute(FULL_UI_PAIR_PATH, 'GET', { headers: { host: '127.0.0.1:3080' } })
+      expect(reply.status).toBe(500)
+      expect(jsonBody(reply)).toEqual({ error: 'authenticated-url-unavailable' })
+    } finally {
+      node.dispose()
+      await central.close()
+    }
+  })
+
+  it('entry-url 只给不匹配条目时不返回无令牌网址，仍回 500 authenticated-url-unavailable', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const node = applyNode({
+      config: configFor(central.origin),
+      settings,
+      connection: { admit: () => ({ peer: {} }) },
+      emit(_subject, _event, baseUrl, entries) {
+        entries.push(
+          { label: 'other-path', url: `${baseUrl}other?token=wrong-path` },
+          { label: 'no-token', url: baseUrl },
+          { label: 'empty-token', url: `${baseUrl}?token=` },
+        )
+      },
+    })
+    try {
+      const reply = await node.invokeRoute(FULL_UI_PAIR_PATH, 'GET', { headers: { host: '127.0.0.1:3080' } })
+      expect(reply.status).toBe(500)
+      expect(jsonBody(reply)).toEqual({ error: 'authenticated-url-unavailable' })
+    } finally {
+      node.dispose()
       await central.close()
     }
   })

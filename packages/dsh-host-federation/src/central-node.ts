@@ -80,7 +80,7 @@ type Admission = { readonly peer: unknown } | { readonly rejection: 401 | 403 }
 
 type ConnectionFace = {
   admit(req: IncomingMessage): Admission
-  authenticatedUrl?(baseUrl: string): string
+  authenticatedUrl?(baseUrl: string): string | undefined
   /**
    * 部署声明的可信主机串。DSH 的 connection 上这是运行时字段（TS 里 private，
    * 但普通属性）；读不到就按设计 §6.3 标成「未能确认」，不假装通过。
@@ -213,10 +213,13 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
 
   /** 本进程的启动令牌：只从 connection 的带令牌入口取，不落盘。 */
   function launchToken(): string | undefined {
-    if (deps.connection.authenticatedUrl === undefined) return undefined
+    const authenticatedUrl = deps.connection.authenticatedUrl
+    if (authenticatedUrl === undefined) return undefined
+    const raw = authenticatedUrl(`http://127.0.0.1:${config.dshPort}/`)
+    if (raw === undefined) return undefined
     let url: URL
     try {
-      url = new URL(deps.connection.authenticatedUrl(`http://127.0.0.1:${config.dshPort}/`))
+      url = new URL(raw)
     } catch {
       return undefined
     }
@@ -527,13 +530,15 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
     const settings = deps.settings()
     if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
-    if (deps.connection.authenticatedUrl === undefined) return json(res, 500, { error: 'authenticated-url-unavailable' })
+    const authenticatedUrl = deps.connection.authenticatedUrl
+    if (authenticatedUrl === undefined) return json(res, 500, { error: 'authenticated-url-unavailable' })
     const doc = await readDoc(settings).catch(() => undefined)
     const configured = doc?.data[HOST_ACCESS_ORIGIN_KEY]
     const access = configured === undefined ? undefined : normalizeAccessOrigin(configured)
     const origin = access !== undefined && access.ok ? access.origin : originOfRequest(req.headers, socketEncrypted(req))
     if (origin === undefined) return json(res, 500, { error: 'origin-unknown' })
-    const url = deps.connection.authenticatedUrl(`${origin}/`)
+    const url = authenticatedUrl(`${origin}/`)
+    if (url === undefined) return json(res, 500, { error: 'authenticated-url-unavailable' })
     // no-store: the URL carries the process token.
     return json(res, 200, { url, origin, loopback: isLoopbackOrigin(origin) }, true)
   }
@@ -728,13 +733,64 @@ function connectionOf(ctx: unknown): ConnectionFace {
     admit: req => (connection['admit'] as (request: IncomingMessage) => Admission).call(connection, req),
   }
   if (typeof connection['authenticatedUrl'] === 'function') {
-    face.authenticatedUrl = (baseUrl: string) =>
-      (connection['authenticatedUrl'] as (url: string) => string).call(connection, baseUrl)
+    face.authenticatedUrl = (baseUrl: string) => {
+      try {
+        const url = (connection['authenticatedUrl'] as (url: string) => unknown).call(connection, baseUrl)
+        return typeof url === 'string' ? url : undefined
+      } catch {
+        return undefined
+      }
+    }
+  } else {
+    const viaEntryUrl = entryUrlResolver(ctx)
+    if (viaEntryUrl !== undefined) face.authenticatedUrl = viaEntryUrl
   }
   if (Array.isArray(connection['trustedHosts'])) {
     face.trustedHosts = connection['trustedHosts'] as string[]
   }
   return face
+}
+
+/**
+ * 0.3.0：connection 不再暴露 authenticatedUrl，进程令牌只由
+ * dsh-host-authentication-token 经 webServer 的 webserver/entry-url 事件贡献。
+ * 按官方 remote-connection 的规则挑同 origin+pathname、恰有一个非空 token 的条目。
+ */
+function entryUrlResolver(ctx: unknown): ((baseUrl: string) => string | undefined) | undefined {
+  if (!isRecord(ctx) || typeof ctx['emit'] !== 'function' || ctx['webServer'] === undefined) return undefined
+  const emit = ctx['emit'] as (thisArg: unknown, event: string, baseUrl: string, entries: unknown[]) => void
+  const webServer = ctx['webServer']
+  return baseUrl => {
+    const entries: unknown[] = []
+    try {
+      emit.call(ctx, webServer, 'webserver/entry-url', baseUrl, entries)
+    } catch {
+      return undefined
+    }
+    return pickEntryTokenUrl(baseUrl, entries)
+  }
+}
+
+function pickEntryTokenUrl(baseUrl: string, entries: readonly unknown[]): string | undefined {
+  let base: URL
+  try {
+    base = new URL(baseUrl)
+  } catch {
+    return undefined
+  }
+  for (const entry of entries) {
+    if (!isRecord(entry) || typeof entry['url'] !== 'string') continue
+    let candidate: URL
+    try {
+      candidate = new URL(entry['url'])
+    } catch {
+      continue
+    }
+    if (candidate.origin !== base.origin || candidate.pathname !== base.pathname) continue
+    const tokens = candidate.searchParams.getAll('token').filter(token => token !== '')
+    if (tokens.length === 1) return entry['url']
+  }
+  return undefined
 }
 
 function webServerOf(ctx: unknown): WebServerFace {
