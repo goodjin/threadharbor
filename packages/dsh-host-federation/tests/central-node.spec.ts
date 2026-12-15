@@ -203,10 +203,11 @@ type Reply = { status: number; body: string; headers: Record<string, unknown> }
 
 /** Invoke one runtime handler the way webServer would. */
 async function invoke(
-  handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
+  handler: (req: IncomingMessage, res: ServerResponse, peer?: unknown) => Promise<void>,
   method: string,
   body?: unknown,
   headers: Record<string, string> = {},
+  peer?: unknown,
 ): Promise<Reply> {
   const payload = body === undefined ? '' : JSON.stringify(body)
   const req = Object.assign(Readable.from([Buffer.from(payload)]), {
@@ -226,7 +227,7 @@ async function invoke(
       if (data !== undefined) chunks.push(Buffer.from(data))
     },
   } as unknown as ServerResponse
-  await handler(req, res)
+  await handler(req, res, peer)
   reply.body = Buffer.concat(chunks).toString('utf8')
   return reply
 }
@@ -433,6 +434,27 @@ describe('同源代理', () => {
       const reply = await invoke(runtime.handleNodes, 'GET')
       expect(reply.status).toBe(401)
       expect(central.seen).toEqual([])
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('0.3.0 宿主传入第三参 peer 时直接使用 peer，不再调用 connection.admit', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: {
+        admit: () => { throw new Error('cannot get property "connection.authentication" without inject') },
+        authenticatedUrl: baseUrl => `${baseUrl}?token=launch-token-1`,
+      },
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleNodes, 'GET', undefined, {}, {})
+      expect(reply.status).toBe(200)
     } finally {
       runtime.stop()
       await central.close()

@@ -97,7 +97,7 @@ type WebServerFace = {
   register(route: {
     readonly kind: 'exact'
     readonly path: string
-    handler(req: IncomingMessage, res: ServerResponse): void | Promise<void>
+    handler(req: IncomingMessage, res: ServerResponse, peer?: unknown): void | Promise<void>
   }): () => void
 }
 
@@ -136,12 +136,12 @@ export type CentralNodeRuntime = {
   /** 跑一轮（测试与重试都用它）。 */
   tick(): Promise<void>
   state(): CentralNodeState
-  handleNodes(req: IncomingMessage, res: ServerResponse): Promise<void>
-  handleSwitch(req: IncomingMessage, res: ServerResponse): Promise<void>
-  handlePairUrl(req: IncomingMessage, res: ServerResponse): Promise<void>
-  handleTunnel(req: IncomingMessage, res: ServerResponse): Promise<void>
-  handleConnect(req: IncomingMessage, res: ServerResponse): Promise<void>
-  handleLegacyCleanup(req: IncomingMessage, res: ServerResponse): Promise<void>
+  handleNodes(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSwitch(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handlePairUrl(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleTunnel(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleConnect(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleLegacyCleanup(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -378,9 +378,14 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     }
   }
 
-  /** Only admitted browsers are answered; everything else is rejected as DSH does. */
-  function denied(req: IncomingMessage, res: ServerResponse): boolean {
-    const admission = deps.connection.admit(req)
+  /**
+   * Only admitted browsers are answered; everything else is rejected as DSH does.
+   * 0.3.0 的 webserver 已 authorize 并把可信 peer 作为 handler 第三参传入，
+   * 直接用 { peer } 可绕开 cordis 4.2 对 connection.authentication 的守卫；
+   * 0.2.2 没有第三参，回退 connection.admit(req)，行为不变。
+   */
+  function denied(req: IncomingMessage, res: ServerResponse, peer?: unknown): boolean {
+    const admission = peer !== undefined ? { peer } : deps.connection.admit(req)
     if ('rejection' in admission) {
       res.writeHead(admission.rejection)
       res.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden')
@@ -389,8 +394,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return false
   }
 
-  async function handleNodes(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (denied(req, res)) return
+  async function handleNodes(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (denied(req, res, peer)) return
     const nodeProblem = proxyProblem()
     if (nodeProblem !== undefined) return json(res, 503, { error: 'central-not-configured', detail: nodeProblem })
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
@@ -407,8 +412,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return json(res, 200, body, true)
   }
 
-  async function handleSwitch(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (denied(req, res)) return
+  async function handleSwitch(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (denied(req, res, peer)) return
     const switchProblem = proxyProblem()
     if (switchProblem !== undefined) return json(res, 503, { error: 'central-not-configured', detail: switchProblem })
     if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
@@ -429,16 +434,16 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return json(res, 200, { path }, true)
   }
 
-  async function handleTunnel(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (denied(req, res)) return
+  async function handleTunnel(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (denied(req, res, peer)) return
     const tunnelProblem = proxyProblem()
     if (tunnelProblem !== undefined) return json(res, 503, { error: 'central-not-configured', detail: tunnelProblem })
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
     return json(res, 200, { tunnelUp }, true)
   }
 
-  async function handleConnect(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (denied(req, res)) return
+  async function handleConnect(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (denied(req, res, peer)) return
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
     const settings = deps.settings()
     const doc = settings === undefined ? undefined : await readDoc(settings).catch(() => undefined)
@@ -494,8 +499,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return json(res, 200, result, true)
   }
 
-  async function handleLegacyCleanup(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (denied(req, res)) return
+  async function handleLegacyCleanup(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (denied(req, res, peer)) return
     if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
     const settings = deps.settings()
     if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
@@ -517,8 +522,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return json(res, 200, { removed: present }, true)
   }
 
-  async function handlePairUrl(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (denied(req, res)) return
+  async function handlePairUrl(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (denied(req, res, peer)) return
     if (req.method !== 'GET') return methodNotAllowed(res, 'GET')
     const settings = deps.settings()
     if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
