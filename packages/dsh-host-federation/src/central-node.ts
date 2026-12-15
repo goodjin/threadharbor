@@ -538,7 +538,13 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
 
   async function handleTitle(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
     if (denied(req, res, peer)) return
-    if (req.method !== 'POST') return methodNotAllowed(res, 'POST')
+    if (req.method === 'GET') {
+      const settings = deps.settings()
+      if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
+      const doc = await readDoc(settings).catch(() => undefined)
+      return json(res, 200, { title: doc?.data[CENTRAL_TITLE_KEY]?.trim() ?? '', nodeId: config.nodeId }, true)
+    }
+    if (req.method !== 'POST') return methodNotAllowed(res, 'GET, POST')
     const settings = deps.settings()
     if (settings === undefined) return json(res, 503, { error: 'settings-unavailable' })
     const body = await readJson(req, TITLE_LIMIT_BYTES)

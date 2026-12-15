@@ -702,9 +702,12 @@ describe('主机行：本机改名', () => {
         })
       }
       if (url === CENTRAL_TITLE_PATH) {
-        const body = JSON.parse(String(init?.body)) as { title: string }
-        title = body.title
-        return reply({ title, synced: true })
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init?.body)) as { title: string }
+          title = body.title
+          return reply({ title, synced: true })
+        }
+        return reply({ title, nodeId: 'alpha' })
       }
       throw new Error(`unexpected url ${url}`)
     }
@@ -713,15 +716,17 @@ describe('主机行：本机改名', () => {
     await flush()
 
     act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
     expect(renameInput(container).value).toBe('MacBook Pro（办公室）')
     typeTitle(container, '  新本机名  ')
     submitTitle(container)
     await flush()
 
-    const post = calls.find(call => call.url === CENTRAL_TITLE_PATH)
-    expect(post?.init?.method).toBe('POST')
+    const post = calls.find(call => call.url === CENTRAL_TITLE_PATH && call.init?.method === 'POST')
+    expect(post).toBeDefined()
     expect(JSON.parse(String(post?.init?.body))).toEqual({ title: '新本机名' })
     expect(container.querySelector('form')).toBeNull()
+    expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.rename.savedSynced'))
     expect(calls.filter(call => call.url === CENTRAL_NODES_PATH)).toHaveLength(3)
     expect(rows(container).map(row => rowName(row))[0]).toBe('新本机名')
     expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
@@ -729,44 +734,128 @@ describe('主机行：本机改名', () => {
   })
 
   it('名称非法时不发请求，就地提示规则', async () => {
-    const handler: Handler = (url) => {
+    const handler: Handler = (url, init) => {
       if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
+      if (url === CENTRAL_TITLE_PATH && init?.method !== 'POST') return reply({ title: 'MacBook Pro（办公室）', nodeId: 'alpha' })
       throw new Error(`unexpected url ${url}`)
     }
     const { container, root, calls } = await mount({ handler })
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
     act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
 
     typeTitle(container, 'a'.repeat(65))
     submitTitle(container)
     await flush()
-    expect(calls.some(call => call.url === CENTRAL_TITLE_PATH)).toBe(false)
+    expect(calls.some(call => call.url === CENTRAL_TITLE_PATH && call.init?.method === 'POST')).toBe(false)
     expect(text(container.querySelector('[role="alert"]'))).toBe(t('hostRow.rename.invalid'))
 
     typeTitle(container, 'bad\u0007name')
     submitTitle(container)
     await flush()
-    expect(calls.some(call => call.url === CENTRAL_TITLE_PATH)).toBe(false)
+    expect(calls.some(call => call.url === CENTRAL_TITLE_PATH && call.init?.method === 'POST')).toBe(false)
     expect(text(container.querySelector('[role="alert"]'))).toBe(t('hostRow.rename.invalid'))
     await unmount(root)
   })
 
   it('宿主拒绝保存时留在编辑态并给出失败提示', async () => {
-    const handler: Handler = (url) => {
+    const handler: Handler = (url, init) => {
       if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
-      if (url === CENTRAL_TITLE_PATH) return reply({ error: 'title-invalid' }, 400)
+      if (url === CENTRAL_TITLE_PATH) {
+        return init?.method === 'POST'
+          ? reply({ error: 'title-invalid' }, 400)
+          : reply({ title: 'MacBook Pro（办公室）', nodeId: 'alpha' })
+      }
       throw new Error(`unexpected url ${url}`)
     }
     const { container, root } = await mount({ handler })
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
     act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
     typeTitle(container, 'bad')
     submitTitle(container)
     await flush()
     expect(container.querySelector('form')).not.toBeNull()
     expect(text(container.querySelector('[role="alert"]'))).toBe(t('hostRow.rename.invalid'))
+    await unmount(root)
+  })
+
+  it('宿主 5xx 时留在编辑态并提示保存失败', async () => {
+    const handler: Handler = (url, init) => {
+      if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
+      if (url === CENTRAL_TITLE_PATH) {
+        return init?.method === 'POST'
+          ? reply({ error: 'settings-write-failed' }, 503)
+          : reply({ title: 'MacBook Pro（办公室）', nodeId: 'alpha' })
+      }
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root } = await mount({ handler })
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+    act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+    typeTitle(container, '新名字')
+    submitTitle(container)
+    await flush()
+    expect(container.querySelector('form')).not.toBeNull()
+    expect(text(container.querySelector('[role="alert"]'))).toBe(t('hostRow.rename.failed'))
+    await unmount(root)
+  })
+
+  it('观察者：预填 host-store 当前名称，保存 synced=false 后留下未同步提示', async () => {
+    const observerNodes = {
+      pageNodeId: 'desktop',
+      nodes: NODES_BODY.nodes,
+    }
+    let saved = ''
+    const handler: Handler = (url, init) => {
+      if (url === CENTRAL_NODES_PATH) return reply(observerNodes)
+      if (url === CENTRAL_TITLE_PATH) {
+        if (init?.method === 'POST') {
+          saved = (JSON.parse(String(init.body)) as { title: string }).title
+          return reply({ title: saved, synced: false })
+        }
+        return reply({ title: '桌面-改名测试', nodeId: 'desktop' })
+      }
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root, calls } = await mount({ handler })
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+    act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+
+    expect(renameInput(container).value).toBe('桌面-改名测试')
+    typeTitle(container, '桌面-改名测试2')
+    submitTitle(container)
+    await flush()
+
+    expect(saved).toBe('桌面-改名测试2')
+    expect(container.querySelector('form')).toBeNull()
+    expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.rename.savedPending'))
+    expect(calls.filter(call => call.url === CENTRAL_NODES_PATH)).toHaveLength(3)
+    expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
+    await unmount(root)
+  })
+
+  it('host-store 没有 title 时回退预填 nodeId', async () => {
+    const observerNodes = { pageNodeId: 'desktop', nodes: NODES_BODY.nodes }
+    const handler: Handler = (url, init) => {
+      if (url === CENTRAL_NODES_PATH) return reply(observerNodes)
+      if (url === CENTRAL_TITLE_PATH) {
+        return init?.method === 'POST' ? reply({ title: 'x', synced: false }) : reply({ title: '', nodeId: 'desktop' })
+      }
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root } = await mount({ handler })
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+    act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+    expect(renameInput(container).value).toBe('desktop')
     await unmount(root)
   })
 })

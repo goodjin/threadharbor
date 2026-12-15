@@ -159,6 +159,9 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
   const [titleDraft, setTitleDraft] = useState('')
   const [titleSaving, setTitleSaving] = useState(false)
   const [titleError, setTitleError] = useState<string | undefined>(undefined)
+  const [titleNotice, setTitleNotice] = useState<string | undefined>(undefined)
+  const titleTouched = useRef(false)
+  const titleRequest = useRef(0)
   // Bumped when the list opens, so the roster is re-read at the moment the
   // user is about to look at it (and a failed re-read can keep the old list).
   const [refreshSeq, setRefreshSeq] = useState(0)
@@ -301,8 +304,14 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
         setTitleError(response.status === 400 ? t('hostRow.rename.invalid') : t('hostRow.rename.failed'))
         return
       }
+      let synced = false
+      try {
+        const payload: unknown = await response.json()
+        synced = isRecord(payload) && payload['synced'] === true
+      } catch { /* 200 但应答不成形：按未同步提示，不让用户以为已经进列表 */ }
       setEditingTitle(false)
       setTitleDraft('')
+      setTitleNotice(t(synced ? 'hostRow.rename.savedSynced' : 'hostRow.rename.savedPending'))
       setRefreshSeq(seq => seq + 1)
     } catch {
       setTitleError(t('hostRow.rename.failed'))
@@ -311,11 +320,29 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
     }
   }
 
+  async function loadStoredTitle(seq: number): Promise<void> {
+    try {
+      const response = await fetchFace(CENTRAL_TITLE_PATH, {
+        credentials: 'same-origin',
+        headers: { accept: 'application/json' },
+      })
+      if (!response.ok) return
+      const payload: unknown = await response.json()
+      const stored = isRecord(payload) && typeof payload['title'] === 'string' ? payload['title'].trim() : ''
+      if (stored !== '' && seq === titleRequest.current && !titleTouched.current) setTitleDraft(stored)
+    } catch { /* 取不到就用当前行/节点 id 的回退预填 */ }
+  }
+
   function openRename(): void {
+    const seq = ++titleRequest.current
     const local = localId === undefined ? undefined : rows.find(node => node.nodeId === localId)
-    setTitleDraft(local === undefined ? '' : local.title.trim())
+    const localTitle = local === undefined ? '' : local.title.trim()
+    setTitleDraft(localTitle !== '' ? localTitle : (localId ?? ''))
     setTitleError(undefined)
+    setTitleNotice(undefined)
     setEditingTitle(true)
+    titleTouched.current = false
+    void loadStoredTitle(seq)
   }
 
   if (!wide && !frame) return null
@@ -333,8 +360,10 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
         aria-busy={switching}
         data-phase={switching ? 'switching' : 'idle'}
         onClick={() => {
+          titleRequest.current += 1
           setEditingTitle(false)
           setTitleError(undefined)
+          setTitleNotice(undefined)
           if (!expanded) setRefreshSeq(seq => seq + 1)
           setExpanded(open => !open)
         }}
@@ -399,6 +428,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
                     placeholder={t('hostRow.rename.placeholder')}
                     disabled={titleSaving}
                     onChange={event => {
+                      titleTouched.current = true
                       setTitleDraft(event.target.value)
                       if (titleError !== undefined) setTitleError(undefined)
                     }}
@@ -424,6 +454,9 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
                   {t('hostRow.rename.open')}
                 </button>
               )}
+          {titleNotice !== undefined && (
+            <div className={css.titleNotice} role="status" aria-live="polite">{titleNotice}</div>
+          )}
         </div>
       )}
 

@@ -852,6 +852,11 @@ describe('节点改名', () => {
       log: () => {},
     })
     try {
+      const initialRead = await invoke(runtime.handleTitle, 'GET')
+      expect(initialRead.status).toBe(200)
+      expect(jsonBody(initialRead)).toEqual({ title: '工作室主机', nodeId: 'macbook' })
+      expect(initialRead.headers['cache-control']).toBe('no-store')
+
       await runtime.tick()
       const before = central.seen.filter(entry => entry.path === '/central/v1/register')
       expect(before).toHaveLength(1)
@@ -866,6 +871,30 @@ describe('节点改名', () => {
       const registers = central.seen.filter(entry => entry.path === '/central/v1/register')
       expect(registers).toHaveLength(2)
       expect((registers[1]?.body as Record<string, unknown>)['title']).toBe('新名字')
+
+      const afterRead = await invoke(runtime.handleTitle, 'GET')
+      expect(jsonBody(afterRead)).toEqual({ title: '新名字', nodeId: 'macbook' })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('观察者（未配置 dshPort 不登记中心）保存回 200 synced=false，本地仍写入', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', dshPort: Number.NaN },
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleTitle, 'POST', { title: '桌面-改名测试' })
+      expect(reply.status).toBe(200)
+      expect(jsonBody(reply)).toEqual({ title: '桌面-改名测试', synced: false })
+      expect(settings.data.get(CENTRAL_TITLE_KEY)).toBe('桌面-改名测试')
+      expect(central.seen).toEqual([])
     } finally {
       runtime.stop()
       await central.close()
@@ -920,6 +949,24 @@ describe('节点改名', () => {
 })
 
 describe('组合行接线', () => {
+  it('标题接口只接 GET/POST，其余方法回 405', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleTitle, 'PUT')
+      expect(reply.status).toBe(405)
+      expect(reply.headers['allow']).toBe('GET, POST')
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
   it('apply 挂上七条精确同源路由，并在清理时停掉心跳', async () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())

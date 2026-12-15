@@ -251,6 +251,13 @@
   line-height: 16px;
 }
 
+.titleNotice {
+  margin-top: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
 /* 提示行：离线点选、切换失败、「名单可能过期」。 */
 .status {
   padding: 0 8px 4px;

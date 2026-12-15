@@ -63,6 +63,8 @@ export const zh = {
   'hostRow.rename.cancel': '取消',
   'hostRow.rename.invalid': '名称需为 1–64 个字符，且不能含控制字符。',
   'hostRow.rename.failed': '保存失败，请稍后重试。',
+  'hostRow.rename.savedSynced': '已保存并同步到多主机列表。',
+  'hostRow.rename.savedPending': '已保存到本机；尚未同步到多主机列表（节点未向中心登记或中心暂不可达）。',
   /** 侧栏行名：主机列表面板。 */
   'panel.label': '各主机',
   /** 手机配对 section：侧栏行名与面板三种状态。 */
@@ -338,6 +340,8 @@ export const en = {
   'hostRow.rename.cancel': 'Cancel',
   'hostRow.rename.invalid': 'Name must be 1–64 characters with no control characters.',
   'hostRow.rename.failed': 'Could not save the name. Try again.',
+  'hostRow.rename.savedSynced': 'Saved and synced to the host list.',
+  'hostRow.rename.savedPending': 'Saved on this host; not yet synced to the host list (this node is not registered with the center or the center is unreachable).',
   'panel.label': 'Hosts',
   /** Answer card: copy button for a turn's final answer. */
   'pairing.label': 'Mobile pairing',
