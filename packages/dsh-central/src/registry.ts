@@ -143,6 +143,11 @@ export class NodeRegistry {
     }
   }
 
+  /** The saved/assigned port for a node, if any (reused without an OS bind probe). */
+  preferredPort(nodeId: string): number | undefined {
+    return this.#preferred.get(nodeId)
+  }
+
   /** Current nodeId → listenPort mappings, persisted by the server to `portStateFile`. */
   portAssignments(): Record<string, number> {
     return Object.fromEntries([...this.#preferred.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))

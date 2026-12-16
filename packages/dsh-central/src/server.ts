@@ -258,15 +258,31 @@ export class CentralServer {
 
     let forcedPort: number | undefined
     if (this.#registry.get(fields.nodeId) === undefined) {
-      for (const candidate of this.#registry.candidatePorts(fields.nodeId)) {
-        if (await this.#portFree(candidate)) {
-          forcedPort = candidate
-          break
+      const preferred = this.#registry.preferredPort(fields.nodeId)
+      if (preferred !== undefined) {
+        // A persisted/assigned port is normally held by the node's own live
+        // `ssh -R` listener after a center restart; reuse it without a bind probe.
+        forcedPort = preferred
+      } else {
+        const candidates = this.#registry.candidatePorts(fields.nodeId)
+        for (let index = 0; index < candidates.length; index += 1) {
+          const candidate = candidates[index]!
+          if (await this.#portFree(candidate)) {
+            forcedPort = candidate
+            break
+          }
+          if (index === 0 && await this.#tunnelProbe(candidate)) {
+            // The first deterministic candidate answers HTTP: most likely this
+            // node's own still-alive tunnel. Adopt and persist it; only fall
+            // through to alternate ports when nothing answers HTTP (orphan sshd).
+            forcedPort = candidate
+            break
+          }
         }
-      }
-      if (forcedPort === undefined) {
-        sendError(res, 409, 'port-exhausted')
-        return
+        if (forcedPort === undefined) {
+          sendError(res, 409, 'port-exhausted')
+          return
+        }
       }
     }
     const outcome = this.#registry.register(fields.nodeId, fields.registration, this.now(), forcedPort)

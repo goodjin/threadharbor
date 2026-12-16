@@ -47,6 +47,20 @@ describe('probeLoopbackPort（HTTP 真请求）', () => {
     expect(await probeLoopbackPort(port, 150)).toBe(false)
   })
 
+  it('端口回 SSH banner 等非 HTTP 数据也不算通', async () => {
+    const sockets: Array<import('node:net').Socket> = []
+    const server = createNetServer(socket => {
+      sockets.push(socket)
+      socket.write('SSH-2.0-OpenSSH_9.6\r\n')
+    })
+    const port = await listen(server)
+    closers.push(async () => {
+      for (const socket of sockets) socket.destroy()
+      await close(server)
+    })
+    expect(await probeLoopbackPort(port, 300)).toBe(false)
+  })
+
   it('无人监听的端口不算通', async () => {
     const server = createNetServer()
     const port = await listen(server)
