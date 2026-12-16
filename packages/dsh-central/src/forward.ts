@@ -20,6 +20,19 @@ import { REWRITE_LIMIT_BYTES } from './constants.ts'
 import { nodeResponseHeaders } from './forward-policy.ts'
 import { rewriteBody, rewriteKind, rewriteLocation } from './rewrite.ts'
 
+/** Browser fetch-metadata headers that would look cross-site to the node's CSRF check. */
+const STRIPPED_FETCH_METADATA = new Set([
+  'sec-fetch-site',
+  'sec-fetch-mode',
+  'sec-fetch-dest',
+  'sec-fetch-user',
+])
+
+/** Only origins of the center's own public host may keep an Origin header. */
+function isPublicOrigin(origin: string, publicHost: string): boolean {
+  return origin === `https://${publicHost}` || origin === `http://${publicHost}`
+}
+
 /** Request headers that belong to this hop only and must not be forwarded (§5.7). */
 const HOP_BY_HOP_REQUEST = new Set([
   'connection',
@@ -131,7 +144,7 @@ export async function forwardUpgrade(
       port: options.port,
       method: 'GET',
       path: `${options.upstreamPath}${options.search}`,
-      headers: upgradeHeaders(req, cookie),
+      headers: upgradeHeaders(req, cookie, options.publicHost),
     })
 
     upstream.on('upgrade', (upRes, upSocket, upHead) => {
@@ -212,7 +225,7 @@ function sendUpstream(
       port: options.port,
       method,
       path: `${options.upstreamPath}${options.search}`,
-      headers: requestHeaders(req, cookie),
+      headers: requestHeaders(req, cookie, options.publicHost),
     }, response => {
       resolve({ kind: 'response', response })
     })
@@ -228,10 +241,18 @@ function sendUpstream(
 }
 
 /** The request headers as the node should see them: the browser's, minus this hop's own. */
-function requestHeaders(req: IncomingMessage, cookie: string | undefined): Record<string, string | string[]> {
+function requestHeaders(req: IncomingMessage, cookie: string | undefined, publicHost: string): Record<string, string | string[]> {
   const headers: Record<string, string | string[]> = {}
   for (const [key, value] of Object.entries(req.headers)) {
-    if (value === undefined || HOP_BY_HOP_REQUEST.has(key.toLowerCase())) continue
+    const lower = key.toLowerCase()
+    if (value === undefined || HOP_BY_HOP_REQUEST.has(lower) || STRIPPED_FETCH_METADATA.has(lower)) continue
+    if (lower === 'origin') {
+      // Browsers mark the desktop -> center iframe as cross-site. The center's
+      // grant/marker/cookie checks are the entry boundary; pass only the
+      // center's own origin so the node's CSRF check accepts the request.
+      const origin = headerString(value)
+      if (origin === undefined || !isPublicOrigin(origin, publicHost)) continue
+    }
     headers[key] = value
   }
   // Bodies are rewritten as text, so the node must not compress them.
@@ -242,8 +263,8 @@ function requestHeaders(req: IncomingMessage, cookie: string | undefined): Recor
 }
 
 /** Upgrade headers: the browser's, with this hop's connection headers spelled out. */
-function upgradeHeaders(req: IncomingMessage, cookie: string | undefined): Record<string, string | string[]> {
-  const headers = requestHeaders(req, cookie)
+function upgradeHeaders(req: IncomingMessage, cookie: string | undefined, publicHost: string): Record<string, string | string[]> {
+  const headers = requestHeaders(req, cookie, publicHost)
   headers['connection'] = 'Upgrade'
   headers['upgrade'] = headerString(req.headers.upgrade) ?? 'websocket'
   return headers

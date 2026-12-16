@@ -118,6 +118,49 @@ describe('HTTP 转发与改写', () => {
     expect(page.headers['accept-encoding']).toBe('identity')
   })
 
+  it('转发前剥离 sec-fetch-*、删除异源 Origin，保留同源 Origin 与其他头', async () => {
+    const { upstream, center } = await setup(exchangeAndPage(res => res.end('ok')))
+    await registerNode(center.port)
+    const { cookie } = await switchAndGetCookie(center.port, 'mini')
+
+    const crossSite = await call(center.port, 'GET', '/h/mini/page', {
+      host: 'center.example.com',
+      cookie,
+      authorization: 'Bearer browser-token',
+      'x-custom': 'kept',
+      'sec-fetch-site': 'cross-site',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'iframe',
+      'sec-fetch-user': '?1',
+      origin: 'http://127.0.0.1:60350',
+    })
+    expect(crossSite.status).toBe(200)
+    const seenCross = upstream.seen[upstream.seen.length - 1]!
+    for (const header of ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user', 'origin']) {
+      expect(seenCross.headers[header]).toBeUndefined()
+    }
+    expect(seenCross.headers.authorization).toBe('Bearer browser-token')
+    expect(seenCross.headers['x-custom']).toBe('kept')
+    expect(seenCross.headers.cookie).toContain('node_session=abc')
+    expect(seenCross.headers.host).toBe('center.example.com')
+
+    const sameOrigin = await call(center.port, 'GET', '/h/mini/page', {
+      host: PUBLIC_HOST,
+      cookie,
+      origin: `https://${PUBLIC_HOST}`,
+      'sec-fetch-site': 'same-origin',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'iframe',
+    })
+    expect(sameOrigin.status).toBe(200)
+    const seenSame = upstream.seen[upstream.seen.length - 1]!
+    expect(seenSame.headers.origin).toBe(`https://${PUBLIC_HOST}`)
+    for (const header of ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest']) {
+      expect(seenSame.headers[header]).toBeUndefined()
+    }
+    expect(seenSame.headers.cookie).toContain('node_session=abc')
+  })
+
   it('CSS 与 JS 前缀改写', async () => {
     const { center } = await setup((req, res, seen) => {
       if (seen.url.startsWith('/?token=')) {

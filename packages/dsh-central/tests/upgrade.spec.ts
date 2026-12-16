@@ -92,7 +92,7 @@ function openRaw(port: number): Promise<{ socket: Socket; waitFor: (needle: stri
   })
 }
 
-function upgradeRequest(path: string, cookie?: string): string {
+function upgradeRequest(path: string, cookie?: string, extraHeaders: readonly string[] = []): string {
   return [
     `GET ${path} HTTP/1.1`,
     'Host: center.example.com',
@@ -101,6 +101,7 @@ function upgradeRequest(path: string, cookie?: string): string {
     'Sec-WebSocket-Version: 13',
     'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
     ...(cookie === undefined ? [] : [`Cookie: ${cookie}`]),
+    ...extraHeaders,
     '',
     '',
   ].join('\r\n')
@@ -129,6 +130,32 @@ describe('WebSocket 升级', () => {
       expect(raw.text()).toContain(`set-cookie: ${AUTH_NAME}--mini=abc; Path=/`)
       expect(raw.text()).not.toContain(`set-cookie: ${AUTH_NAME}=`)
     }
+  })
+
+  it('升级请求同样剥离 sec-fetch-* 与异源 Origin，保留其他头与 cookie', async () => {
+    const upstream = await startUpstream(AUTH_NAME)
+    const center = await startCenter(upstream.port, undefined, { cookieIsolation: true })
+    closers.push(center.close)
+    await registerNode(center.port)
+    const { cookie } = await switchAndGetCookie(center.port, 'mini')
+    const raw = await openRaw(center.port)
+    closers.push(async () => { raw.socket.destroy() })
+    raw.socket.write(upgradeRequest('/h/mini/api/remote.mux', cookie, [
+      'Origin: http://127.0.0.1:60350',
+      'Sec-Fetch-Site: cross-site',
+      'Sec-Fetch-Mode: websocket',
+      'Sec-Fetch-Dest: websocket',
+      'Sec-Fetch-User: ?1',
+      'X-Custom: kept',
+    ]))
+    await raw.waitFor('101 Switching Protocols')
+    const seen = upstream.upgrades[0]!
+    for (const header of ['origin', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user']) {
+      expect(seen.headers[header]).toBeUndefined()
+    }
+    expect(seen.headers['x-custom']).toBe('kept')
+    expect(seen.headers.cookie).toContain(`${AUTH_NAME}=abc`)
+    expect(seen.headers.host).toBe('center.example.com')
   })
 
   it('升级请求命中 embed=1 + 白名单时补宽 frame-ancestors，未命中保持严格策略', async () => {

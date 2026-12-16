@@ -341,6 +341,7 @@ ssh -R 在中心上留下的端口
 - 现在网关丢掉浏览器的 `Cookie`，自己拿着换来的 cookie（`host-gateway.ts:54-66`）。新转发**把浏览器的 Cookie 原样送上去**，也把上游的 `Set-Cookie` 原样送回来。原因见下一小节。
 - `Host` 原样用浏览器正在访问的那个。不要改写成 `127.0.0.1`。节点的 `--trusted-host` 和 cookie 都认这个值。
 - 查询串、方法、其余头（除 hop-by-hop）原样。`X-Forwarded-*` 节点不读（`api-request-trust.ts:91-118` 的实现里没有这些头），不要靠它过检。
+- 转发前清掉浏览器的 `sec-fetch-site` / `sec-fetch-mode` / `sec-fetch-dest` / `sec-fetch-user`；`Origin` 只有等于中心 public origin（`https://<publicHost>` 或 `http://<publicHost>`）才保留，其余删除。否则桌面 iframe 的跨站标记会让节点 DSH 0.3.0 的 CSRF 校验直接回 403（入口边界由中心的 grant/marker/cookie 校验把守）。
 
 响应体改写范围与现在一致：HTML、CSS、JS 以及 `Location`。上限继续用现有的 32 MiB（`host-gateway-path.ts` 里的 `REWRITE_LIMIT_BYTES`）。超过则不改写并记一条日志，避免把二进制当文本。
 
@@ -892,7 +893,9 @@ portStateFile: /var/lib/threadharbor/central-ports.json
 cookieIsolation: true
 # 允许 iframe 嵌入 /h/<id>/ 的父源白名单；仅当请求带 embed=1 时生效。空/省略 = 禁止嵌入。
 # 支持精确 origin；平台/桌面父页使用随机端口时可写回环通配端口条目：
-#   http://127.0.0.1:* / http://localhost:* / http://[::1]:*（https 同理）
+#   http://127.0.0.1:* / http://localhost:*（https 同理）
+# 注意：CSP 不接受 IPv6 字面量的通配端口 http://[::1]:*（浏览器会忽略并告警）；
+# 需要 IPv6 loopback 时写具体端口如 http://[::1]:3080。解析器暂仍接受旧写法以兼容旧配置。
 embedFrameAncestors:
   - https://harbor.example.com
   - http://127.0.0.1:3080
