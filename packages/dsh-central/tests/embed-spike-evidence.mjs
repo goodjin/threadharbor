@@ -44,9 +44,10 @@ async function upstream(port) {
   nodes.push(server)
   return server.address().port
 }
-async function control(path, payload) {
+const nodeToken = id => `node-token-${id}`
+async function control(path, payload, bearer = token) {
   const response = await fetch(`${base}/central/v1/${path}`, { method: 'POST', headers: {
-    authorization: `Bearer ${token}`, 'content-type': 'application/json',
+    authorization: `Bearer ${bearer}`, 'content-type': 'application/json',
   }, body: JSON.stringify(payload) })
   assert.equal(response.status, 200)
   return response.json()
@@ -68,7 +69,8 @@ try {
   for (const enabled of [false, true]) {
     const config = join(directory, `config-${enabled}.yml`)
     const jar = join(directory, `cookies-${enabled}.txt`)
-    await writeFile(config, `listen: 127.0.0.1:7195\npublicHost: center.example.com\nsharedToken: ${token}\nportBase: ${port}\nportSpan: 2\nallowEmbedding: ${enabled}\ncookieIsolation: ${enabled}\n`, { mode: 0o600 })
+    const ancestors = enabled ? 'embedFrameAncestors:\n  - http://127.0.0.1:*\n' : ''
+    await writeFile(config, `listen: 127.0.0.1:7195\npublicHost: center.example.com\nsharedToken: ${token}\nnodeTokens:\n  tencent03: ${nodeToken('tencent03')}\n  node-b: ${nodeToken('node-b')}\nportBase: ${port}\nportSpan: 2\n${ancestors}cookieIsolation: ${enabled}\n`, { mode: 0o600 })
     child = spawn(process.execPath, ['packages/dsh-central/dist/main.js', '--config', config], {
       stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, DSH_HOME: directory },
     })
@@ -78,26 +80,31 @@ try {
       child.once('error', reject)
       child.once('exit', code => reject(new Error(`center exited: ${code}`)))
     })
-    print(`\nCONFIG allowEmbedding=${enabled} cookieIsolation=${enabled}; center=127.0.0.1:7195; random temporary sharedToken (not printed)`)
+    print(`\nCONFIG embed=${enabled} cookieIsolation=${enabled}; center=127.0.0.1:7195; random temporary tokens (not printed)`)
     for (const id of ['tencent03', 'node-b']) {
       const registration = await control('register', { nodeId: id, title: id, dshPort: 3080,
-        launchToken: randomBytes(32).toString('hex'), ssh: { target: 'fake.invalid', user: 'test', port: 22 } })
+        launchToken: randomBytes(32).toString('hex'), ssh: { target: 'fake.invalid', user: 'test', port: 22 } }, nodeToken(id))
       portLabels.set(registration.listenPort, id)
-      await control('heartbeat', { nodeId: id })
+      await control('heartbeat', { nodeId: id }, nodeToken(id))
       const grant = await control('switch', { fromNodeId: 'test', toNodeId: id })
       const headers = await curl(['-D', '-', '-o', '/dev/null', '-b', jar, '-c', jar,
-        `${base}/h/${id}/?switch=${encodeURIComponent(grant.grant)}`])
+        `${base}/h/${id}/?switch=${encodeURIComponent(grant.grant)}${enabled ? '&embed=1' : ''}`])
       if (enabled) {
         print(`curl -sS -D - -o /dev/null -b "$jar" -c "$jar" "$base/h/${id}/?switch=$grant"`)
         print(headers.trimEnd())
         assert.ok(headers.includes(`${name}--${id}=`))
       }
     }
-    print('curl -sS -D - -o /dev/null -b "$jar" -c "$jar" http://127.0.0.1:7195/h/tencent03/')
-    const headers = await curl(['-D', '-', '-o', '/dev/null', '-b', jar, '-c', jar, `${base}/h/tencent03/`])
+    print(`curl -sS -D - -o /dev/null -b "$jar" -c "$jar" "${base}/h/tencent03/${enabled ? '?embed=1' : ''}"`)
+    const headers = await curl(['-D', '-', '-o', '/dev/null', '-b', jar, '-c', jar, `${base}/h/tencent03/${enabled ? '?embed=1' : ''}`])
     print(headers.trimEnd())
-    assert.equal(/frame-ancestors/i.test(headers), !enabled)
-    assert.equal(/x-frame-options/i.test(headers), !enabled)
+    if (enabled) {
+      assert.ok(headers.includes("frame-ancestors 'self' http://127.0.0.1:*"))
+      assert.ok(!/x-frame-options/i.test(headers))
+    } else {
+      assert.ok(/frame-ancestors 'none'/i.test(headers))
+      assert.ok(/x-frame-options: DENY/i.test(headers))
+    }
     assert.ok(headers.includes("default-src 'self';"))
     if (enabled) {
       const observed = seen.at(-1)
@@ -111,7 +118,7 @@ try {
       print(cookies.split('\n').filter(line => line.includes(name)).join('\n'))
       assert.ok(cookies.includes(`${name}--node-b\tnode-b-session`))
       assert.ok(cookies.includes(`${name}--tencent03\ttencent03-session`))
-      const b = await curl(['-D', '-', '-o', '/dev/null', '-b', jar, '-c', jar, `${base}/h/node-b/`])
+      const b = await curl(['-D', '-', '-o', '/dev/null', '-b', jar, '-c', jar, `${base}/h/node-b/${enabled ? '?embed=1' : ''}`])
       assert.ok(!b.includes(`${name}--tencent03`))
       assert.ok(seen.at(-1).cookie.includes(`${name}=node-b-session`))
       assert.ok(!seen.at(-1).cookie.includes('tencent03'))

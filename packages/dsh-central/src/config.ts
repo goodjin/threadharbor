@@ -31,8 +31,10 @@ export type CentralConfig = {
   readonly listenPort: number
   /** Domain browsers and nginx use. Sent as `Host` when exchanging a cookie (§5.8). */
   readonly publicHost: string
-  /** Bearer token every control endpoint compares against (§5.1). */
+  /** Observer/client bearer token: nodes/status and switch; can never register or heartbeat. */
   readonly sharedToken: string
+  /** Per-node bearer tokens (nodeId → 1–2 tokens for rotation). register/heartbeat only accept this node's own token. */
+  readonly nodeTokens: Readonly<Record<string, readonly string[]>>
   /** Inclusive lower bound of the loopback port range handed out to nodes. */
   readonly portBase: number
   /** Size of the window above `portBase`: `[portBase, portBase + portSpan)`. */
@@ -43,8 +45,8 @@ export type CentralConfig = {
   readonly switchGrantTtlSec: number
   /** How long the `th_slot` marker cookie stays valid, in seconds (§5.8). */
   readonly markerTtlSec: number
-  /** Opt-in: relax anti-framing headers and allow cross-site cookies for node routes only. Default false. */
-  readonly allowEmbedding: boolean
+  /** Parent origins allowed to iframe /h/<id>/ when the request carries `embed=1`; empty = deny embedding. */
+  readonly embedFrameAncestors: readonly string[]
   /** Opt-in: namespace DSH login cookies by node. Default false. */
   readonly cookieIsolation: boolean
 }
@@ -62,7 +64,8 @@ const KNOWN_FIELDS = new Set<string>([
   'ignoreNodeIds',
   'switchGrantTtlSec',
   'markerTtlSec',
-  'allowEmbedding',
+  'nodeTokens',
+  'embedFrameAncestors',
   'cookieIsolation',
 ])
 
@@ -134,7 +137,14 @@ export function loadConfig(path: string): CentralConfig {
     if (!isPresent(raw[field])) problems.push({ field, message: '必填字段缺失' })
   }
   for (const key of Object.keys(raw)) {
+    if (key === 'allowEmbedding') continue
     if (!KNOWN_FIELDS.has(key)) problems.push({ field: key, message: '未知字段' })
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, 'allowEmbedding')) {
+    problems.push({
+      field: 'allowEmbedding',
+      message: '字段已移除：请改用 embedFrameAncestors 白名单（空或省略 = 禁止嵌入）',
+    })
   }
 
   const listen = parseListen(raw.listen, problems)
@@ -148,8 +158,9 @@ export function loadConfig(path: string): CentralConfig {
   const switchGrantTtlSec = parseInteger(raw.switchGrantTtlSec, 'switchGrantTtlSec', DEFAULTS.switchGrantTtlSec, problems)
   const markerTtlSec = parseInteger(raw.markerTtlSec, 'markerTtlSec', DEFAULTS.markerTtlSec, problems)
   const ignoreNodeIds = parseIgnoreNodeIds(raw.ignoreNodeIds, problems)
+  const nodeTokens = parseNodeTokens(raw.nodeTokens, problems)
+  const embedFrameAncestors = parseEmbedFrameAncestors(raw.embedFrameAncestors, problems)
 
-  const allowEmbedding = parseBoolean(raw.allowEmbedding, 'allowEmbedding', problems)
   const cookieIsolation = parseBoolean(raw.cookieIsolation, 'cookieIsolation', problems)
 
   if (problems.length > 0) throw new ConfigError(path, problems)
@@ -163,7 +174,8 @@ export function loadConfig(path: string): CentralConfig {
     portBase: portBase!,
     portSpan: portSpan!,
     ignoreNodeIds,
-    allowEmbedding,
+    nodeTokens,
+    embedFrameAncestors,
     cookieIsolation,
     switchGrantTtlSec: switchGrantTtlSec!,
     markerTtlSec: markerTtlSec!,
@@ -293,6 +305,107 @@ function parseIgnoreNodeIds(value: unknown, problems: ConfigProblem[]): string[]
     if (!ids.includes(entry)) ids.push(entry)
   }
   return ids
+}
+
+/** Per-node bearer tokens: a non-empty string or a 1–2 element array (rotation window). */
+function parseNodeTokens(value: unknown, problems: ConfigProblem[]): Record<string, string[]> {
+  if (!isPresent(value)) return {}
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    problems.push({ field: 'nodeTokens', message: '必须是 nodeId → 令牌（或 1–2 个令牌数组）的映射' })
+    return {}
+  }
+  const tokens: Record<string, string[]> = {}
+  for (const [nodeId, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!NODE_ID_PATTERN.test(nodeId)) {
+      problems.push({ field: 'nodeTokens', message: `${JSON.stringify(nodeId)} 不是合法的节点 id（小写字母、数字、连字符，最长 63）` })
+      continue
+    }
+    const entries = Array.isArray(raw) ? raw : [raw]
+    if (entries.length < 1 || entries.length > 2) {
+      problems.push({ field: 'nodeTokens', message: `${nodeId} 必须给 1–2 个令牌` })
+      continue
+    }
+    const parsed: string[] = []
+    let ok = true
+    for (const entry of entries) {
+      if (typeof entry !== 'string') {
+        problems.push({ field: 'nodeTokens', message: `${nodeId} 的令牌必须是字符串` })
+        ok = false
+        continue
+      }
+      const token = entry.trim()
+      if (token === '') {
+        problems.push({ field: 'nodeTokens', message: `${nodeId} 的令牌不能为空` })
+        ok = false
+        continue
+      }
+      parsed.push(token)
+    }
+    if (ok) tokens[nodeId] = parsed
+  }
+  return tokens
+}
+
+/** Loopback wildcard-port entries let desktop/platform pages on random ports be a parent origin. */
+const LOOPBACK_WILDCARD = /^(https?):\/\/(127\.0\.0\.1|localhost|\[::1\]):\*$/i
+
+/**
+ * Parent origins allowed to frame node pages. Each entry is either a pure
+ * http(s) origin, `'self'`, or a loopback wildcard-port origin
+ * (`http://127.0.0.1:*`, `http://localhost:*`, `http://[::1]:*`).
+ */
+function parseEmbedFrameAncestors(value: unknown, problems: ConfigProblem[]): string[] {
+  if (!isPresent(value)) return []
+  if (!Array.isArray(value)) {
+    problems.push({ field: 'embedFrameAncestors', message: '必须是字符串数组' })
+    return []
+  }
+  if (value.length > 32) {
+    problems.push({ field: 'embedFrameAncestors', message: `最多 32 条，收到 ${value.length} 条` })
+    return []
+  }
+  const entries: string[] = []
+  for (const raw of value) {
+    if (typeof raw !== 'string') {
+      problems.push({ field: 'embedFrameAncestors', message: `元素必须是字符串，收到 ${JSON.stringify(raw)}` })
+      continue
+    }
+    const text = raw.trim()
+    if (text === '') {
+      problems.push({ field: 'embedFrameAncestors', message: '不能为空' })
+      continue
+    }
+    if (text === "'self'") {
+      if (!entries.includes(text)) entries.push(text)
+      continue
+    }
+    if (/[\s;'",]/.test(text)) {
+      problems.push({ field: 'embedFrameAncestors', message: `${JSON.stringify(raw)} 含不允许的字符` })
+      continue
+    }
+    if (LOOPBACK_WILDCARD.test(text)) {
+      const match = LOOPBACK_WILDCARD.exec(text)!
+      const normalized = `${match[1]!.toLowerCase()}://${match[2]!.toLowerCase()}:*`
+      if (!entries.includes(normalized)) entries.push(normalized)
+      continue
+    }
+    let url: URL
+    try {
+      url = new URL(text)
+    } catch {
+      problems.push({ field: 'embedFrameAncestors', message: `${JSON.stringify(raw)} 必须是 http(s)://host[:port] 形式的纯 origin` })
+      continue
+    }
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:')
+      || url.username !== '' || url.password !== ''
+      || url.pathname !== '/' || url.search !== '' || url.hash !== ''
+      || url.hostname.includes('*')) {
+      problems.push({ field: 'embedFrameAncestors', message: `${JSON.stringify(raw)} 必须是 http(s)://host[:port] 形式的纯 origin（无路径、查询、用户信息）` })
+      continue
+    }
+    if (!entries.includes(url.origin)) entries.push(url.origin)
+  }
+  return entries
 }
 
 /** Flags must be actual YAML booleans; quoted "false" must never enable a policy. */

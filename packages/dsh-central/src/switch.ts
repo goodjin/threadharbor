@@ -76,13 +76,17 @@ export class SwitchGrants {
   }
 }
 
-/** Signs and checks the `th_slot` marker cookie. The key is the shared token (§5.8). */
+/**
+ * Signs and checks the `th_slot` marker cookie. The HMAC key is a per-process
+ * random secret, never derived from any operator-held token; a center restart
+ * therefore invalidates every old marker (accepted: users switch once again).
+ */
 export class MarkerSigner {
-  readonly #key: string
+  readonly #key: Buffer
   readonly #ttlSec: number
 
-  constructor(sharedToken: string, ttlSec: number) {
-    this.#key = sharedToken
+  constructor(ttlSec: number) {
+    this.#key = randomBytes(32)
     this.#ttlSec = ttlSec
   }
 
@@ -122,8 +126,8 @@ export class MarkerSigner {
   }
 
   /** The `Set-Cookie` line for a marker: path-limited, HttpOnly, Secure and Strict unless embedded (§5.8). */
-  cookie(nodeId: string, value: string, allowEmbedding = false): string {
-    return `${MARKER_COOKIE_NAME}=${value}; Path=/h/${nodeId}/; Max-Age=${this.#ttlSec}; HttpOnly; SameSite=${allowEmbedding ? 'None' : 'Strict'}; Secure`
+  cookie(nodeId: string, value: string, embed = false): string {
+    return `${MARKER_COOKIE_NAME}=${value}; Path=/h/${nodeId}/; Max-Age=${this.#ttlSec}; HttpOnly; SameSite=${embed ? 'None' : 'Strict'}; Secure`
   }
 
   #signature(body: string): Buffer {

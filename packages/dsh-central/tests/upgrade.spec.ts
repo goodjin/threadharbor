@@ -131,6 +131,26 @@ describe('WebSocket 升级', () => {
     }
   })
 
+  it('升级请求命中 embed=1 + 白名单时补宽 frame-ancestors，未命中保持严格策略', async () => {
+    const upstream = await startUpstream()
+    const center = await startCenter(upstream.port, undefined, { embedFrameAncestors: ['http://127.0.0.1:*'] })
+    closers.push(center.close)
+    await registerNode(center.port)
+    const { cookie } = await switchAndGetCookie(center.port, 'mini', { embed: true })
+
+    const embedded = await openRaw(center.port)
+    closers.push(() => new Promise<void>(resolve => { embedded.socket.destroy(); resolve() }))
+    embedded.socket.write(upgradeRequest('/h/mini/api/remote.mux?embed=1', cookie))
+    await embedded.waitFor('101 Switching Protocols')
+    expect(embedded.text()).toContain("content-security-policy: frame-ancestors 'self' http://127.0.0.1:*")
+
+    const strict = await openRaw(center.port)
+    closers.push(() => new Promise<void>(resolve => { strict.socket.destroy(); resolve() }))
+    strict.socket.write(upgradeRequest('/h/mini/api/remote.mux', cookie))
+    await strict.waitFor('101 Switching Protocols')
+    expect(strict.text().toLowerCase()).not.toContain('content-security-policy:')
+  })
+
   it('升级请求转到节点真实路径 /api/remote.mux，Cookie 与查询串原样，字节双向通', async () => {
     const upstream = await startUpstream()
     const center = await startCenter(upstream.port)

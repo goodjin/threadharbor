@@ -11,6 +11,13 @@ import { EventEmitter } from 'node:events'
 
 export { FakeClock, TEST_EPOCH_MS }
 
+/** Deterministic per-node bearer token used by the test scaffolding. */
+export function nodeToken(nodeId: string): string {
+  return `node-token-${nodeId}`
+}
+
+const DEFAULT_NODE_IDS = ['mini', 'node-a', 'node-b', 'ghost', 'n1', 'alpha', 'charlie']
+
 /** A minimal config the registry and server can share; the port window is wide and empty. */
 export function testConfig(overrides: Partial<CentralConfig> = {}): CentralConfig {
   return {
@@ -19,12 +26,13 @@ export function testConfig(overrides: Partial<CentralConfig> = {}): CentralConfi
     listenPort: 7090,
     publicHost: 'center.example.com',
     sharedToken: 'test-shared-token',
+    nodeTokens: Object.fromEntries(DEFAULT_NODE_IDS.map(id => [id, [nodeToken(id)]])),
     portBase: 19000,
     portSpan: 1000,
     ignoreNodeIds: [],
     switchGrantTtlSec: 60,
     markerTtlSec: 604800,
-    allowEmbedding: false,
+    embedFrameAncestors: [],
     cookieIsolation: false,
     ...overrides,
   }

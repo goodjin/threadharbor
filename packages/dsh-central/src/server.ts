@@ -17,7 +17,7 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { CentralConfig } from './config.ts'
-import { isValidNodeId, NodeRegistry, publicSshFacts, type NodeRecord } from './registry.ts'
+import { constantTimeEquals, isValidNodeId, NodeRegistry, publicSshFacts, type NodeRecord } from './registry.ts'
 import { probeLoopbackPort } from './tunnel.ts'
 import { renderStatusPage, statusRow, type StatusPageData } from './status-page.ts'
 import { HEARTBEAT_INTERVAL_SEC, MARKER_COOKIE_NAME, OFFLINE_AFTER_SEC, SWITCH_QUERY } from './constants.ts'
@@ -34,7 +34,7 @@ import {
 } from './switch.ts'
 import {
   BodyTooLargeError,
-  authorized,
+  bearerToken,
   isLoopback,
   parseJsonBody,
   readBody,
@@ -112,7 +112,10 @@ export class CentralServer {
     this.#config = config
     this.#registry = new NodeRegistry(config)
     this.#grants = new SwitchGrants(config.switchGrantTtlSec)
-    this.#marker = new MarkerSigner(config.sharedToken, config.markerTtlSec)
+    this.#marker = new MarkerSigner(config.markerTtlSec)
+    if (Object.values(config.nodeTokens).some(tokens => tokens.includes(config.sharedToken))) {
+      this.log('warning: sharedToken also appears in nodeTokens (rotation window); remove it once nodes use their own tokens')
+    }
   }
 
   /** The registry, so tests and the status-page renderer can read what a handler wrote. */
@@ -226,14 +229,17 @@ export class CentralServer {
    * `POST /central/v1/register`: record a node, allocating or keeping its port (§5.2).
    */
   async handleRegister(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.authorizeKnown(req, res)) return
     const body = await this.readJsonBody(req, res)
     if (body === undefined) return
-
-    if (!this.authorize(req, res)) return
 
     const fields = parseRegisterBody(body)
     if (fields === undefined) {
       sendError(res, 400, 'bad-request')
+      return
+    }
+    if (!this.authorizeNode(req, fields.nodeId)) {
+      sendError(res, 401, 'unauthorized')
       return
     }
 
@@ -260,14 +266,17 @@ export class CentralServer {
    * `POST /central/v1/heartbeat`: record the beat, then probe the tunnel (§5.3).
    */
   async handleHeartbeat(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.authorizeKnown(req, res)) return
     const body = await this.readJsonBody(req, res)
     if (body === undefined) return
-
-    if (!this.authorize(req, res)) return
 
     const fields = parseHeartbeatBody(body)
     if (fields === undefined) {
       sendError(res, 400, 'bad-request')
+      return
+    }
+    if (!this.authorizeNode(req, fields.nodeId)) {
+      sendError(res, 401, 'unauthorized')
       return
     }
 
@@ -295,7 +304,7 @@ export class CentralServer {
    * `GET /central/v1/nodes`: every registered node's public facts (§5.4).
    */
   async handleNodes(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!this.authorize(req, res)) return
+    if (!this.authorizeKnown(req, res)) return
     const now = this.now()
     const nodes: NodeListItem[] = this.publicNodes().map(record => ({
       nodeId: record.nodeId,
@@ -316,14 +325,17 @@ export class CentralServer {
    * and valid for the configured minute, nothing more.
    */
   async handleSwitch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.authorizeKnown(req, res)) return
     const body = await this.readJsonBody(req, res)
     if (body === undefined) return
-
-    if (!this.authorize(req, res)) return
 
     const fields = parseSwitchBody(body)
     if (fields === undefined) {
       sendError(res, 400, 'bad-request')
+      return
+    }
+    if (!this.authorizeSwitch(req, fields.fromNodeId)) {
+      sendError(res, 401, 'unauthorized')
       return
     }
     if (this.#registry.get(fields.toNodeId) === undefined) {
@@ -371,16 +383,18 @@ export class CentralServer {
       return
     }
 
+    const embed = this.embedRequested(route.search)
     await forwardHttp(req, res, {
       port: record.listenPort,
       nodeId: record.nodeId,
       upstreamPath: route.upstreamPath,
       search: route.search,
       publicHost: this.#config.publicHost,
-      allowEmbedding: this.#config.allowEmbedding,
+      embed,
+      embedFrameAncestors: this.#config.embedFrameAncestors,
       cookieIsolation: this.#config.cookieIsolation,
       cookie: this.#config.cookieIsolation ? upstreamCookie(browserCookie, record.nodeId) : browserCookie,
-      refresh: () => this.refreshCookie(record, browserCookie),
+      refresh: () => this.refreshCookie(record, browserCookie, embed),
       log: message => this.log(message),
     })
   }
@@ -412,16 +426,18 @@ export class CentralServer {
       return
     }
 
+    const embed = this.embedRequested(route.search)
     await forwardUpgrade(req, socket, head, {
       port: record.listenPort,
       nodeId: record.nodeId,
       upstreamPath: route.upstreamPath,
       search: route.search,
       publicHost: this.#config.publicHost,
-      allowEmbedding: this.#config.allowEmbedding,
+      embed,
+      embedFrameAncestors: this.#config.embedFrameAncestors,
       cookieIsolation: this.#config.cookieIsolation,
       cookie: this.#config.cookieIsolation ? upstreamCookie(browserCookie, record.nodeId) : browserCookie,
-      refresh: () => this.refreshCookie(record, browserCookie),
+      refresh: () => this.refreshCookie(record, browserCookie, embed),
       log: message => this.log(message),
     })
   }
@@ -444,7 +460,8 @@ export class CentralServer {
       sendText(res, 401, BAD_GRANT_MESSAGE)
       return
     }
-    const refreshed = await this.refreshCookie(record, headerString(req.headers.cookie))
+    const embed = this.embedRequested(route.search)
+    const refreshed = await this.refreshCookie(record, headerString(req.headers.cookie), embed)
     if (!refreshed.ok) {
       sendText(res, 502, '这台主机没连上')
       return
@@ -461,17 +478,22 @@ export class CentralServer {
    * Ask the node for a fresh browser cookie using the launch token in memory and
    * mint a new marker (§5.8 rule 6). Never called unless a marker was valid.
    */
-  async refreshCookie(record: NodeRecord, browserCookie: string | undefined): Promise<RefreshOutcome> {
+  async refreshCookie(record: NodeRecord, browserCookie: string | undefined, embed = false): Promise<RefreshOutcome> {
     const result = await exchangeCookie(record.listenPort, record.launchToken, this.#config.publicHost)
     if (!result.ok) return { ok: false }
     const fresh = cookieHeaderFromSetCookie(result.setCookie)
     const marker = this.#marker.sign(record.nodeId, this.now())
+    const cookieOptions = {
+      embed,
+      embedFrameAncestors: this.#config.embedFrameAncestors,
+      cookieIsolation: this.#config.cookieIsolation,
+    }
     return {
       ok: true,
       cookie: mergeCookieHeader(this.#config.cookieIsolation ? upstreamCookie(browserCookie, record.nodeId) : browserCookie, fresh),
       setCookie: [
-        ...result.setCookie.map(line => nodeSetCookie(line, record.nodeId, this.#config)),
-        this.#marker.cookie(record.nodeId, marker, this.#config.allowEmbedding),
+        ...result.setCookie.map(line => nodeSetCookie(line, record.nodeId, cookieOptions)),
+        this.#marker.cookie(record.nodeId, marker, embed),
       ],
     }
   }
@@ -485,7 +507,7 @@ export class CentralServer {
    * `GET /central/v1/status`: the JSON document behind the status page (§5.5).
    */
   async handleStatus(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!this.authorize(req, res)) return
+    if (!this.authorizeShared(req, res)) return
     const now = this.now()
     const nodes: NodeStatusItem[] = this.publicNodes().map(record => ({
       nodeId: record.nodeId,
@@ -510,7 +532,7 @@ export class CentralServer {
     // The loopback address is exempt so an operator with SSH access can open the page
     // without a token header. Check that first — `authorize` writes its own 401, so
     // testing it after the fact would leave a half-sent response on the wire.
-    if (!isLoopback(req) && !this.authorize(req, res)) {
+    if (!isLoopback(req) && !this.authorizeShared(req, res)) {
       return
     }
     const now = this.now()
@@ -561,11 +583,64 @@ export class CentralServer {
     }
   }
 
-  /** Check the bearer token, answering 401 and returning false on mismatch. */
-  authorize(req: IncomingMessage, res: ServerResponse): boolean {
-    if (authorized(req, this.#config.sharedToken)) return true
+  /** True when the request carries the observer token or any configured node token. */
+  authorizeKnown(req: IncomingMessage, res: ServerResponse): boolean {
+    const token = bearerToken(req)
+    if (token !== undefined && this.#matchesKnownToken(token)) return true
     sendError(res, 401, 'unauthorized')
     return false
+  }
+
+  /** The observer/client token only (status and HTML page; never a node token). */
+  authorizeShared(req: IncomingMessage, res: ServerResponse): boolean {
+    const token = bearerToken(req)
+    if (token !== undefined && constantTimeEquals(token, this.#config.sharedToken)) return true
+    sendError(res, 401, 'unauthorized')
+    return false
+  }
+
+  /** True when the bearer token is bound to this exact nodeId in nodeTokens. */
+  authorizeNode(req: IncomingMessage, nodeId: string): boolean {
+    const token = bearerToken(req)
+    if (token === undefined) return false
+    let allowed = false
+    for (const [id, tokens] of Object.entries(this.#config.nodeTokens)) {
+      for (const candidate of tokens) {
+        const match = constantTimeEquals(token, candidate)
+        if (id === nodeId) allowed = match || allowed
+      }
+    }
+    return allowed
+  }
+
+  /** switch: observer sharedToken is allowed; a node token must own fromNodeId. */
+  authorizeSwitch(req: IncomingMessage, fromNodeId: string): boolean {
+    const token = bearerToken(req)
+    if (token === undefined) return false
+    let allowed = constantTimeEquals(token, this.#config.sharedToken)
+    for (const [id, tokens] of Object.entries(this.#config.nodeTokens)) {
+      for (const candidate of tokens) {
+        const match = constantTimeEquals(token, candidate)
+        if (id === fromNodeId) allowed = match || allowed
+      }
+    }
+    return allowed
+  }
+
+  #matchesKnownToken(token: string): boolean {
+    let matched = constantTimeEquals(token, this.#config.sharedToken)
+    for (const tokens of Object.values(this.#config.nodeTokens)) {
+      for (const candidate of tokens) {
+        matched = constantTimeEquals(token, candidate) || matched
+      }
+    }
+    return matched
+  }
+
+  /** Embed headers/cookies apply only to requests carrying embed=1 with a non-empty whitelist. */
+  embedRequested(search: string): boolean {
+    if (this.#config.embedFrameAncestors.length === 0) return false
+    return new URLSearchParams(searchOf(search)).get('embed') === '1'
   }
 }
 

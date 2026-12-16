@@ -69,7 +69,7 @@ export type Config = {
 
 export const Config: Schema = Schema.object({
   centralBaseUrl: Schema.string().description('中心地址，只含协议、主机、端口，不含路径'),
-  sharedToken: Schema.string().description('与中心同一串共享令牌，只留在配置里'),
+  sharedToken: Schema.string().description('本节点的中心令牌（central.yml 的 nodeTokens[nodeId]；观察者填中心 sharedToken），只留在配置里'),
   nodeId: Schema.string().description('节点 id，匹配 ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
   dshPort: Schema.natural().min(1).max(65_535).description('本机 DSH 端口，与本进程启动参数一致'),
 })

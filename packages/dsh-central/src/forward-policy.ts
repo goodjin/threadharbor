@@ -42,7 +42,18 @@ export function upstreamCookie(header: string | undefined, nodeId: string): stri
   return pairs.join(';').trim() || undefined
 }
 
-type CookiePolicy = { allowEmbedding?: boolean; cookieIsolation?: boolean }
+export type CookiePolicy = {
+  /** Request-level embed mode: true only when the whitelist is non-empty and the request carries embed=1. */
+  embed?: boolean
+  /** Configured parent origins allowed to frame this response. */
+  embedFrameAncestors?: readonly string[]
+  cookieIsolation?: boolean
+}
+
+/** Embed mode is active only with a configured whitelist and an explicit embed request. */
+function embedActive(options: CookiePolicy): boolean {
+  return options.embed === true && (options.embedFrameAncestors?.length ?? 0) > 0
+}
 
 /** Keep the name/value and unrelated attributes intact, including commas in Expires. */
 function crossSiteCookie(line: string): string {
@@ -65,14 +76,37 @@ function crossSiteCookie(line: string): string {
 /** Apply the same browser-facing policy to node responses and token exchanges. */
 export function nodeSetCookie(line: string, nodeId: string, options: CookiePolicy): string {
   const cookie = options.cookieIsolation ? isolateSetCookie(line, nodeId) : line
-  return options.allowEmbedding ? crossSiteCookie(cookie) : cookie
+  return embedActive(options) ? crossSiteCookie(cookie) : cookie
 }
 
-/** Remove only frame-ancestors, including in comma-combined CSP policies. */
-function withoutFrameAncestors(csp: string): string {
-  return csp.split(',').map(policy => policy.split(';')
-    .filter(directive => !/^\s*frame-ancestors(?:\s|$)/i.test(directive))
-    .join(';')).join(',')
+/** `frame-ancestors` source list: always includes 'self', then the configured whitelist. */
+function ancestorSources(entries: readonly string[]): string {
+  const sources: string[] = ["'self'"]
+  for (const entry of entries) {
+    if (!sources.includes(entry)) sources.push(entry)
+  }
+  return sources.join(' ')
+}
+
+/** Rewrite (or add) frame-ancestors in every comma-separated policy, keeping all other directives. */
+function withFrameAncestors(csp: string, sources: string): string {
+  return csp.split(',').map(policy => {
+    const directives = policy.split(';').map(directive => directive.trim()).filter(directive => directive !== '')
+    let replaced = false
+    const next: string[] = []
+    for (const directive of directives) {
+      if (/^frame-ancestors(?:\s|$)/i.test(directive)) {
+        if (!replaced) {
+          next.push(`frame-ancestors ${sources}`)
+          replaced = true
+        }
+      } else {
+        next.push(directive)
+      }
+    }
+    if (!replaced) next.push(`frame-ancestors ${sources}`)
+    return next.join('; ')
+  }).join(', ')
 }
 
 export function nodeResponseHeaders(
@@ -80,13 +114,29 @@ export function nodeResponseHeaders(
   options: CookiePolicy & { nodeId: string },
 ): IncomingHttpHeaders {
   const result = { ...headers }
-  for (const [key, value] of Object.entries(result)) {
-    const lower = key.toLowerCase()
-    if (options.allowEmbedding && lower === 'x-frame-options') delete result[key]
-    if (options.allowEmbedding && lower === 'content-security-policy' && value !== undefined) {
-      result[key] = Array.isArray(value) ? value.map(withoutFrameAncestors) : withoutFrameAncestors(value)
+  if (embedActive(options)) {
+    for (const key of Object.keys(result)) {
+      if (key.toLowerCase() === 'x-frame-options') delete result[key]
     }
-    if ((options.allowEmbedding || options.cookieIsolation) && lower === 'set-cookie' && value !== undefined) {
+    const sources = ancestorSources(options.embedFrameAncestors ?? [])
+    const cspKeys = Object.keys(result).filter(key => key.toLowerCase() === 'content-security-policy')
+    if (cspKeys.length === 0) {
+      result['content-security-policy'] = `frame-ancestors ${sources}`
+    } else {
+      for (const key of cspKeys) {
+        const value = result[key]
+        if (value === undefined) {
+          result[key] = `frame-ancestors ${sources}`
+          continue
+        }
+        result[key] = Array.isArray(value)
+          ? value.map(entry => withFrameAncestors(entry, sources))
+          : withFrameAncestors(value, sources)
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(result)) {
+    if (key.toLowerCase() === 'set-cookie' && value !== undefined && (embedActive(options) || options.cookieIsolation)) {
       result[key] = (Array.isArray(value) ? value : [value]).map(line => nodeSetCookie(line, options.nodeId, options))
     }
   }

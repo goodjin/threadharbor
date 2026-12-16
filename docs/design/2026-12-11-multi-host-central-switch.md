@@ -199,7 +199,7 @@ ssh -R 在中心上留下的端口
 
 登记、心跳、申请切换凭据、状态页这些控制接口：
 
-- 头 `Authorization: Bearer <共享令牌>`。缺失或不等都是 `401`，正文 `{"error":"unauthorized"}`。比较要用固定时间比较。
+- 头 `Authorization: Bearer <令牌>`。`register`/`heartbeat` 只认 `central.yml` 里 `nodeTokens[body.nodeId]` 的节点令牌（支持 1–2 个令牌数组做轮换）；`switch` 认节点令牌（且必须属于 `body.fromNodeId`）或观察者 `sharedToken`；`nodes` 两者都认，`status`/状态页只认 `sharedToken`。缺失、未知或不匹配统一 `401`，正文 `{"error":"unauthorized"}`，比较用固定时间比较；认证在读取 body 之前。
 - `Content-Type: application/json`。
 - 成功与失败都带 `Cache-Control: no-store`。
 - 不在日志里打印 `Authorization`、启动令牌、切换凭据、cookie。
@@ -361,7 +361,7 @@ ssh -R 在中心上留下的端口
 1. 节点 A 在浏览器已通过本机准入后，`POST /central/v1/switch`，字段 `fromNodeId`、`toNodeId`。中心发一个 32 字节随机串，60 秒、一次有效，绑死 `toNodeId`。
 2. 浏览器只在导航 `/h/<to>/?switch=<凭据>` 时带上它。中心核销后立刻作废。
 3. 中心向 `127.0.0.1:<端口>/?token=<内存中的启动令牌>` 发 GET，请求头 `Host` 设为对外域名（配置项 `publicHost`，例如 `harbor.example.com`，不含路径）。
-4. 上游 `303` 且有 `Set-Cookie`：中心把这张 cookie 交给浏览器，并另设一张路径限定的标记 cookie：名 `th_slot`，`Path=/h/<id>/`，`HttpOnly`，`SameSite=Strict`，`Secure`。值是共享令牌的 HMAC，内容为节点 id 和到期时间。标记默认 7 天，只证明「这个浏览器做过一次合法切换」。
+4. 上游 `303` 且有 `Set-Cookie`：中心把这张 cookie 交给浏览器，并另设一张路径限定的标记 cookie：名 `th_slot`，`Path=/h/<id>/`，`HttpOnly`，`SameSite=Strict`，`Secure`。值是中心进程内随机密钥（`randomBytes(32)`，不落盘）的 HMAC，内容为节点 id 和到期时间；中心重启后旧标记失效，用户再切一次即可。标记默认 7 天，只证明「这个浏览器做过一次合法切换」。
 5. 之后的 `/h/<id>/` 请求必须带上仍未过期的 `th_slot`，中心才把 `Cookie` 转上去。没有标记：`401`，正文告诉用户回到任意一台已经打开的节点，再点一次切换。不在这里自动换票。
 6. 上游对一个**带了标记**的请求返回 `401`：中心用内存里的当前启动令牌重做第 3 步，最多一次，然后把新 cookie 和新标记交给浏览器并重放原请求。这是节点重启后的重换。标记不存在或过期，不重换。
 7. 心跳带来新的启动令牌时，只更新内存，不主动去换 cookie。等下一次 `401` 再重换，避免无请求时打节点。
@@ -391,7 +391,7 @@ ssh -R 在中心上留下的端口
 | 项 | 放哪 | 原因 |
 | --- | --- | --- |
 | 中心地址 `centralBaseUrl` | 插件组合配置（profile 里该行的 `config`，非 volatile） | 进程启动就要，且不能经设置通道进浏览器 |
-| 共享令牌 `sharedToken` | 同上 | 现有设置槽的 `data` 字典浏览器能读（`host-store.ts:14-21`）。令牌放进去就等于发给了每个打开页面的人 |
+| 共享令牌 `sharedToken` | 同上 | 现有设置槽的 `data` 字典浏览器能读（`host-store.ts:14-21`）。令牌放进去就等于发给了每个打开页面的人。节点实例这里填**本节点自己的令牌**（`central.yml` 的 `nodeTokens[nodeId]`）；观察者桌面仍填中心 `sharedToken`（客户端令牌） |
 | 节点 id `nodeId` | 同上 | 改 id 等于另一台节点，必须重启进程才重新登记 |
 | 本机 DSH 端口 `dshPort` | 同上 | 要和实际启动参数一致，连接页只读展示 |
 | 显示名 | 设置页，写入现有设置槽 | 改名不用重启。心跳带上新名字 |
@@ -409,7 +409,7 @@ ssh -R 在中心上留下的端口
   name: '@goodjin2/dsh-host-federation/central-node'
   config:
     centralBaseUrl: https://harbor.example.com
-    sharedToken: <与中心同一串>
+    sharedToken: <本节点在中心 nodeTokens 里的令牌；观察者填中心 sharedToken>
     nodeId: macbook
     dshPort: 3080
 ```
@@ -873,13 +873,31 @@ profile 覆盖层另加 `ui-sidebar` / `disabled: true`（第 7.1 节）。
 ```yaml
 listen: 127.0.0.1:7090
 publicHost: harbor.example.com
+# 观察者/客户端令牌：可看 nodes/status、申请 switch，不能 register/heartbeat
 sharedToken: <随机串>
+# 各节点自己的令牌：register/heartbeat 只认本节点这一项；轮换期可写 [旧, 新] 两个
+nodeTokens:
+  macbook: <随机串>
+  other-node: [<旧随机串>, <新随机串>]
 portBase: 19000
 portSpan: 1000
 ignoreNodeIds: []
 switchGrantTtlSec: 60
 markerTtlSec: 604800
+# 按节点 id 隔离 DSH 登录 cookie
+cookieIsolation: true
+# 允许 iframe 嵌入 /h/<id>/ 的父源白名单；仅当请求带 embed=1 时生效。空/省略 = 禁止嵌入。
+# 支持精确 origin；平台/桌面父页使用随机端口时可写回环通配端口条目：
+#   http://127.0.0.1:* / http://localhost:* / http://[::1]:*（https 同理）
+embedFrameAncestors:
+  - https://harbor.example.com
+  - http://127.0.0.1:3080
+  - http://localhost:3080
+  - http://127.0.0.1:*
+  - http://localhost:*
 ```
+
+> `allowEmbedding` 字段已移除：旧配置仍写它会在启动时报 `ConfigError`，按提示改用 `embedFrameAncestors`。
 
 文件权限 `0600`，属主是跑进程的用户。
 

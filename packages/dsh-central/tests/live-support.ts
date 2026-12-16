@@ -17,7 +17,7 @@ import {
 import type { AddressInfo } from 'node:net'
 import { CentralServer } from '../src/server.ts'
 import type { CentralConfig } from '../src/config.ts'
-import { testConfig } from './helpers.ts'
+import { nodeToken, testConfig } from './helpers.ts'
 
 /** The shared token the tests configure and send. */
 export const TOKEN = 'test-shared-token'
@@ -67,14 +67,19 @@ export function call(
   })
 }
 
-/** A JSON POST with the bearer token. */
-export function control(port: number, path: string, payload: unknown): Promise<Reply> {
+/** A JSON POST with an explicit bearer token. */
+export function controlAs(port: number, token: string, path: string, payload: unknown): Promise<Reply> {
   const body = JSON.stringify(payload)
   return call(port, 'POST', path, {
-    authorization: `Bearer ${TOKEN}`,
+    authorization: `Bearer ${token}`,
     'content-type': 'application/json',
     'content-length': String(Buffer.byteLength(body)),
   }, body)
+}
+
+/** A JSON POST with the observer shared token. */
+export function control(port: number, path: string, payload: unknown): Promise<Reply> {
+  return controlAs(port, TOKEN, path, payload)
 }
 
 /** A fake node DSH: one HTTP server that records every request and calls the handler. */
@@ -129,7 +134,8 @@ export async function registerNode(
 ): Promise<number> {
   const nodeId = options.nodeId ?? 'mini'
   const launchToken = options.launchToken ?? 'launch-token-mini'
-  const reply = await control(centerPort, '/central/v1/register', {
+  const token = nodeToken(nodeId)
+  const reply = await controlAs(centerPort, token, '/central/v1/register', {
     nodeId,
     title: '迷你',
     dshPort: 52193,
@@ -139,7 +145,7 @@ export async function registerNode(
   if (reply.status !== 200) throw new Error(`register failed: ${reply.status} ${reply.body}`)
   const listenPort = (JSON.parse(reply.body) as { listenPort: number }).listenPort
   if (options.heartbeat !== false) {
-    const beat = await control(centerPort, '/central/v1/heartbeat', { nodeId })
+    const beat = await controlAs(centerPort, token, '/central/v1/heartbeat', { nodeId })
     if (beat.status !== 200) throw new Error(`heartbeat failed: ${beat.status} ${beat.body}`)
   }
   return listenPort
@@ -175,11 +181,14 @@ export function cookieHeaderFrom(reply: Reply, markerName = 'th_slot'): string {
 }
 
 /** Run the whole first-switch flow and return the `Cookie` header it yields. */
-export async function switchAndGetCookie(centerPort: number, nodeId: string): Promise<{ cookie: string; reply: Reply }> {
+export async function switchAndGetCookie(
+  centerPort: number,
+  nodeId: string,
+  options: { embed?: boolean } = {},
+): Promise<{ cookie: string; reply: Reply }> {
   const granted = await requestSwitch(centerPort, nodeId)
-  const reply = await call(centerPort, 'GET', `/h/${nodeId}/?switch=${encodeURIComponent(granted.grant)}`, {
-    host: PUBLIC_HOST,
-  })
+  const query = `/h/${nodeId}/?switch=${encodeURIComponent(granted.grant)}${options.embed === true ? '&embed=1' : ''}`
+  const reply = await call(centerPort, 'GET', query, { host: PUBLIC_HOST })
   return { cookie: cookieHeaderFrom(reply), reply }
 }
 

@@ -7,6 +7,7 @@
  * accepted for a different node.
  */
 
+import { createHmac } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
   cookieHeaderFromSetCookie,
@@ -49,7 +50,7 @@ describe('SwitchGrants', () => {
 })
 
 describe('MarkerSigner', () => {
-  const signer = new MarkerSigner('shared-token', 604800)
+  const signer = new MarkerSigner(604800)
 
   it('本进程签出的标记能通过校验', () => {
     const value = signer.sign('mini', NOW)
@@ -65,14 +66,25 @@ describe('MarkerSigner', () => {
     expect(signer.verify(undefined, 'mini', NOW)).toBe(false)
   })
 
-  it('别的密钥签的标记不通过', () => {
-    const other = new MarkerSigner('another-token', 604800)
+  it('两个实例（模拟进程重启）互不认对方标记', () => {
+    const other = new MarkerSigner(604800)
     expect(signer.verify(other.sign('mini', NOW), 'mini', NOW)).toBe(false)
+    expect(other.verify(signer.sign('mini', NOW), 'mini', NOW)).toBe(false)
   })
 
-  it('cookie 行路径限定到 /h/<id>/，HttpOnly、Strict、Secure、7 天', () => {
+  it('旧的 sharedToken 当 HMAC key 伪造的标记被拒绝', () => {
+    const body = Buffer.from(JSON.stringify({ nodeId: 'mini', expiresAt: NOW + 60_000 }), 'utf8').toString('base64url')
+    const sig = createHmac('sha256', 'shared-token').update(body).digest('base64url')
+    expect(signer.verify(`v1.${body}.${sig}`, 'mini', NOW)).toBe(false)
+  })
+
+  it('cookie 行路径限定到 /h/<id>/，HttpOnly、Strict、Secure、7 天；embed 时 SameSite=None', () => {
     const line = signer.cookie('mini', 'v1.x.y')
     expect(line).toBe('th_slot=v1.x.y; Path=/h/mini/; Max-Age=604800; HttpOnly; SameSite=Strict; Secure')
+    expect(signer.cookie('mini', 'v1.x.y', true))
+      .toBe('th_slot=v1.x.y; Path=/h/mini/; Max-Age=604800; HttpOnly; SameSite=None; Secure')
+    expect(signer.cookie('mini', 'v1.x.y', false))
+      .toBe('th_slot=v1.x.y; Path=/h/mini/; Max-Age=604800; HttpOnly; SameSite=Strict; Secure')
   })
 })
 

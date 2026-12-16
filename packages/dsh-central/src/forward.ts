@@ -61,7 +61,9 @@ export type ForwardOptions = {
   /** The node's tunnel port on the center's loopback. */
   readonly port: number
   readonly nodeId: string
-  readonly allowEmbedding?: boolean
+  /** Request-level embed mode: whitelist non-empty and the request carried embed=1. */
+  readonly embed?: boolean
+  readonly embedFrameAncestors?: readonly string[]
   readonly cookieIsolation?: boolean
   readonly upstreamPath: string
   readonly search: string
@@ -172,7 +174,7 @@ export async function forwardUpgrade(
             writeRawResponse(socket, 502, '这台主机没连上')
             return
           }
-          if (options.cookieIsolation) lastRefreshSetCookie = refreshed.setCookie
+          if (options.cookieIsolation || options.embed) lastRefreshSetCookie = refreshed.setCookie
           options.log(`node ${options.nodeId}: upgrade 401, replayed once with a fresh cookie`)
           void attempt(refreshed.cookie, true)
         })
