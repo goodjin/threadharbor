@@ -206,8 +206,19 @@ describe('configuration', () => {
     writeFileSync(path, `publicHost: center.example.com\nsharedToken: test-only\n${extra}`)
     return loadConfig(path)
   }
-  it('defaults nodeTokens and embedFrameAncestors to empty and cookieIsolation to false', () => {
-    expect(config('')).toMatchObject({ nodeTokens: {}, embedFrameAncestors: [], cookieIsolation: false })
+  it('defaults nodeTokens and embedFrameAncestors to empty, cookieIsolation to false, portStateFile next to config', () => {
+    expect(config('')).toMatchObject({
+      nodeTokens: {},
+      embedFrameAncestors: [],
+      cookieIsolation: false,
+      portStateFile: join(directory, 'central-ports.json'),
+    })
+  })
+  it('accepts explicit portStateFile (resolved against config directory) and rejects empty/non-string', () => {
+    expect(config('portStateFile: state/ports.json').portStateFile).toBe(join(directory, 'state/ports.json'))
+    expect(config('portStateFile: /var/lib/threadharbor/ports.json').portStateFile).toBe('/var/lib/threadharbor/ports.json')
+    expect(() => config('portStateFile: ""')).toThrow('portStateFile')
+    expect(() => config('portStateFile: 3')).toThrow('portStateFile')
   })
   it('parses nodeTokens (single token or 1–2 array) and normalizes embedFrameAncestors', () => {
     const parsed = config([

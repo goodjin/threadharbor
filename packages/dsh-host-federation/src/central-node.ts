@@ -171,7 +171,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   const intervalMs = deps.intervalMs ?? CENTRAL_HEARTBEAT_INTERVAL_MS
 
   let running = false
-  let timer: ReturnType<typeof setInterval> | undefined
+  let active = false
+  let timer: ReturnType<typeof setTimeout> | undefined
   let listenPort: number | undefined
   let tunnelUp: boolean | null = null
   let registeredToken: string | undefined
@@ -310,23 +311,24 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     success(`registered with center as ${config.nodeId}, listen port ${String(port)}`)
   }
 
-  async function heartbeat(token: string): Promise<void> {
+  /** Returns true when the center forgot this node and the caller should register now. */
+  async function heartbeat(token: string): Promise<boolean> {
     const body: Record<string, unknown> = { nodeId: config.nodeId }
     if (token !== registeredToken) body['launchToken'] = token
     const reply = await central('POST', CENTRAL_HEARTBEAT_PATH, body)
     if (!reply.ok) {
       if (reply.status === 404) {
-        // 中心重启后内存里没有这个 id；下一轮重新登记。启动令牌只在登记时送。
+        // 中心重启后内存里没有这个 id；本轮立刻重新登记，启动令牌只在登记时送。
         listenPort = undefined
         registrationError = 'unknown-node'
-        success('heartbeat says unknown-node — will register again')
-        return
+        success('heartbeat says unknown-node — registering again now')
+        return true
       }
       const code = errorCodeOf(reply)
       registrationError = code
       // 心跳失败不改 tunnelUp：设计 §8.5 不给「中心不可达」猜成 false。
       failure(`heartbeat failed: ${code}`)
-      return
+      return false
     }
     const value = isRecord(reply.value) ? reply.value : {}
     if (typeof value['listenPort'] === 'number') listenPort = value['listenPort']
@@ -335,6 +337,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     registeredToken = token
     registrationError = undefined
     if (lastLoggedFailure !== undefined) success('heartbeat recovered')
+    return false
   }
 
   async function tick(): Promise<void> {
@@ -369,8 +372,9 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       }
       if (listenPort === undefined || titleOf(doc) !== registeredTitle) {
         await register(token, doc)
-      } else {
-        await heartbeat(token)
+      } else if (await heartbeat(token)) {
+        // 同一 tick 只补一次 register，避免中心异常时形成重试风暴。
+        await register(token, doc)
       }
     } catch (error) {
       failure(`tick failed: ${messageOf(error)}`)
@@ -379,15 +383,29 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     }
   }
 
+  function scheduleNext(): void {
+    if (!active) return
+    // Slight jitter so nodes do not heartbeat in lockstep after a center restart.
+    const spread = Math.min(intervalMs * 0.2, 5_000)
+    const jitter = Math.round((Math.random() - 0.5) * spread)
+    timer = setTimeout(() => {
+      timer = undefined
+      if (!active) return
+      void tick().finally(() => { scheduleNext() })
+    }, Math.max(1, intervalMs + jitter))
+  }
+
   function start(): () => void {
+    active = true
     void tick()
-    timer = setInterval(() => { void tick() }, intervalMs)
+    scheduleNext()
     return stop
   }
 
   function stop(): void {
+    active = false
     if (timer !== undefined) {
-      clearInterval(timer)
+      clearTimeout(timer)
       timer = undefined
     }
   }

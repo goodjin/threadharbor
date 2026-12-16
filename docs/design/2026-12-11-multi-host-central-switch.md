@@ -884,6 +884,8 @@ portSpan: 1000
 ignoreNodeIds: []
 switchGrantTtlSec: 60
 markerTtlSec: 604800
+# 可省略：默认同目录 central-ports.json；记录 nodeId→listenPort，中心重启后同 nodeId 复用端口
+portStateFile: /var/lib/threadharbor/central-ports.json
 # 按节点 id 隔离 DSH 登录 cookie
 cookieIsolation: true
 # 允许 iframe 嵌入 /h/<id>/ 的父源白名单；仅当请求带 embed=1 时生效。空/省略 = 禁止嵌入。

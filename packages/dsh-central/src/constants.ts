@@ -16,8 +16,8 @@ export const OFFLINE_AFTER_SEC = 90
 /** Milliseconds form of {@link OFFLINE_AFTER_SEC}. */
 export const OFFLINE_AFTER_MS = OFFLINE_AFTER_SEC * 1000
 
-/** How long the tunnel probe waits for the loopback port to accept (§5.3). */
-export const TUNNEL_PROBE_TIMEOUT_MS = 500
+/** How long the tunnel HTTP probe waits for a response before judging the tunnel down (§5.3). */
+export const TUNNEL_PROBE_TIMEOUT_MS = 1500
 
 /** Body cap for the control endpoints (§5.2). */
 export const MAX_BODY_BYTES = 8 * 1024

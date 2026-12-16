@@ -133,7 +133,8 @@
   box-shadow: inset 2px 0 0 var(--dsw-alias-state-business-primary, #4d6bfe);
 }
 
-.item[data-offline='true'] .itemName {
+.item[data-offline='true'] .itemName,
+.item[data-tunnel-down='true'] .itemName {
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -151,6 +152,13 @@
 .offlineText {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.tunnelDownText {
+  flex: none;
+  color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-label-tertiary));
   font-size: 12px;
   line-height: 16px;
 }

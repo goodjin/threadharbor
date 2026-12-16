@@ -14,11 +14,13 @@
  * carries neither a valid marker nor a fresh switch grant never reaches a node.
  */
 
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http'
 import type { Duplex } from 'node:stream'
 import type { CentralConfig } from './config.ts'
 import { constantTimeEquals, isValidNodeId, NodeRegistry, publicSshFacts, type NodeRecord } from './registry.ts'
-import { probeLoopbackPort } from './tunnel.ts'
+import { probeLoopbackPort, probePortFree } from './tunnel.ts'
 import { renderStatusPage, statusRow, type StatusPageData } from './status-page.ts'
 import { HEARTBEAT_INTERVAL_SEC, MARKER_COOKIE_NAME, OFFLINE_AFTER_SEC, SWITCH_QUERY } from './constants.ts'
 import { nodeSetCookie, upstreamCookie } from './forward-policy.ts'
@@ -99,18 +101,29 @@ type StatusMeta = {
  * The center server: owns the registry and the listening socket, and routes
  * requests to the handlers below. One per process.
  */
+export type CentralServerOptions = {
+  /** Override for the OS port-occupancy check; defaults to a real loopback bind probe. */
+  readonly portFree?: (port: number) => Promise<boolean>
+  /** Override for the tunnel HTTP probe; defaults to a real GET to the loopback port. */
+  readonly tunnelProbe?: (port: number) => Promise<boolean>
+}
+
 export class CentralServer {
   readonly #config: CentralConfig
   readonly #registry: NodeRegistry
   readonly #grants: SwitchGrants
   readonly #marker: MarkerSigner
+  readonly #portFree: (port: number) => Promise<boolean>
+  readonly #tunnelProbe: (port: number) => Promise<boolean>
   #http: Server | undefined
   /** Upgraded sockets, so shutdown can end them instead of waiting for a browser to leave (§5.7). */
   readonly #upgrades = new Set<Duplex>()
 
-  constructor(config: CentralConfig) {
+  constructor(config: CentralConfig, options: CentralServerOptions = {}) {
     this.#config = config
-    this.#registry = new NodeRegistry(config)
+    this.#portFree = options.portFree ?? probePortFree
+    this.#tunnelProbe = options.tunnelProbe ?? probeLoopbackPort
+    this.#registry = new NodeRegistry(config, this.readPortState())
     this.#grants = new SwitchGrants(config.switchGrantTtlSec)
     this.#marker = new MarkerSigner(config.markerTtlSec)
     if (Object.values(config.nodeTokens).some(tokens => tokens.includes(config.sharedToken))) {
@@ -243,8 +256,22 @@ export class CentralServer {
       return
     }
 
-    const outcome = this.#registry.register(fields.nodeId, fields.registration, this.now())
+    let forcedPort: number | undefined
+    if (this.#registry.get(fields.nodeId) === undefined) {
+      for (const candidate of this.#registry.candidatePorts(fields.nodeId)) {
+        if (await this.#portFree(candidate)) {
+          forcedPort = candidate
+          break
+        }
+      }
+      if (forcedPort === undefined) {
+        sendError(res, 409, 'port-exhausted')
+        return
+      }
+    }
+    const outcome = this.#registry.register(fields.nodeId, fields.registration, this.now(), forcedPort)
     if (outcome.kind === 'ignored') {
+      this.persistPortState()
       sendError(res, 403, 'ignored')
       return
     }
@@ -252,6 +279,7 @@ export class CentralServer {
       sendError(res, 409, 'port-exhausted')
       return
     }
+    this.persistPortState()
 
     sendJson(res, 200, {
       nodeId: outcome.record.nodeId,
@@ -289,7 +317,7 @@ export class CentralServer {
 
     // Probe after the beat is written, so a probe timeout can never hold the
     // registry's view of "online" hostage.
-    const tunnelUp = await probeLoopbackPort(record.listenPort)
+    const tunnelUp = await this.#tunnelProbe(record.listenPort)
     this.#registry.recordProbe(fields.nodeId, tunnelUp)
 
     sendJson(res, 200, {
@@ -580,6 +608,40 @@ export class CentralServer {
     } catch {
       sendError(res, 400, 'bad-request')
       return undefined
+    }
+  }
+
+  /** Read the persisted nodeId → listenPort map; missing/corrupt file means an empty map. */
+  readPortState(): Record<string, number> {
+    const file = this.#config.portStateFile
+    if (file === undefined) return {}
+    let raw: unknown
+    try {
+      raw = JSON.parse(readFileSync(file, 'utf8'))
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') this.log(`port state unreadable (${file}): ${error instanceof Error ? error.message : String(error)}`)
+      return {}
+    }
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+    const saved: Record<string, number> = {}
+    for (const [nodeId, port] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof port === 'number' && Number.isInteger(port)) saved[nodeId] = port
+    }
+    return saved
+  }
+
+  /** Best-effort atomic write of the port map; a failure never breaks registration. */
+  persistPortState(): void {
+    const file = this.#config.portStateFile
+    if (file === undefined) return
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      const temp = `${file}.tmp-${process.pid}`
+      writeFileSync(temp, `${JSON.stringify(this.#registry.portAssignments(), null, 2)}\n`, { mode: 0o600 })
+      renameSync(temp, file)
+    } catch (error) {
+      this.log(`port state not saved (${file}): ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 

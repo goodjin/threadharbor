@@ -9,6 +9,9 @@
  * replaced by a stub on the prototype.
  */
 
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CentralServer } from '../src/server.ts'
 import { OFFLINE_AFTER_SEC } from '../src/constants.ts'
@@ -17,7 +20,11 @@ import { asJson, bearer, clockAt, dispatch, nodeToken, registerBody, testConfig 
 // The tunnel probe is the only external dependency; replace the whole module so
 // heartbeat tests never open a real socket.
 const probeMock = vi.fn<(port: number) => Promise<boolean>>()
-vi.mock('../src/tunnel.ts', () => ({ probeLoopbackPort: (port: number) => probeMock(port) }))
+const portFreeMock = vi.fn<(port: number) => Promise<boolean>>()
+vi.mock('../src/tunnel.ts', () => ({
+  probeLoopbackPort: (port: number) => probeMock(port),
+  probePortFree: (port: number) => portFreeMock(port),
+}))
 
 /** The shared token the fake requests carry. */
 const TOKEN = 'test-shared-token'
@@ -37,6 +44,8 @@ function stubProbe(up: boolean): void {
 
 beforeEach(() => {
   probeMock.mockReset()
+  portFreeMock.mockReset()
+  portFreeMock.mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -188,5 +197,72 @@ describe('令牌不泄露', () => {
       const res = await dispatch(server, 'GET', path, undefined, bearer(TOKEN))
       expect(res.body).not.toContain(TOKEN)
     }
+  })
+})
+
+describe('端口分配：避让 OS 占用与持久化', () => {
+  it('跳过 OS 已占用的候选端口，选下一个可用端口', async () => {
+    const { server } = serverWithProbe({ portBase: 19000, portSpan: 2 })
+    stubProbe(false)
+    const candidates = server.registry.candidatePorts('n1')
+    expect(candidates).toHaveLength(2)
+    portFreeMock.mockImplementation(async port => port !== candidates[0])
+    const res = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    expect(res.status).toBe(200)
+    expect(asJson(res).listenPort).toBe(candidates[1])
+    expect(portFreeMock.mock.calls.map(call => call[0])).toEqual([candidates[0], candidates[1]])
+  })
+
+  it('全部候选被 OS 占用时回 409 port-exhausted', async () => {
+    const { server } = serverWithProbe({ portBase: 19000, portSpan: 2 })
+    portFreeMock.mockResolvedValue(false)
+    const res = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    expect(res.status).toBe(409)
+    expect(asJson(res)).toEqual({ error: 'port-exhausted' })
+  })
+
+  it('已存在节点重新登记不再探测 OS 端口，保留原端口', async () => {
+    const { server } = serverWithProbe({ portBase: 19000, portSpan: 3 })
+    stubProbe(false)
+    const first = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    const port = asJson(first).listenPort
+    portFreeMock.mockClear()
+    const again = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    expect(again.status).toBe(200)
+    expect(asJson(again).listenPort).toBe(port)
+    expect(portFreeMock).not.toHaveBeenCalled()
+  })
+
+  it('portStateFile 持久化 nodeId→port，中心重启后同 nodeId 复用原端口', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'central-ports-'))
+    const file = join(dir, 'central-ports.json')
+    writeFileSync(file, JSON.stringify({ n1: 19002 }))
+    stubProbe(false)
+    const first = serverWithProbe({ portStateFile: file, portBase: 19000, portSpan: 5 })
+    const res1 = await dispatch(first.server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    expect(res1.status).toBe(200)
+    expect(asJson(res1).listenPort).toBe(19002)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ n1: 19002 })
+
+    const second = serverWithProbe({ portStateFile: file, portBase: 19000, portSpan: 5 })
+    const res2 = await dispatch(second.server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    expect(res2.status).toBe(200)
+    expect(asJson(res2).listenPort).toBe(19002)
+  })
+
+  it('状态文件缺失或损坏时兼容启动并在登记后重写', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'central-ports-'))
+    const file = join(dir, 'missing', 'state.json')
+    stubProbe(false)
+    const missing = serverWithProbe({ portStateFile: file })
+    const ok = await dispatch(missing.server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    expect(ok.status).toBe(200)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ n1: asJson(ok).listenPort })
+
+    writeFileSync(file, '{not-json')
+    const corrupt = serverWithProbe({ portStateFile: file })
+    const again = await dispatch(corrupt.server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    expect(again.status).toBe(200)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ n1: asJson(again).listenPort })
   })
 })

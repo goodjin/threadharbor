@@ -21,7 +21,7 @@ import {
 } from './helpers.ts'
 
 const probeMock = vi.fn<(port: number) => Promise<boolean>>()
-vi.mock('../src/tunnel.ts', () => ({ probeLoopbackPort: (port: number) => probeMock(port) }))
+vi.mock('../src/tunnel.ts', () => ({ probeLoopbackPort: (port: number) => probeMock(port), probePortFree: async () => true }))
 
 const SHARED = 'observer-shared-token'
 

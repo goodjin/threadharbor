@@ -164,6 +164,36 @@ describe('主机行：列表与当前页标记', () => {
     await unmount(root)
   })
 
+  it('online 为真但 tunnelUp 为假：行内标「隧道未通」，点击只提示、不发切换请求', async () => {
+    const body = {
+      pageNodeId: 'alpha',
+      nodes: [
+        { nodeId: 'alpha', title: 'alpha', online: true, tunnelUp: true, lastHeartbeatAt: 1 },
+        { nodeId: 'beta', title: 'gpu-server-01', online: true, tunnelUp: false, lastHeartbeatAt: 2 },
+      ],
+    }
+    const handler: Handler = (url) => {
+      if (url === CENTRAL_NODES_PATH) return reply(body)
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root, calls } = await mount({ handler })
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+
+    const beta = rows(container).find(row => text(row).includes('gpu-server-01'))!
+    expect(beta.getAttribute('data-tunnel-down')).toBe('true')
+    expect(beta.getAttribute('data-offline')).toBeNull()
+    expect(text(beta)).toContain(t('hostRow.tunnelDown'))
+    expect(text(beta)).not.toContain(t('hostRow.offline'))
+
+    act(() => { beta.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+    expect(calls.some(call => call.url === CENTRAL_SWITCH_PATH)).toBe(false)
+    expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.tunnelDownNotice', { title: 'gpu-server-01' }))
+    expect(document.querySelector('iframe')).toBeNull()
+    await unmount(root)
+  })
+
   it('离线行不可切换：点了只给提示，不发切换请求', async () => {
     const { container, root, calls } = await mount({ handler: () => reply(NODES_BODY) })
     click(container, `[aria-label="${t('hostRow.label')}"]`)
@@ -329,7 +359,7 @@ function switchHandler(): Handler {
   let grant = 0
   return (url, init) => {
     if (url === CENTRAL_NODES_PATH) return reply({
-      ...NODES_BODY, nodes: NODES_BODY.nodes.map(node => ({ ...node, online: true })),
+      ...NODES_BODY, nodes: NODES_BODY.nodes.map(node => ({ ...node, online: true, tunnelUp: true })),
     })
     const { nodeId } = JSON.parse(String(init?.body))
     return reply({ path: `/h/${nodeId}/?switch=${++grant}` })

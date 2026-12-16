@@ -34,6 +34,8 @@ type Seen = {
 type Central = {
   readonly origin: string
   readonly seen: Seen[]
+  /** Simulate a center restart losing its in-memory registry. */
+  forget(): void
   close(): Promise<void>
 }
 
@@ -125,6 +127,7 @@ async function createCentral(options: {
   return {
     origin: `http://127.0.0.1:${String(address.port)}`,
     seen,
+    forget: () => { registered = false },
     close: () => new Promise<void>(resolve => { server.close(() => { resolve() }) }),
   }
 }
@@ -923,6 +926,37 @@ describe('节点改名', () => {
       }
     }
     await central.close()
+  })
+
+  it('心跳遇 404 时在同一 tick 立即重新登记一次，不等下一轮', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      await runtime.tick()
+      expect(central.seen.filter(entry => entry.path === '/central/v1/register')).toHaveLength(1)
+      expect(central.seen.filter(entry => entry.path === '/central/v1/heartbeat')).toHaveLength(1)
+
+      central.forget()
+      const before = central.seen.length
+      await runtime.tick()
+      expect(central.seen.slice(before).map(entry => entry.path)).toEqual([
+        '/central/v1/heartbeat',
+        '/central/v1/register',
+      ])
+      expect(central.seen.filter(entry => entry.path === '/central/v1/register')).toHaveLength(2)
+      expect(runtime.state().listenPort).toBe(19_000)
+      expect(runtime.state().registrationError).toBeUndefined()
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
   })
 
   it('设置里的名称在外部改掉后，下一轮 tick 也会重新登记新名字', async () => {

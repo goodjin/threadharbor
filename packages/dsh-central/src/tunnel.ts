@@ -1,48 +1,70 @@
 /**
- * The tunnel probe (§5.3).
+ * The tunnel probe (§5.3) and the port-allocation occupancy check.
  *
- * After recording a heartbeat the center opens a TCP connection to
+ * After recording a heartbeat the center sends a real HTTP GET to
  * `127.0.0.1:<listenPort>` — the port the node's `-R` tunnel forwards to — and
- * closes it again immediately. A connection that is accepted means the node's
- * `sshd` is there and forwarding; a refusal or a timeout means it is not. A failed
- * probe never changes a node's online state: online-ness is the heartbeat's job
- * alone (§5.3), so this only fills in the `tunnelUp` field.
+ * treats any HTTP response (401, 303, 404, …) as proof that the tunnel reaches an
+ * HTTP server. A bare TCP accept is not enough: an orphan sshd listener accepts
+ * and then hangs or closes without ever answering HTTP. A failed probe never
+ * changes a node's online state: online-ness is the heartbeat's job alone (§5.3),
+ * so this only fills in `tunnelUp`.
  */
 
-import { connect } from 'node:net'
+import { request } from 'node:http'
+import { createServer } from 'node:net'
+import { TUNNEL_PROBE_TIMEOUT_MS } from './constants.ts'
 
-/** How long to wait for the tunnel port to accept a connection. §5.3 fixes 500 ms. */
-export const TUNNEL_PROBE_TIMEOUT_MS = 500
-
-/** A probe that never completes must not hold the socket open forever. */
-const PROBE_HARD_TIMEOUT_MS = 5_000
+export { TUNNEL_PROBE_TIMEOUT_MS }
 
 /**
- * Probe one loopback port. Resolves true when the connection was accepted, false
- * on refusal, timeout, or any socket error. Never rejects.
- *
- * @param port loopback port to connect to
- * @param timeoutMs how long to wait for an acceptance before giving up
+ * Probe one loopback HTTP port. Resolves true when any HTTP response arrives,
+ * false on connection refusal, timeout, or an upstream that accepts but never
+ * answers. Never rejects.
  */
 export function probeLoopbackPort(port: number, timeoutMs: number = TUNNEL_PROBE_TIMEOUT_MS): Promise<boolean> {
   return new Promise(resolve => {
     let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (up: boolean): void => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
-      socket.end()
-      socket.destroy()
+      if (timer !== undefined) clearTimeout(timer)
+      req.destroy()
       resolve(up)
     }
+    const req = request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: '/',
+      headers: { accept: '*/*', connection: 'close' },
+    }, response => {
+      response.resume()
+      finish(true)
+    })
+    req.on('error', () => finish(false))
+    timer = setTimeout(() => finish(false), timeoutMs)
+    req.end()
+  })
+}
 
-    const socket = connect({ host: '127.0.0.1', port })
-    socket.once('connect', () => finish(true))
-    socket.once('error', () => finish(false))
-
-    const timer = setTimeout(() => finish(false), timeoutMs)
-    // A half-open socket (accept never arrives) would otherwise linger in the
-    // registry's probe chain.
-    setTimeout(() => finish(false), PROBE_HARD_TIMEOUT_MS).unref()
+/**
+ * True when `127.0.0.1:port` can be bound right now. Used before handing a port
+ * to a node so the center does not allocate an OS-occupied port (another sshd,
+ * a stale tunnel, or an unrelated local service).
+ */
+export function probePortFree(port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    let settled = false
+    const finish = (free: boolean): void => {
+      if (settled) return
+      settled = true
+      resolve(free)
+    }
+    const server = createServer()
+    server.once('error', () => finish(false))
+    server.listen({ host: '127.0.0.1', port, exclusive: true }, () => {
+      server.close(() => finish(true))
+    })
   })
 }

@@ -266,6 +266,10 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
       setNotice(t('hostRow.offlineNotice', { title: displayName(node) }))
       return
     }
+    if (node !== undefined && node.online === true && !node.tunnelUp) {
+      setNotice(t('hostRow.tunnelDownNotice', { title: displayName(node) }))
+      return
+    }
     const controller = new AbortController()
     request.current = controller
     const timeout = window.setTimeout(() => {
@@ -412,6 +416,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
           {rows.map((node) => {
             const isCurrent = node.nodeId === currentId
             const offline = node.online === false
+            const tunnelDown = node.online === true && !node.tunnelUp
             return (
               <button
                 key={node.nodeId}
@@ -420,6 +425,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
                 aria-current={isCurrent ? 'true' : undefined}
                 data-current={isCurrent ? 'true' : undefined}
                 data-offline={offline ? 'true' : undefined}
+                data-tunnel-down={tunnelDown ? 'true' : undefined}
                 onClick={() => { void switchTo(node.nodeId) }}
               >
                 <span
@@ -429,6 +435,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
                 />
                 <span className={css.itemName}>{displayName(node)}</span>
                 {offline && <span className={css.offlineText}>{t('hostRow.offline')}</span>}
+                {tunnelDown && <span className={css.tunnelDownText}>{t('hostRow.tunnelDown')}</span>}
                 {node.nodeId === localId && node.online !== null && <span className={css.selfTag}>{t('hostRow.selfTag')}</span>}
               </button>
             )

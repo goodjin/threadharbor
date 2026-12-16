@@ -115,7 +115,12 @@ export async function startCenter(
   clock?: { now(): number; advance(ms: number): void },
   overrides: Partial<CentralConfig> = {},
 ): Promise<{ readonly server: CentralServer; readonly port: number; readonly close: () => Promise<void> }> {
-  const server = new CentralServer(testConfig({ listenPort: 0, portBase: upstreamPort, portSpan: 1, ...overrides }))
+  const server = new CentralServer(testConfig({ listenPort: 0, portBase: upstreamPort, portSpan: 1, ...overrides }), {
+    portFree: async () => true,
+    // The fake upstream shares the node's listen port, so the real bind probe
+    // would see it occupied and the real HTTP probe would appear in `seen`.
+    tunnelProbe: async () => true,
+  })
   if (clock !== undefined) server.now = () => clock.now()
   await server.listen()
   const port = server.listeningPort

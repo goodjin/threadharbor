@@ -127,10 +127,50 @@ export class NodeRegistry {
   readonly #records = new Map<string, NodeRecord>()
   /** port → nodeId, so "is this port taken" is a lookup rather than a scan. */
   readonly #ports = new Map<number, string>()
+  /** nodeId → persisted/assigned listen port, kept in the state file across restarts. */
+  readonly #preferred = new Map<string, number>()
   readonly #config: CentralConfig
 
-  constructor(config: CentralConfig) {
+  constructor(config: CentralConfig, savedPorts: Readonly<Record<string, number>> = {}) {
     this.#config = config
+    const used = new Set<number>()
+    for (const [nodeId, port] of Object.entries(savedPorts)) {
+      if (!isValidNodeId(nodeId)) continue
+      if (!Number.isInteger(port) || !this.#inWindow(port)) continue
+      if (used.has(port)) continue
+      used.add(port)
+      this.#preferred.set(nodeId, port)
+    }
+  }
+
+  /** Current nodeId → listenPort mappings, persisted by the server to `portStateFile`. */
+  portAssignments(): Record<string, number> {
+    return Object.fromEntries([...this.#preferred.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)))
+  }
+
+  /** Every candidate port for a node, in preference order, before any OS occupancy check. */
+  candidatePorts(nodeId: string): number[] {
+    const { portBase, portSpan } = this.#config
+    const reservedByOthers = new Set<number>()
+    for (const [id, port] of this.#preferred) {
+      if (id !== nodeId) reservedByOthers.add(port)
+    }
+    const available = (port: number): boolean =>
+      this.#inWindow(port) && !this.#ports.has(port) && !reservedByOthers.has(port)
+    const candidates: number[] = []
+    const preferred = this.#preferred.get(nodeId)
+    if (preferred !== undefined && available(preferred)) candidates.push(preferred)
+    const start = fnv1a32(nodeId) % portSpan
+    for (let offset = 0; offset < portSpan; offset += 1) {
+      const port = portBase + ((start + offset) % portSpan)
+      if (preferred !== undefined && port === preferred) continue
+      if (available(port)) candidates.push(port)
+    }
+    return candidates
+  }
+
+  #inWindow(port: number): boolean {
+    return Number.isInteger(port) && port >= this.#config.portBase && port < this.#config.portBase + this.#config.portSpan
   }
 
   /** Ids the operator asked this process to refuse. */
@@ -166,7 +206,7 @@ export class NodeRegistry {
    * dropped — including any record and port it used to hold — so that port can go
    * to somebody else.
    */
-  register(nodeId: string, registration: NodeRegistration, now: number): RegistrationOutcome {
+  register(nodeId: string, registration: NodeRegistration, now: number, forcedPort?: number): RegistrationOutcome {
     if (this.isIgnored(nodeId)) {
       this.forget(nodeId)
       return { kind: 'ignored' }
@@ -186,12 +226,15 @@ export class NodeRegistry {
       return { kind: 'registered', record }
     }
 
-    const listenPort = this.#allocatePort(nodeId)
+    const listenPort = forcedPort !== undefined && this.#inWindow(forcedPort) && !this.#ports.has(forcedPort)
+      ? forcedPort
+      : this.#allocatePort(nodeId)
     if (listenPort === undefined) return { kind: 'port-exhausted' }
 
     const record: NodeRecord = { ...registration, nodeId, listenPort, registeredAt: now, tunnelUp: false }
     this.#records.set(nodeId, record)
     this.#ports.set(listenPort, nodeId)
+    this.#preferred.set(nodeId, listenPort)
     return { kind: 'registered', record }
   }
 
@@ -204,6 +247,7 @@ export class NodeRegistry {
     if (record === undefined) return
     this.#records.delete(nodeId)
     this.#ports.delete(record.listenPort)
+    this.#preferred.delete(nodeId)
   }
 
   /**
@@ -248,12 +292,6 @@ export class NodeRegistry {
    * window costs one full walk and then 409.
    */
   #allocatePort(nodeId: string): number | undefined {
-    const { portBase, portSpan } = this.#config
-    const start = fnv1a32(nodeId) % portSpan
-    for (let offset = 0; offset < portSpan; offset += 1) {
-      const candidate = portBase + ((start + offset) % portSpan)
-      if (!this.#ports.has(candidate)) return candidate
-    }
-    return undefined
+    return this.candidatePorts(nodeId)[0]
   }
 }

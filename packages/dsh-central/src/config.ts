@@ -19,6 +19,7 @@
  */
 
 import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 
 /** Every field the center reads, with the defaults §12.1 and §5.6 fix. */
@@ -41,6 +42,8 @@ export type CentralConfig = {
   readonly portSpan: number
   /** Node ids this process refuses to register; their ports are released (§5.6). */
   readonly ignoreNodeIds: readonly string[]
+  /** JSON state file for nodeId → listenPort persistence; defaults next to the config file. */
+  readonly portStateFile?: string
   /** How long a switch grant stays valid, in seconds (§5.8). */
   readonly switchGrantTtlSec: number
   /** How long the `th_slot` marker cookie stays valid, in seconds (§5.8). */
@@ -62,6 +65,7 @@ const KNOWN_FIELDS = new Set<string>([
   'portBase',
   'portSpan',
   'ignoreNodeIds',
+  'portStateFile',
   'switchGrantTtlSec',
   'markerTtlSec',
   'nodeTokens',
@@ -158,6 +162,7 @@ export function loadConfig(path: string): CentralConfig {
   const switchGrantTtlSec = parseInteger(raw.switchGrantTtlSec, 'switchGrantTtlSec', DEFAULTS.switchGrantTtlSec, problems)
   const markerTtlSec = parseInteger(raw.markerTtlSec, 'markerTtlSec', DEFAULTS.markerTtlSec, problems)
   const ignoreNodeIds = parseIgnoreNodeIds(raw.ignoreNodeIds, problems)
+  const portStateFile = parsePortStateFile(raw.portStateFile, path, problems)
   const nodeTokens = parseNodeTokens(raw.nodeTokens, problems)
   const embedFrameAncestors = parseEmbedFrameAncestors(raw.embedFrameAncestors, problems)
 
@@ -174,6 +179,7 @@ export function loadConfig(path: string): CentralConfig {
     portBase: portBase!,
     portSpan: portSpan!,
     ignoreNodeIds,
+    portStateFile,
     nodeTokens,
     embedFrameAncestors,
     cookieIsolation,
@@ -305,6 +311,26 @@ function parseIgnoreNodeIds(value: unknown, problems: ConfigProblem[]): string[]
     if (!ids.includes(entry)) ids.push(entry)
   }
   return ids
+}
+
+/**
+ * Where nodeId → listenPort mappings persist across center restarts. Defaults to
+ * `central-ports.json` next to the config file; a missing or unreadable state
+ * file never blocks startup (the server falls back to memory).
+ */
+function parsePortStateFile(value: unknown, configPath: string, problems: ConfigProblem[]): string {
+  const base = dirname(configPath)
+  if (!isPresent(value)) return resolve(base, 'central-ports.json')
+  if (typeof value !== 'string') {
+    problems.push({ field: 'portStateFile', message: '必须是文件路径字符串' })
+    return resolve(base, 'central-ports.json')
+  }
+  const text = value.trim()
+  if (text === '') {
+    problems.push({ field: 'portStateFile', message: '不能为空' })
+    return resolve(base, 'central-ports.json')
+  }
+  return resolve(base, text)
 }
 
 /** Per-node bearer tokens: a non-empty string or a 1–2 element array (rotation window). */
