@@ -887,6 +887,12 @@ portSpan: 1000
 ignoreNodeIds: []
 switchGrantTtlSec: 60
 markerTtlSec: 604800
+# 浏览器入口：默认 path（旧 /h/ 路径，行为不变）；port = 每节点独立端口网关
+webMode: path
+# port 模式的第二监听（仅回环；默认 127.0.0.1:7091）
+gatewayListen: 127.0.0.1:7091
+# 公开端口 = 节点 listenPort + gatewayPortOffset（默认 10000；不得与隧道端口窗口重叠）
+gatewayPortOffset: 10000
 # 可省略：默认同目录 central-ports.json；记录 nodeId→listenPort，中心重启后同 nodeId 复用端口
 portStateFile: /var/lib/threadharbor/central-ports.json
 # 按节点 id 隔离 DSH 登录 cookie

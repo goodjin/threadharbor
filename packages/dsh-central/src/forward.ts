@@ -17,67 +17,9 @@
 import { request as httpRequest, type IncomingMessage, type ServerResponse, type IncomingHttpHeaders } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { REWRITE_LIMIT_BYTES } from './constants.ts'
+import { headerString, isEmbedDocumentNavigation, isPublicOrigin } from './embed-guard.ts'
 import { nodeResponseHeaders } from './forward-policy.ts'
 import { rewriteBody, rewriteKind, rewriteLocation } from './rewrite.ts'
-
-/** Only origins of the center's own public host count as same-origin. */
-function isPublicOrigin(origin: string, publicHost: string): boolean {
-  let url: URL
-  try {
-    url = new URL(origin)
-  } catch {
-    return false
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
-  const host = publicHost.toLowerCase()
-  return url.origin === `https://${host}` || url.origin === `http://${host}`
-}
-
-/** True when a Referer is present and belongs to the configured embed whitelist. */
-function refererAllowed(req: IncomingMessage, options: ForwardOptions): boolean {
-  const referer = headerString(req.headers['referer'])
-  if (referer === undefined) return true
-  let origin: string
-  try {
-    origin = new URL(referer).origin.toLowerCase()
-  } catch {
-    return false
-  }
-  // frame-ancestors always includes 'self'.
-  if (isPublicOrigin(origin, options.publicHost)) return true
-  for (const raw of options.embedFrameAncestors ?? []) {
-    const entry = raw.toLowerCase()
-    if (entry === "'self'") {
-      if (isPublicOrigin(origin, options.publicHost)) return true
-      continue
-    }
-    if (entry === origin) return true
-    if (entry.endsWith(':*')) {
-      const prefix = entry.slice(0, -1)
-      if (origin.startsWith(prefix) && /^\d+$/.test(origin.slice(prefix.length))) return true
-    }
-  }
-  return false
-}
-
-/**
- * A legitimate embed document navigation: the desktop page framing a node page
- * (the first `?switch=...&embed=1` request and the 303 follow-up `?embed=1`).
- * Only this narrow shape may have its cross-site fetch metadata normalized;
- * API/fetch, non-navigation, form POST and WebSocket handshakes keep their
- * browser-sent Origin/Sec-Fetch headers so the node's CSRF check still rejects
- * cross-site requests.
- */
-function isEmbedDocumentNavigation(req: IncomingMessage, method: string, options: ForwardOptions): boolean {
-  if (options.embed !== true) return false
-  if (method !== 'GET' && method !== 'HEAD') return false
-  const mode = headerString(req.headers['sec-fetch-mode'])?.trim().toLowerCase()
-  const dest = headerString(req.headers['sec-fetch-dest'])?.trim().toLowerCase()
-  if (mode !== 'navigate' || (dest !== 'document' && dest !== 'iframe')) return false
-  const origin = headerString(req.headers['origin'])
-  if (origin !== undefined && !isPublicOrigin(origin, options.publicHost)) return false
-  return refererAllowed(req, options)
-}
 
 /** Request headers that belong to this hop only and must not be forwarded (§5.7). */
 const HOP_BY_HOP_REQUEST = new Set([
@@ -503,8 +445,4 @@ function statusText(status: number): string {
   if (status === 401) return 'Unauthorized'
   if (status === 502) return 'Bad Gateway'
   return 'Error'
-}
-
-function headerString(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value
 }

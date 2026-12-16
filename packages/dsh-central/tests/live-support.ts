@@ -114,7 +114,7 @@ export async function startCenter(
   upstreamPort: number,
   clock?: { now(): number; advance(ms: number): void },
   overrides: Partial<CentralConfig> = {},
-): Promise<{ readonly server: CentralServer; readonly port: number; readonly close: () => Promise<void> }> {
+): Promise<{ readonly server: CentralServer; readonly port: number; readonly gatewayPort: number | undefined; readonly close: () => Promise<void> }> {
   const server = new CentralServer(testConfig({ listenPort: 0, portBase: upstreamPort, portSpan: 1, ...overrides }), {
     portFree: async () => true,
     // The fake upstream shares the node's listen port, so the real bind probe
@@ -128,6 +128,7 @@ export async function startCenter(
   return {
     server,
     port,
+    gatewayPort: server.gatewayListeningPort,
     close: () => server.close(),
   }
 }

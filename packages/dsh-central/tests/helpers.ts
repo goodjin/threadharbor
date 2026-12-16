@@ -34,6 +34,9 @@ export function testConfig(overrides: Partial<CentralConfig> = {}): CentralConfi
     markerTtlSec: 604800,
     embedFrameAncestors: [],
     cookieIsolation: false,
+    webMode: 'path',
+    gatewayListen: '127.0.0.1:7091',
+    gatewayPortOffset: 10_000,
     ...overrides,
   }
 }

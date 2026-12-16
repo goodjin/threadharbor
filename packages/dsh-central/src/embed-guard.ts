@@ -1,0 +1,97 @@
+/**
+ * Narrow guard for iframe document navigations.
+ *
+ * Browsers mark an iframe navigation from a desktop page to the center as
+ * cross-site; only the actual document navigation may have that marker
+ * normalised so the node's CSRF check accepts it. API/fetch/POST/WebSocket
+ * requests keep their original Origin/Sec-Fetch headers and are rejected by the
+ * node as before. Shared by the legacy `/h/` forwarder and the port gateway.
+ */
+
+import type { IncomingMessage } from 'node:http'
+
+export type EmbedGuardOptions = {
+  readonly publicHost: string
+  /** Public web port; omitted for the legacy 443 `/h/` path. */
+  readonly publicPort?: number
+  readonly embed?: boolean
+  readonly embedFrameAncestors?: readonly string[]
+}
+
+/** True when `origin` is the center's own public origin. */
+export function isPublicOrigin(origin: string, publicHost: string, publicPort?: number): boolean {
+  let url: URL
+  try {
+    url = new URL(origin)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  const host = publicHost.toLowerCase()
+  const suffix = publicPort === undefined ? '' : `:${publicPort}`
+  return url.origin === `https://${host}${suffix}` || url.origin === `http://${host}${suffix}`
+}
+
+/** True when an origin matches one entry of the configured frame-ancestors whitelist. */
+export function originAllowedByWhitelist(origin: string, options: EmbedGuardOptions): boolean {
+  let normalized: string
+  try {
+    normalized = new URL(origin).origin.toLowerCase()
+  } catch {
+    return false
+  }
+  for (const raw of options.embedFrameAncestors ?? []) {
+    const entry = raw.toLowerCase()
+    if (entry === "'self'") {
+      if (isPublicOrigin(normalized, options.publicHost, options.publicPort)) return true
+      continue
+    }
+    if (entry === normalized) return true
+    if (entry.endsWith(':*')) {
+      const prefix = entry.slice(0, -1)
+      if (normalized.startsWith(prefix) && /^\d+$/.test(normalized.slice(prefix.length))) return true
+    }
+  }
+  return false
+}
+
+/** True when a Referer is absent or belongs to the public origin / embed whitelist. */
+export function refererAllowed(referer: string | undefined, options: EmbedGuardOptions): boolean {
+  if (referer === undefined) return true
+  let origin: string
+  try {
+    origin = new URL(referer).origin.toLowerCase()
+  } catch {
+    return false
+  }
+  if (isPublicOrigin(origin, options.publicHost, options.publicPort)) return true
+  return originAllowedByWhitelist(origin, options)
+}
+
+/**
+ * A legitimate embed document navigation: GET/HEAD with `embed=1` enabled,
+ * `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document|iframe`, Origin absent or
+ * the center's own public origin / an allowed embed parent, and Referer absent or
+ * allowed by the same whitelist.
+ */
+export function isEmbedDocumentNavigation(
+  req: IncomingMessage,
+  method: string,
+  options: EmbedGuardOptions,
+): boolean {
+  if (options.embed !== true) return false
+  if (method !== 'GET' && method !== 'HEAD') return false
+  const mode = headerString(req.headers['sec-fetch-mode'])?.trim().toLowerCase()
+  const dest = headerString(req.headers['sec-fetch-dest'])?.trim().toLowerCase()
+  if (mode !== 'navigate' || (dest !== 'document' && dest !== 'iframe')) return false
+  const origin = headerString(req.headers['origin'])
+  if (origin !== undefined
+    && !isPublicOrigin(origin, options.publicHost, options.publicPort)
+    && !originAllowedByWhitelist(origin, options)) return false
+  return refererAllowed(headerString(req.headers['referer']), options)
+}
+
+/** One header value, taking the first when Node reports an array. */
+export function headerString(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value
+}

@@ -109,32 +109,44 @@ function withFrameAncestors(csp: string, sources: string): string {
   }).join(', ')
 }
 
+/**
+ * Embed response header policy: remove X-Frame-Options and force frame-ancestors
+ * to `'self'` plus the configured whitelist when embed mode is active. Returns a
+ * copy; callers that are not in embed mode get an unchanged copy.
+ */
+export function embedResponseHeaders(
+  headers: IncomingHttpHeaders,
+  options: CookiePolicy,
+): IncomingHttpHeaders {
+  const result = { ...headers }
+  if (!embedActive(options)) return result
+  for (const key of Object.keys(result)) {
+    if (key.toLowerCase() === 'x-frame-options') delete result[key]
+  }
+  const sources = ancestorSources(options.embedFrameAncestors ?? [])
+  const cspKeys = Object.keys(result).filter(key => key.toLowerCase() === 'content-security-policy')
+  if (cspKeys.length === 0) {
+    result['content-security-policy'] = `frame-ancestors ${sources}`
+  } else {
+    for (const key of cspKeys) {
+      const value = result[key]
+      if (value === undefined) {
+        result[key] = `frame-ancestors ${sources}`
+        continue
+      }
+      result[key] = Array.isArray(value)
+        ? value.map(entry => withFrameAncestors(entry, sources))
+        : withFrameAncestors(value, sources)
+    }
+  }
+  return result
+}
+
 export function nodeResponseHeaders(
   headers: IncomingHttpHeaders,
   options: CookiePolicy & { nodeId: string },
 ): IncomingHttpHeaders {
-  const result = { ...headers }
-  if (embedActive(options)) {
-    for (const key of Object.keys(result)) {
-      if (key.toLowerCase() === 'x-frame-options') delete result[key]
-    }
-    const sources = ancestorSources(options.embedFrameAncestors ?? [])
-    const cspKeys = Object.keys(result).filter(key => key.toLowerCase() === 'content-security-policy')
-    if (cspKeys.length === 0) {
-      result['content-security-policy'] = `frame-ancestors ${sources}`
-    } else {
-      for (const key of cspKeys) {
-        const value = result[key]
-        if (value === undefined) {
-          result[key] = `frame-ancestors ${sources}`
-          continue
-        }
-        result[key] = Array.isArray(value)
-          ? value.map(entry => withFrameAncestors(entry, sources))
-          : withFrameAncestors(value, sources)
-      }
-    }
-  }
+  const result = embedResponseHeaders(headers, options)
   for (const [key, value] of Object.entries(result)) {
     if (key.toLowerCase() === 'set-cookie' && value !== undefined && (embedActive(options) || options.cookieIsolation)) {
       result[key] = (Array.isArray(value) ? value : [value]).map(line => nodeSetCookie(line, options.nodeId, options))

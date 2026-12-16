@@ -186,14 +186,16 @@ export type ExchangeResult =
 
 /**
  * Ask one node for a browser cookie: `GET /?token=<launch token>` on its tunnel port
- * with `Host: <publicHost>` (§5.8 rule 3).
+ * with `Host: <hostHeader>` (§5.8 rule 3). The legacy `/h/` path passes the bare
+ * public host; the port gateway passes `publicHost:<webPort>` so the node names
+ * the cookie after the browser's authority.
  *
  * The `Host` is the domain the browser is about to use, never `127.0.0.1`: the node
  * names the cookie after the request authority and refuses a cookie whose authority
  * does not match the request (`browser-auth.ts:106-108,287-294`). The 303 is not
  * followed — the `Set-Cookie` it carries is the whole point.
  */
-export function exchangeCookie(port: number, launchToken: string, publicHost: string): Promise<ExchangeResult> {
+export function exchangeCookie(port: number, launchToken: string, hostHeader: string): Promise<ExchangeResult> {
   return new Promise(resolve => {
     const settled = { done: false }
     const finish = (result: ExchangeResult): void => {
@@ -207,7 +209,7 @@ export function exchangeCookie(port: number, launchToken: string, publicHost: st
       port,
       method: 'GET',
       path: `/?token=${encodeURIComponent(launchToken)}`,
-      headers: { host: publicHost, accept: '*/*' },
+      headers: { host: hostHeader, accept: '*/*' },
     }, response => {
       response.resume()
       const setCookie = response.headers['set-cookie']

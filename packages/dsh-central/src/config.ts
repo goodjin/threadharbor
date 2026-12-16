@@ -21,6 +21,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { checkGatewayPortOffset, DEFAULT_GATEWAY_PORT_OFFSET } from './gateway-ports.ts'
 
 /** Every field the center reads, with the defaults §12.1 and §5.6 fix. */
 export type CentralConfig = {
@@ -52,6 +53,12 @@ export type CentralConfig = {
   readonly embedFrameAncestors: readonly string[]
   /** Opt-in: namespace DSH login cookies by node. Default false. */
   readonly cookieIsolation: boolean
+  /** Browser web mode: legacy `/h/` paths (default) or per-node ports through the gateway. */
+  readonly webMode?: 'path' | 'port'
+  /** Loopback address for the second gateway listener; defaults to 127.0.0.1:7091. */
+  readonly gatewayListen?: string
+  /** Added to a node's tunnel port to get its public web port; default 10000. */
+  readonly gatewayPortOffset?: number
 }
 
 /** The fields a missing one is fatal for; the rest fall back to the documented defaults. */
@@ -71,6 +78,9 @@ const KNOWN_FIELDS = new Set<string>([
   'nodeTokens',
   'embedFrameAncestors',
   'cookieIsolation',
+  'webMode',
+  'gatewayListen',
+  'gatewayPortOffset',
 ])
 
 /** Defaults for the fields §12.1 shows but does not call mandatory. */
@@ -80,6 +90,9 @@ const DEFAULTS = {
   portSpan: 1000,
   switchGrantTtlSec: 60,
   markerTtlSec: 604800,
+  webMode: 'path',
+  gatewayListen: '127.0.0.1:7091',
+  gatewayPortOffset: DEFAULT_GATEWAY_PORT_OFFSET,
 } as const
 
 /** Bounds for the numeric fields. `portSpan` is capped by the range size, not by uint16. */
@@ -88,6 +101,7 @@ const LIMITS = {
   portSpan: { min: 1, max: 65535 },
   switchGrantTtlSec: { min: 1, max: 86400 },
   markerTtlSec: { min: 1, max: 63072000 },
+  gatewayPortOffset: { min: 1, max: 65535 },
 } as const
 
 /** Node id charset (§5.1): lowercase alphanumerics and hyphens, 1–63 characters. */
@@ -151,13 +165,24 @@ export function loadConfig(path: string): CentralConfig {
     })
   }
 
-  const listen = parseListen(raw.listen, problems)
+  const listen = parseListenField(raw.listen, 'listen', DEFAULTS.listen, problems)
+  const gatewayListen = parseListenField(raw.gatewayListen, 'gatewayListen', DEFAULTS.gatewayListen, problems)
+  const webMode = parseWebMode(raw.webMode, problems)
   const publicHost = parsePublicHost(raw.publicHost, problems)
   const sharedToken = parseSharedToken(raw.sharedToken, problems)
   const portBase = parseInteger(raw.portBase, 'portBase', DEFAULTS.portBase, problems)
   const portSpan = parseInteger(raw.portSpan, 'portSpan', DEFAULTS.portSpan, problems)
   if (portBase !== undefined && portSpan !== undefined && portBase + portSpan > 65536) {
     problems.push({ field: 'portSpan', message: `portBase + portSpan = ${portBase + portSpan}，超出可用端口上限 65536` })
+  }
+  const gatewayPortOffset = parseInteger(raw.gatewayPortOffset, 'gatewayPortOffset', DEFAULTS.gatewayPortOffset, problems)
+  if (portBase !== undefined && portSpan !== undefined && gatewayPortOffset !== undefined) {
+    const check = checkGatewayPortOffset(portBase, portSpan, gatewayPortOffset)
+    if (!check.ok) problems.push({ field: 'gatewayPortOffset', message: check.message })
+  }
+  if (webMode === 'port' && listen !== undefined && gatewayListen !== undefined
+    && listen.port === gatewayListen.port && listen.host.toLowerCase() === gatewayListen.host.toLowerCase()) {
+    problems.push({ field: 'gatewayListen', message: '与 listen 使用同一个地址与端口' })
   }
   const switchGrantTtlSec = parseInteger(raw.switchGrantTtlSec, 'switchGrantTtlSec', DEFAULTS.switchGrantTtlSec, problems)
   const markerTtlSec = parseInteger(raw.markerTtlSec, 'markerTtlSec', DEFAULTS.markerTtlSec, problems)
@@ -183,6 +208,9 @@ export function loadConfig(path: string): CentralConfig {
     nodeTokens,
     embedFrameAncestors,
     cookieIsolation,
+    webMode: webMode!,
+    gatewayListen: gatewayListen!.text,
+    gatewayPortOffset: gatewayPortOffset!,
     switchGrantTtlSec: switchGrantTtlSec!,
     markerTtlSec: markerTtlSec!,
   }
@@ -202,29 +230,49 @@ function readableError(error: unknown): string {
  * center listens on `127.0.0.1` and never on `0.0.0.0`, and a config that could
  * bind a public interface would put the control plane on the internet.
  */
-function parseListen(value: unknown, problems: ConfigProblem[]): { text: string; host: string; port: number } | undefined {
-  if (!isPresent(value)) return splitListen(DEFAULTS.listen)
+function parseListenField(
+  value: unknown,
+  field: 'listen' | 'gatewayListen',
+  fallback: string,
+  problems: ConfigProblem[],
+): { text: string; host: string; port: number } | undefined {
+  if (!isPresent(value)) return splitListen(fallback)
   if (typeof value !== 'string') {
-    problems.push({ field: 'listen', message: '必须是字符串' })
+    problems.push({ field, message: '必须是字符串' })
     return undefined
   }
   const text = value.trim()
   const match = /^(\S+):(\d+)$/.exec(text)
   if (!match) {
-    problems.push({ field: 'listen', message: `必须写成 host:port，收到 ${JSON.stringify(value)}` })
+    problems.push({ field, message: `必须写成 host:port，收到 ${JSON.stringify(value)}` })
     return undefined
   }
   const host = match[1]!
   const port = Number(match[2])
   if (port < 1 || port > 65535) {
-    problems.push({ field: 'listen', message: `端口 ${port} 不在 1～65535` })
+    problems.push({ field, message: `端口 ${port} 不在 1～65535` })
     return undefined
   }
   if (!LOOPBACK_HOSTS.has(host.toLowerCase())) {
-    problems.push({ field: 'listen', message: `只能监听回环地址（127.0.0.1、::1、localhost），收到 ${JSON.stringify(host)}` })
+    problems.push({ field, message: `只能监听回环地址（127.0.0.1、::1、localhost），收到 ${JSON.stringify(host)}` })
     return undefined
   }
   return { text, host, port }
+}
+
+/** `webMode`: `path` (legacy /h/) or `port` (per-node port gateway). */
+function parseWebMode(value: unknown, problems: ConfigProblem[]): 'path' | 'port' | undefined {
+  if (!isPresent(value)) return DEFAULTS.webMode
+  if (typeof value !== 'string') {
+    problems.push({ field: 'webMode', message: '必须是字符串 path 或 port' })
+    return undefined
+  }
+  const mode = value.trim()
+  if (mode !== 'path' && mode !== 'port') {
+    problems.push({ field: 'webMode', message: `只能是 path 或 port，收到 ${JSON.stringify(value)}` })
+    return undefined
+  }
+  return mode
 }
 
 /** The loopback spellings `node:http` accepts. */

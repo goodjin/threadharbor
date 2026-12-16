@@ -335,3 +335,44 @@ describe('machineId 透传', () => {
     expect(server.registry.get('n1')).toBeUndefined()
   })
 })
+describe('webMode / webPort 下发', () => {
+  it('path 模式：nodes 带 webMode=path 且行无 webPort；switch 无 url', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    const listed = await dispatch(server, 'GET', '/central/v1/nodes', undefined, bearer(TOKEN))
+    const body = asJson(listed)
+    expect(body.webMode).toBe('path')
+    expect(body.nodes[0]).not.toHaveProperty('webPort')
+    const switched = await dispatch(server, 'POST', '/central/v1/switch', { fromNodeId: 'node-a', toNodeId: 'n1' }, bearer(TOKEN))
+    expect(switched.status).toBe(200)
+    const issued = asJson(switched)
+    expect(issued.webMode).toBe('path')
+    expect(issued).not.toHaveProperty('url')
+    expect(issued).not.toHaveProperty('toWebPort')
+    expect(issued).not.toHaveProperty('webPort')
+  })
+
+  it('port 模式：nodes 行带 webPort，switch 返回 url/webMode/webPort/toWebPort，status 带 webPort', async () => {
+    const { server } = serverWithProbe({ webMode: 'port', gatewayPortOffset: 10_000 })
+    stubProbe(false)
+    const registered = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1'), bearer(nodeToken('n1')))
+    const listenPort = asJson(registered).listenPort as number
+    const webPort = listenPort + 10_000
+    const listed = await dispatch(server, 'GET', '/central/v1/nodes', undefined, bearer(TOKEN))
+    const body = asJson(listed)
+    expect(body.webMode).toBe('port')
+    expect(body.nodes[0].webPort).toBe(webPort)
+
+    const switched = await dispatch(server, 'POST', '/central/v1/switch', { fromNodeId: 'node-a', toNodeId: 'n1' }, bearer(TOKEN))
+    expect(switched.status).toBe(200)
+    const issued = asJson(switched)
+    expect(issued.webMode).toBe('port')
+    expect(issued.toWebPort).toBe(webPort)
+    expect(issued.webPort).toBe(webPort)
+    expect(issued.url).toBe(`https://center.example.com:${webPort}/?switch=${encodeURIComponent(issued.grant)}`)
+
+    const status = await dispatch(server, 'GET', '/central/v1/status', undefined, bearer(TOKEN))
+    expect(asJson(status).nodes[0].webPort).toBe(webPort)
+  })
+})

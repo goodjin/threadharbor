@@ -270,6 +270,43 @@ describe('configuration', () => {
   ])('rejects invalid config: %s', snippet => {
     expect(() => config(`${snippet}\n`)).toThrow()
   })
+  it('defaults webMode to path, gatewayListen to 127.0.0.1:7091, gatewayPortOffset to 10000', () => {
+    expect(config('')).toMatchObject({
+      webMode: 'path',
+      gatewayListen: '127.0.0.1:7091',
+      gatewayPortOffset: 10_000,
+    })
+  })
+  it('accepts explicit webMode/gatewayListen/gatewayPortOffset for port mode', () => {
+    const parsed = config('webMode: port\ngatewayListen: 127.0.0.1:8081\ngatewayPortOffset: 20000\n')
+    expect(parsed.webMode).toBe('port')
+    expect(parsed.gatewayListen).toBe('127.0.0.1:8081')
+    expect(parsed.gatewayPortOffset).toBe(20_000)
+  })
+  it.each(['webMode: proxy', 'webMode: 1', 'webMode: ""'])('rejects invalid webMode: %s', snippet => {
+    expect(() => config(`${snippet}\n`)).toThrow('webMode')
+  })
+  it.each([
+    'gatewayListen: 0.0.0.0:7091',
+    'gatewayListen: 127.0.0.1',
+    'gatewayListen: 127.0.0.1:0',
+    'gatewayListen: 70000',
+    'gatewayListen: 3',
+  ])('rejects invalid gatewayListen: %s', snippet => {
+    expect(() => config(`${snippet}\n`)).toThrow('gatewayListen')
+  })
+  it('rejects gatewayListen identical to listen in port mode but allows it in path mode', () => {
+    expect(() => config('webMode: port\ngatewayListen: 127.0.0.1:7090\n')).toThrow('gatewayListen')
+    expect(config('gatewayListen: 127.0.0.1:7090\n').webMode).toBe('path')
+  })
+  it.each([
+    'gatewayPortOffset: 0',
+    'gatewayPortOffset: -1',
+    'gatewayPortOffset: 500',
+    'portBase: 60000\nportSpan: 1000\ngatewayPortOffset: 10000',
+  ])('rejects invalid gatewayPortOffset: %s', snippet => {
+    expect(() => config(`${snippet}\n`)).toThrow('gatewayPortOffset')
+  })
   it('rejects more than 32 embedFrameAncestors', () => {
     const list = Array.from({ length: 33 }, (_, index) => `  - https://h${index}.example`).join('\n')
     expect(() => config(`embedFrameAncestors:\n${list}\n`)).toThrow('embedFrameAncestors')

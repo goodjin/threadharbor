@@ -25,6 +25,8 @@ import { renderStatusPage, statusRow, type StatusPageData } from './status-page.
 import { HEARTBEAT_INTERVAL_SEC, MARKER_COOKIE_NAME, OFFLINE_AFTER_SEC, SWITCH_QUERY } from './constants.ts'
 import { nodeSetCookie, upstreamCookie } from './forward-policy.ts'
 import { forwardHttp, forwardUpgrade, type RefreshOutcome } from './forward.ts'
+import { PortGateway } from './gateway.ts'
+import { DEFAULT_GATEWAY_PORT_OFFSET, publicPortOf } from './gateway-ports.ts'
 import { FORWARD_PREFIX, parseForwardRequest } from './rewrite.ts'
 import {
   cookieHeaderFromSetCookie,
@@ -82,6 +84,7 @@ type NodeListItem = {
   readonly tunnelUp: boolean | null
   readonly lastHeartbeatAt: number | null
   readonly machineId?: string
+  readonly webPort?: number
 }
 
 /** One node's facts as returned by `/central/v1/status` (§5.5): the list item plus the port and SSH facts. */
@@ -119,9 +122,15 @@ export class CentralServer {
   readonly #marker: MarkerSigner
   readonly #portFree: (port: number) => Promise<boolean>
   readonly #tunnelProbe: (port: number) => Promise<boolean>
+  readonly #gateway: PortGateway
+  readonly #webMode: 'path' | 'port'
+  readonly #gatewayPortOffset: number
   #http: Server | undefined
+  #gatewayHttp: Server | undefined
+  #gatewayListeningPortValue: number | undefined
   /** Upgraded sockets, so shutdown can end them instead of waiting for a browser to leave (§5.7). */
   readonly #upgrades = new Set<Duplex>()
+  readonly #gatewayUpgrades = new Set<Duplex>()
 
   constructor(config: CentralConfig, options: CentralServerOptions = {}) {
     this.#config = config
@@ -130,6 +139,17 @@ export class CentralServer {
     this.#registry = new NodeRegistry(config, this.readPortState())
     this.#grants = new SwitchGrants(config.switchGrantTtlSec)
     this.#marker = new MarkerSigner(config.markerTtlSec)
+    this.#webMode = config.webMode ?? 'path'
+    this.#gatewayPortOffset = config.gatewayPortOffset ?? DEFAULT_GATEWAY_PORT_OFFSET
+    this.#gateway = new PortGateway({
+      publicHost: config.publicHost,
+      embedFrameAncestors: config.embedFrameAncestors,
+      gatewayPortOffset: this.#gatewayPortOffset,
+      registry: this.#registry,
+      grants: this.#grants,
+      now: () => this.now(),
+      log: message => this.log(message),
+    })
     if (Object.values(config.nodeTokens).some(tokens => tokens.includes(config.sharedToken))) {
       this.log('warning: sharedToken also appears in nodeTokens (rotation window); remove it once nodes use their own tokens')
     }
@@ -148,24 +168,34 @@ export class CentralServer {
     return this.#listeningPort
   }
 
+  /** The gateway listener's port in `webMode: port`, once `listen` resolves. */
+  get gatewayListeningPort(): number | undefined {
+    return this.#gatewayListeningPortValue
+  }
+
+  /** Active web mode (defaults to path when omitted by a hand-built config). */
+  get webMode(): 'path' | 'port' {
+    return this.#webMode
+  }
+
   /**
-   * Start listening. Resolves once the socket is bound, so systemd can wait for
-   * the port rather than for the process to have finished anything in particular.
+   * Start listening. Resolves once the socket(s) are bound so systemd can wait
+   * for the port rather than for the process to have finished anything in particular.
    */
-  listen(): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const server = createServer((req, res) => {
-        void this.handle(req, res)
-      })
-      // WebSocket upgrades bypass `createServer`'s request handler; §5.7 forwards
-      // them to the node's real `/api/remote.mux` path, so they get their own route.
-      // Tracked so `close` can end them: `server.close()` alone waits for an open
-      // upgrade forever, and a stop that hangs on a browser tab is not a stop.
-      server.on('upgrade', (req, socket, head) => {
-        this.#upgrades.add(socket)
-        socket.once('close', () => this.#upgrades.delete(socket))
-        void this.handleUpgrade(req, socket, head)
-      })
+  async listen(): Promise<void> {
+    const server = createServer((req, res) => {
+      void this.handle(req, res)
+    })
+    // WebSocket upgrades bypass `createServer`'s request handler; §5.7 forwards
+    // them to the node's real `/api/remote.mux` path, so they get their own route.
+    // Tracked so `close` can end them: `server.close()` alone waits for an open
+    // upgrade forever, and a stop that hangs on a browser tab is not a stop.
+    server.on('upgrade', (req, socket, head) => {
+      this.#upgrades.add(socket)
+      socket.once('close', () => this.#upgrades.delete(socket))
+      void this.handleUpgrade(req, socket, head)
+    })
+    await new Promise<void>((resolve, reject) => {
       server.once('error', reject)
       server.listen(this.#config.listenPort, this.#config.listenHost, () => {
         const address = server.address()
@@ -174,17 +204,57 @@ export class CentralServer {
         resolve()
       })
     })
+
+    if (this.#webMode !== 'port') return
+
+    const address = gatewayBindAddress(this.#config)
+    const gateway = createServer((req, res) => {
+      void this.handleGateway(req, res)
+    })
+    gateway.on('upgrade', (req, socket, head) => {
+      this.#gatewayUpgrades.add(socket)
+      socket.once('close', () => this.#gatewayUpgrades.delete(socket))
+      void this.handleGatewayUpgrade(req, socket, head)
+    })
+    try {
+      await new Promise<void>((resolve, reject) => {
+        gateway.once('error', reject)
+        gateway.listen(address.port, address.host, () => {
+          const bound = gateway.address()
+          if (typeof bound === 'object' && bound !== null) this.#gatewayListeningPortValue = bound.port
+          this.#gatewayHttp = gateway
+          resolve()
+        })
+      })
+    } catch (error) {
+      await this.close()
+      throw error
+    }
   }
 
   /** Stop listening. In-flight HTTP requests are allowed to finish; upgrades are ended. */
   close(): Promise<void> {
-    const server = this.#http
-    if (server === undefined) return Promise.resolve()
+    const servers = [this.#http, this.#gatewayHttp].filter((server): server is Server => server !== undefined)
     for (const socket of this.#upgrades) socket.destroy()
     this.#upgrades.clear()
-    return new Promise((resolve, reject) => {
+    for (const socket of this.#gatewayUpgrades) socket.destroy()
+    this.#gatewayUpgrades.clear()
+    this.#gatewayHttp = undefined
+    this.#http = undefined
+    if (servers.length === 0) return Promise.resolve()
+    return Promise.all(servers.map(server => new Promise<void>((resolve, reject) => {
       server.close(error => (error === undefined ? resolve() : reject(error)))
-    })
+    }))).then(() => undefined)
+  }
+
+  /** Drive one port-gateway HTTP request (also used by tests without opening sockets). */
+  async handleGateway(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    await this.#gateway.handle(req, res)
+  }
+
+  /** Drive one port-gateway upgrade (also used by tests). */
+  async handleGatewayUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    await this.#gateway.handleUpgrade(req, socket, head)
   }
 
   /**
@@ -354,6 +424,7 @@ export class CentralServer {
   async handleNodes(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!this.authorizeKnown(req, res)) return
     const now = this.now()
+    const webMode = this.#webMode
     const nodes: NodeListItem[] = this.publicNodes().map(record => ({
       nodeId: record.nodeId,
       title: record.title,
@@ -361,8 +432,9 @@ export class CentralServer {
       tunnelUp: record.tunnelUp ?? null,
       lastHeartbeatAt: record.lastHeartbeatAt ?? null,
       ...(record.machineId === undefined ? {} : { machineId: record.machineId }),
+      ...(webMode === 'port' ? { webPort: publicPortOf(record.listenPort, this.#gatewayPortOffset) } : {}),
     }))
-    sendJson(res, 200, { nodes })
+    sendJson(res, 200, { nodes, webMode })
   }
 
   /**
@@ -387,13 +459,32 @@ export class CentralServer {
       sendError(res, 401, 'unauthorized')
       return
     }
-    if (this.#registry.get(fields.toNodeId) === undefined) {
+    const record = this.#registry.get(fields.toNodeId)
+    if (record === undefined) {
       sendError(res, 404, 'unknown-node')
       return
     }
 
     const issued = this.#grants.issue(fields.toNodeId, this.now())
-    sendJson(res, 200, { toNodeId: issued.toNodeId, grant: issued.grant, expiresAt: issued.expiresAt })
+    if (this.#webMode === 'port') {
+      const webPort = publicPortOf(record.listenPort, this.#gatewayPortOffset)
+      sendJson(res, 200, {
+        toNodeId: issued.toNodeId,
+        grant: issued.grant,
+        expiresAt: issued.expiresAt,
+        webMode: 'port',
+        toWebPort: webPort,
+        webPort,
+        url: `https://${this.#config.publicHost}:${webPort}/?switch=${encodeURIComponent(issued.grant)}`,
+      })
+      return
+    }
+    sendJson(res, 200, {
+      toNodeId: issued.toNodeId,
+      grant: issued.grant,
+      expiresAt: issued.expiresAt,
+      webMode: 'path',
+    })
   }
 
   /**
@@ -569,6 +660,7 @@ export class CentralServer {
       ssh: publicSshFacts(record),
       launchTokenPresent: record.launchToken.length > 0,
       registeredAt: record.registeredAt,
+      ...(this.#webMode === 'port' ? { webPort: publicPortOf(record.listenPort, this.#gatewayPortOffset) } : {}),
     }))
     sendJson(res, 200, { nodes, ...this.statusMeta(now) })
   }
@@ -814,6 +906,16 @@ function parseSwitchBody(body: unknown): { fromNodeId: string; toNodeId: string 
   const record = body as Record<string, unknown>
   if (!isValidNodeId(record.fromNodeId) || !isValidNodeId(record.toNodeId)) return undefined
   return { fromNodeId: record.fromNodeId, toNodeId: record.toNodeId }
+}
+
+/** Host and port of the second gateway listener, parsed from `gatewayListen`. */
+function gatewayBindAddress(config: CentralConfig): { host: string; port: number } {
+  const text = config.gatewayListen ?? '127.0.0.1:7091'
+  const at = text.lastIndexOf(':')
+  if (at <= 0) return { host: '127.0.0.1', port: 7091 }
+  const host = text.slice(0, at)
+  const port = Number(text.slice(at + 1))
+  return { host, port: Number.isInteger(port) ? port : 7091 }
 }
 
 /** The query part of a raw request target, without its leading `?`. */
