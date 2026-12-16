@@ -4,6 +4,12 @@ ThreadHarbor 是 DeepSeek Harness 的独立 Web 插件，把外部 agent 接进 
 
 它不是 DeepSeek Harness 的 fork，也不包含 Harness 源码。开发用的 Harness checkout 位于被 Git 忽略的 `reference/deepseek-harness/`。
 
+> **开发与排障请先查官方文档**：本插件的宿主契约（preset 挂载行、客户端模块、联邦路由、
+> 会话与持久化等）以 DeepSeek Harness 官方文档为准。本地镜像见
+> [`../docs/official/README.md`](../docs/official/README.md)（含按场景的导航表），
+> 线上版本见 <https://deepseek-harness.github.io/deepseek-harness/>。
+> 排查「preset 出现了但会话建不了」「浏览器侧整块不生效」「路由 404」前先查对应章节。
+
 > 多主机迁移（hostd/gateway 下线）的背景、事实核对与分阶段计划见
 > [docs/design/dsh-multi-host-migration.md](docs/design/dsh-multi-host-migration.md)；
 > 旧架构描述见 [docs/architecture.zh.md](docs/architecture.zh.md)（文首有过时标注）。
@@ -50,7 +56,7 @@ ThreadHarbor 是 DeepSeek Harness 的独立 Web 插件，把外部 agent 接进 
 
 以下每条都以当前代码为准（核对时间 2026-10-16；「真机可达」按 `tests/wiring.spec.ts` 从宿主加载入口做的传递可达性检查口径）：
 
-- 五个 agent（grok、codex、claude code、cursor、qoder）走同一套通用 ACP 接入层（[goodjin/dsh-acp-agent](https://github.com/goodjin/dsh-acp-agent)，`@goodjin2/dsh-acp-agent`，2026-11-02 起独立出仓）：stdio 与 WebSocket 两种传输、各家的帧方言、帧到 DSH 会话事件的投影、终端与文件两个子协议的应答。zcode 不走这条路：它在模型列表里单独成一组 GLM，用本机 ZCode 的登录密钥直连 Coding Plan，文字和工具调用交回 DSH 自己的循环。它的 5 小时/周套餐限额也带到了界面上（核对时间 2026-10-16）：GLM 会话的输入框下方、token 用量同一排有两枚胶囊，显示已用百分比，悬停看已用/总量和重置时刻，详见 [docs/agent-acp/zcode.md](docs/agent-acp/zcode.md)。 minimaxi 是同一条路的第二个模型插件：模型列表里单独一组 MiniMax，用本机 MiniMax Code 的登录凭据直连托管网关，凭据的读取与刷新采用官方那套实现，与桌面版共用同一个文件和同一把锁（核对时间 2026-10-20，国内站真机已跑通含工具调用的多轮），详见 [docs/agent-acp/minimaxi.md](docs/agent-acp/minimaxi.md)。
+- 五个 agent（grok、codex、claude code、cursor、qoder）走同一套通用 ACP 接入层（[goodjin/dsh-acp-agent](https://github.com/goodjin/dsh-acp-agent)，`@goodjin2/dsh-acp-agent`，2026-11-02 起独立出仓）：stdio 与 WebSocket 两种传输、各家的帧方言、帧到 DSH 会话事件的投影、终端与文件两个子协议的应答。zcode 不走这条路：它在模型列表里单独成一组 GLM，用本机 ZCode 的登录密钥直连 Coding Plan，文字和工具调用交回 DSH 自己的循环。它的 5 小时/周套餐限额也带到了界面上（核对时间 2026-10-16）：GLM 会话的输入框下方、token 用量同一排有两枚胶囊，显示已用百分比，悬停看已用/总量和重置时刻，详见 [docs/agent-acp/zcode.md](../dsh-acp-agent/docs/agent-acp/zcode.md)。 minimaxi 是同一条路的第二个模型插件：模型列表里单独一组 MiniMax，用本机 MiniMax Code 的登录凭据直连托管网关，凭据的读取与刷新采用官方那套实现，与桌面版共用同一个文件和同一把锁（核对时间 2026-10-20，国内站真机已跑通含工具调用的多轮），详见 [docs/agent-acp/minimaxi.md](../dsh-acp-agent/docs/agent-acp/minimaxi.md)。
 - 权限请求桥接到 DSH 审批服务：请求在回合内发起，应答是回带同一 id 的 JSON-RPC 响应帧；宿主没有审批服务时一律拒绝并在启动自报里写明 `approvals=refuse-all`。
 - 流式：回合进行中经 `agent/assistant-stream` 通道增量下发，回合结束后落一条内嵌压缩流的持久 `assistant/message`；两段靠同一 attemptId 对上。
 - 断连与进程退出会判明并结束回合，不再无限等待；会话按会话 id 隔离外部对话，一个会话一个外部会话。
@@ -63,7 +69,7 @@ ThreadHarbor 是 DeepSeek Harness 的独立 Web 插件，把外部 agent 接进 
 - 原生 dsh preset 的行为不受影响：组合行只认得自己 presetId 下的会话，其余一律不接管。
 - 会话区 Markdown 里的 Mermaid 图（核对时间 2026-10-30）：助手回复与 `.md` 阅读卡片中的 mermaid 代码块会画成图，预览头可在「图表 / 源码」间切换（切到源码仍是原来的代码块，复制按钮照常复制源码）。Mermaid 运行时由本机 `/threadharbor/mermaid.js` 按需提供——第一次遇到图才加载，客户端包不内联 3.5 MB；同一登录准入，ETag/304 缓存；网关下的页面按 `<base href>` 从网关取。
 - 各 agent 的端到端活测（建会话 → 提问 → 收到回答 → 工具调用正确投影、权限批准后回合继续）默认跳过，带 `THREADHARBOR_LIVE_ACP=1` 运行；见下文「真机活测」。
-- ACP 五家里的委派看得见（核对时间 2026-10-20）：握手声明 [ACP 子代理草案](https://github.com/agentclientprotocol/agent-client-protocol/pull/1992)的 `subagents` 能力后，codex 与 claude 的子代理委派、claude 的后台任务以原生帧（`subagent_spawned` 等）到达，实时投成 `subagent` / `async_task` 卡片，子会话内容不漏进父回答（单测照真实抓包钉死投影行为；codex / claude / grok 三家帧级真机验收均已通过，2026-10-20）；grok 不实现草案但发自己的一套子代理帧（私有方法名＋蛇形字段，经方言归一化后同样投成卡片，真机抓包已钉死）；cursor 与 qoder 忽略该字段。帧表与投影规则见 [docs/agent-acp/README.md](docs/agent-acp/README.md)。
+- ACP 五家里的委派看得见（核对时间 2026-10-20）：握手声明 [ACP 子代理草案](https://github.com/agentclientprotocol/agent-client-protocol/pull/1992)的 `subagents` 能力后，codex 与 claude 的子代理委派、claude 的后台任务以原生帧（`subagent_spawned` 等）到达，实时投成 `subagent` / `async_task` 卡片，子会话内容不漏进父回答（单测照真实抓包钉死投影行为；codex / claude / grok 三家帧级真机验收均已通过，2026-10-20）；grok 不实现草案但发自己的一套子代理帧（私有方法名＋蛇形字段，经方言归一化后同样投成卡片，真机抓包已钉死）；cursor 与 qoder 忽略该字段。帧表与投影规则见 [docs/agent-acp/README.md](../dsh-acp-agent/docs/agent-acp/README.md)。
 
 **已知未接的部分**：当前没有。
 
@@ -156,7 +162,7 @@ cordis.patch.yml              安装到 DSH Web profile 的标准 bundle patch�
 reference/                    被 Git 忽略的 DeepSeek Harness 参考源码
 ```
 
-设计说明见 [docs/design/dsh-multi-host-migration.md](docs/design/dsh-multi-host-migration.md)，各 agent 的对接实测见 [docs/agent-acp/](docs/agent-acp/README.md)，AgentHarbor/SessionPort 对比见 [docs/landscape.zh.md](docs/landscape.zh.md)。主机添加、SSH 部署与失败排查见 [docs/ops.zh.md](docs/ops.zh.md)（[ssh-deploy.zh.md](docs/ssh-deploy.zh.md) 为 API 与状态机补充）。手机端（Android）的通道、配对与手机页见 [docs/mobile-client.zh.md](docs/mobile-client.zh.md)。zcode 与 minimaxi 两组模型贴着 ZCode 与 MiniMax Code 两个上游走，依赖哪些上游事实、上游更新时如何判断要不要跟，见 [docs/upstream-sync.zh.md](docs/upstream-sync.zh.md)。
+设计说明见 [docs/design/dsh-multi-host-migration.md](docs/design/dsh-multi-host-migration.md)，各 agent 的对接实测见 [docs/agent-acp/](../dsh-acp-agent/docs/agent-acp/README.md)，AgentHarbor/SessionPort 对比见 [docs/landscape.zh.md](docs/landscape.zh.md)。主机添加、SSH 部署与失败排查见 [docs/ops.zh.md](docs/ops.zh.md)（[ssh-deploy.zh.md](docs/ssh-deploy.zh.md) 为 API 与状态机补充）。手机端（Android）的通道、配对与手机页见 [docs/mobile-client.zh.md](docs/mobile-client.zh.md)。zcode 与 minimaxi 两组模型贴着 ZCode 与 MiniMax Code 两个上游走，依赖哪些上游事实、上游更新时如何判断要不要跟，见 [docs/upstream-sync.zh.md](docs/upstream-sync.zh.md)。
 
 ## 开发检查
 
