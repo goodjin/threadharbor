@@ -52,7 +52,7 @@ afterEach(async () => {
 /** A central stand-in that records every request and answers the §5 shapes. */
 async function createCentral(options: {
   nodes?: unknown
-  switchPath?: string
+  switchReply?: unknown
   listenPort?: number
   tunnelUp?: boolean
   sharedToken?: string
@@ -119,7 +119,7 @@ async function createCentral(options: {
       })
     }
     if (req.method === 'POST' && req.url === '/central/v1/switch') {
-      return reply(200, { grant: 'one-shot', toNodeId: 'remote', expiresAt: 0, ignored: 'drop-me' })
+      return reply(200, options.switchReply ?? { grant: 'one-shot', toNodeId: 'remote', expiresAt: 0, ignored: 'drop-me' })
     }
     return reply(404, { error: 'not-found' })
   })
@@ -435,6 +435,123 @@ describe('同源代理', () => {
     } finally {
       runtime.stop()
       await central.close()
+    }
+  })
+
+  it('节点列表透传中心 webMode 与行内 webPort；旧中心缺字段时不补', async () => {
+    const central = await createCentral({
+      nodes: {
+        webMode: 'port',
+        nodes: [{
+          nodeId: 'macbook',
+          title: '工作室主机',
+          online: true,
+          tunnelUp: true,
+          lastHeartbeatAt: 1,
+          webPort: 29_915,
+          listenPort: 19_915,
+        }],
+      },
+    })
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    const oldCentral = await createCentral({
+      nodes: {
+        nodes: [{
+          nodeId: 'macbook',
+          title: '工作室主机',
+          online: true,
+          tunnelUp: true,
+          lastHeartbeatAt: 1,
+          webPort: 'not-a-port',
+        }],
+      },
+    })
+    const oldRuntime = createCentralNode({
+      config: configFor(oldCentral.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const listed = jsonBody(await invoke(runtime.handleNodes, 'GET')) as Record<string, unknown>
+      expect(listed['webMode']).toBe('port')
+      expect((listed['nodes'] as Array<Record<string, unknown>>)[0]?.['webPort']).toBe(29_915)
+      expect((listed['nodes'] as Array<Record<string, unknown>>)[0]).not.toHaveProperty('listenPort')
+
+      const oldListed = jsonBody(await invoke(oldRuntime.handleNodes, 'GET')) as Record<string, unknown>
+      expect(oldListed).not.toHaveProperty('webMode')
+      expect((oldListed['nodes'] as Array<Record<string, unknown>>)[0]).not.toHaveProperty('webPort')
+    } finally {
+      runtime.stop()
+      oldRuntime.stop()
+      await central.close()
+      await oldCentral.close()
+    }
+  })
+
+  it('切换 port 模式：用 centralBaseUrl 的协议与主机加 toWebPort 拼出 url，只回 { url }', async () => {
+    const central = await createCentral({
+      switchReply: { grant: 'one-shot', toNodeId: 'remote', expiresAt: 0, webMode: 'port', toWebPort: 29_915, ignored: 'drop-me' },
+    })
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleSwitch, 'POST', { nodeId: 'remote' })
+      expect(reply.status).toBe(200)
+      const origin = new URL(central.origin)
+      expect(jsonBody(reply)).toEqual({ url: `${origin.protocol}//${origin.hostname}:29915/?switch=one-shot` })
+      const forwarded = central.seen.find(entry => entry.path === '/central/v1/switch')
+      expect(forwarded?.body).toEqual({ fromNodeId: 'macbook', toNodeId: 'remote' })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('切换 port 模式缺 toWebPort 或 webMode 为 path 时：前者 502，后者仍回 path', async () => {
+    const missingPort = await createCentral({
+      switchReply: { grant: 'one-shot', toNodeId: 'remote', expiresAt: 0, webMode: 'port' },
+    })
+    const pathMode = await createCentral({
+      switchReply: { grant: 'one-shot', toNodeId: 'remote', expiresAt: 0, webMode: 'path', toWebPort: 29_915 },
+    })
+    const settings = createSettings(fullSettings())
+    const badRuntime = createCentralNode({
+      config: configFor(missingPort.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    const pathRuntime = createCentralNode({
+      config: configFor(pathMode.origin),
+      settings: () => settings.face,
+      connection: createConnection(),
+      log: () => {},
+    })
+    try {
+      const refused = await invoke(badRuntime.handleSwitch, 'POST', { nodeId: 'remote' })
+      expect(refused.status).toBe(502)
+      expect(jsonBody(refused)).toEqual({ error: 'central-bad-response' })
+
+      const legacy = await invoke(pathRuntime.handleSwitch, 'POST', { nodeId: 'remote' })
+      expect(legacy.status).toBe(200)
+      expect(jsonBody(legacy)).toEqual({ path: '/h/remote/?switch=one-shot' })
+    } finally {
+      badRuntime.stop()
+      pathRuntime.stop()
+      await missingPort.close()
+      await pathMode.close()
     }
   })
 

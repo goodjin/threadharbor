@@ -11,11 +11,18 @@ export const EMBED = {
 // Initial web header: 6 + 64 + 50 + 42 + 6. The measured shell replaces this.
 export const DEFAULT_HEADER_HEIGHT = 168
 
-function allowedParent(origin: string): boolean {
+/**
+ * Parent origins allowed to drive the embedded handshake: the exact origin,
+ * the same hostname on any port (port-mode nodes are one origin per port),
+ * or a loopback address (local desktop shell).
+ */
+export function allowedParent(origin: string, selfOrigin: string = window.location.origin): boolean {
   try {
     const url = new URL(origin)
-    return url.origin === origin && (url.protocol === 'http:' || url.protocol === 'https:')
-      && (origin === window.location.origin || ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))
+    if (url.origin !== origin || (url.protocol !== 'http:' && url.protocol !== 'https:')) return false
+    if (origin === selfOrigin) return true
+    if (url.hostname === new URL(selfOrigin).hostname) return true
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
   } catch { return false }
 }
 

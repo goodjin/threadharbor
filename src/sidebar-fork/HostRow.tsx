@@ -29,6 +29,8 @@ export type HostNode = {
   lastHeartbeatAt: number | null
   /** Hashed machine fingerprint; absent for older nodes/centers. */
   machineId?: string
+  /** Public port for the multi-port gateway; absent in path mode or from older centers. */
+  webPort?: number
 }
 
 export type HostRowProps = {
@@ -46,6 +48,7 @@ type NodesPayload = {
   nodes: HostNode[]
   pageNodeId: string | undefined
   centralBaseUrl: string | undefined
+  webMode: 'path' | 'port' | undefined
   selfMachineId: string | undefined
 }
 
@@ -73,6 +76,9 @@ function parseNode(value: unknown): HostNode | undefined {
   const lastHeartbeatAt = value['lastHeartbeatAt']
   const machineId = typeof value['machineId'] === 'string' && value['machineId'].trim() !== ''
     ? value['machineId'].trim() : undefined
+  const rawWebPort = value['webPort']
+  const webPort = typeof rawWebPort === 'number' && Number.isInteger(rawWebPort)
+    && rawWebPort >= 1 && rawWebPort <= 65_535 ? rawWebPort : undefined
   return {
     nodeId,
     title: typeof title === 'string' ? title : nodeId,
@@ -80,6 +86,7 @@ function parseNode(value: unknown): HostNode | undefined {
     tunnelUp: typeof tunnelUp === 'boolean' ? tunnelUp : false,
     lastHeartbeatAt: typeof lastHeartbeatAt === 'number' ? lastHeartbeatAt : null,
     ...(machineId === undefined ? {} : { machineId }),
+    ...(webPort === undefined ? {} : { webPort }),
   }
 }
 
@@ -97,12 +104,50 @@ export function parseNodesPayload(body: unknown): NodesPayload | undefined {
   const pageNodeId = body['pageNodeId']
   const selfMachineId = typeof body['selfMachineId'] === 'string' && body['selfMachineId'].trim() !== ''
     ? body['selfMachineId'].trim() : undefined
+  const rawWebMode = body['webMode']
+  const webMode = rawWebMode === 'port' ? 'port' : rawWebMode === 'path' ? 'path' : undefined
   return {
     nodes: parsed,
     pageNodeId: typeof pageNodeId === 'string' && pageNodeId !== '' ? pageNodeId : undefined,
     centralBaseUrl: centralOrigin(body['centralBaseUrl']),
+    webMode,
     selfMachineId,
   }
+}
+
+/**
+ * Validate a port-mode switch answer before using it as the iframe source:
+ * same hostname as the center, port equal to the target row's `webPort`,
+ * root path, and a query carrying only `switch` (plus an optional `embed=1`).
+ */
+function portSwitchSrc(
+  raw: string,
+  webPort: number | undefined,
+  centralBaseUrl: string | undefined,
+): { src: string; origin: string } | undefined {
+  if (webPort === undefined || centralBaseUrl === undefined) return undefined
+  let url: URL
+  let center: URL
+  try {
+    url = new URL(raw)
+    center = new URL(centralBaseUrl)
+  } catch {
+    return undefined
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+  if (url.hostname !== center.hostname) return undefined
+  const effectivePort = url.port !== '' ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80)
+  if (effectivePort !== webPort) return undefined
+  if (url.pathname !== '/' || url.hash !== '') return undefined
+  if ([...url.searchParams.keys()].some(key => key !== 'switch' && key !== 'embed')) return undefined
+  if (url.searchParams.getAll('switch').length !== 1) return undefined
+  const grant = url.searchParams.get('switch')
+  if (grant === null || grant === '') return undefined
+  if (url.searchParams.getAll('embed').length > 1) return undefined
+  const embed = url.searchParams.get('embed')
+  if (embed !== null && embed !== '1') return undefined
+  const src = embed === '1' ? raw : `${raw}${raw.includes('?') ? '&' : '?'}embed=1`
+  return { src, origin: url.origin }
 }
 
 /**
@@ -152,14 +197,14 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
   // Pinned for the component's lifetime: a fresh default fetch would change the
   // effect's dependency every render and refetch forever.
   const fetchFace = useRef<typeof fetch>(fetchImpl ?? ((input, init) => globalThis.fetch(input, init))).current
-  const [frame, setFrame] = useState<{ nodeId: string; src: string; missingCenter: boolean }>()
+  const [frame, setFrame] = useState<{ nodeId: string; src: string; origin?: string; missingCenter: boolean }>()
   const [previous, setPrevious] = useState(readPrevious)
   const readyHost = useRef<string | undefined>(undefined)
   const failed = useRef(false)
   const request = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => { request.current?.abort() }, [])
   const [list, setList] = useState<NodesPayload>()
-  const { nodes, pageNodeId: responsePageId, centralBaseUrl, selfMachineId } = list ?? {}
+  const { nodes, pageNodeId: responsePageId, centralBaseUrl, webMode, selfMachineId } = list ?? {}
   const [stale, setStale] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [switching, setSwitching] = useState(false)
@@ -314,19 +359,34 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
       if (!response.ok) throw new Error('switch failed')
       const payload: unknown = await response.json()
       if (controller.signal.aborted) return
-      const path = isRecord(payload) ? payload['path'] : undefined
-      const prefix = `/h/${encodeURIComponent(nodeId)}/?switch=`
-      if (typeof path !== 'string' || !path.startsWith(prefix) || !/^[^&#]+$/.test(path.slice(prefix.length))) {
-        throw new Error('unexpected switch path')
+      const record = isRecord(payload) ? payload : undefined
+      const urlValue = record?.['url']
+      const pathValue = record?.['path']
+      let src: string
+      let origin: string | undefined
+      let missingCenter: boolean
+      if (typeof urlValue === 'string') {
+        const target = portSwitchSrc(urlValue, node?.webPort, centralBaseUrl)
+        if (target === undefined) throw new Error('unexpected switch url')
+        src = target.src
+        origin = target.origin
+        missingCenter = false
+      } else {
+        if (webMode === 'port') throw new Error('unexpected switch path')
+        const prefix = `/h/${encodeURIComponent(nodeId)}/?switch=`
+        if (typeof pathValue !== 'string' || !pathValue.startsWith(prefix) || !/^[^&#]+$/.test(pathValue.slice(prefix.length))) {
+          throw new Error('unexpected switch path')
+        }
+        const relative = `${pathValue}&embed=1`
+        src = centralBaseUrl && centralBaseUrl !== window.location.origin
+          ? new URL(relative, centralBaseUrl).href : relative
+        missingCenter = !centralBaseUrl && !pageNodeIdFromPath(pathname ?? '')
       }
       // Skip failed or superseded loads: back should lead to a usable host.
       if (readyHost.current === nodeId) readyHost.current = undefined
       remember(readyHost.current ?? localId ?? '')
       failed.current = false
-      const relative = `${path}&embed=1`
-      const src = centralBaseUrl && centralBaseUrl !== window.location.origin
-        ? new URL(relative, centralBaseUrl).href : relative
-      setFrame({ nodeId, src, missingCenter: !centralBaseUrl && !pageNodeIdFromPath(pathname ?? '') })
+      setFrame({ nodeId, src, missingCenter, ...(origin === undefined ? {} : { origin }) })
       onViewingChange?.(true)
       setExpanded(false)
     } catch {
@@ -533,7 +593,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
           key={frame.src}
           t={t}
           {...frame}
-          origin={centralBaseUrl ?? window.location.origin}
+          origin={frame.origin ?? centralBaseUrl ?? window.location.origin}
           sessionRef={sessionRef}
           previous={previous || t('hostRow.selfPlaceholder')}
           onBack={() => { void switchTo(previous ?? '') }}

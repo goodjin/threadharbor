@@ -114,7 +114,12 @@ export type CentralNodeRow = {
   readonly lastHeartbeatAt: number | null
   /** Hashed machine fingerprint; omitted by older nodes/centers. */
   readonly machineId?: string
+  /** Public HTTPS port for the multi-port gateway; omitted by older centers or in path mode. */
+  readonly webPort?: number
 }
+
+/** Center web serving mode: legacy `/h/` path mode (default) or per-node public port. */
+export type CentralWebMode = 'path' | 'port'
 
 /** 节点列表同源应答。 */
 export type CentralNodesResponse = {
@@ -122,9 +127,16 @@ export type CentralNodesResponse = {
   readonly pageNodeId: string
   /** Public HTTP(S) origin only; never expose the node credentials. */
   readonly centralBaseUrl: string
+  /** Center serving mode; omitted by older centers (clients fall back to path mode). */
+  readonly webMode?: CentralWebMode
   /** This host's hashed machine fingerprint (including observer pages). */
   readonly selfMachineId?: string
 }
+
+/** Browser switch answer: legacy relative `/h/` path, or the validated port-mode URL. */
+export type CentralSwitchResponse =
+  | { readonly path: string }
+  | { readonly url: string }
 
 /** 从设置文档里解析 SSH 事实；坏 JSON 或非字符串字段一律当没填。 */
 export function parseCentralSsh(value: string | undefined): Partial<CentralSshFacts> {
@@ -166,7 +178,21 @@ export function parseCentralNodeRow(value: unknown): CentralNodeRow | undefined 
     ? record['lastHeartbeatAt']
     : null
   const machineId = nonEmpty(record['machineId'])
-  return { nodeId, title, online, tunnelUp, lastHeartbeatAt, ...(machineId === undefined ? {} : { machineId }) }
+  const webPort = validPort(record['webPort'])
+  return {
+    nodeId,
+    title,
+    online,
+    tunnelUp,
+    lastHeartbeatAt,
+    ...(machineId === undefined ? {} : { machineId }),
+    ...(webPort === undefined ? {} : { webPort }),
+  }
+}
+
+/** Optional positive port field: absent or malformed values are dropped. */
+export function validPort(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65_535 ? value : undefined
 }
 
 /**

@@ -1065,3 +1065,92 @@ describe('本机行退出与慢加载', () => {
     await unmount(root)
   })
 })
+
+describe('主机行：端口模式（webMode=port）', () => {
+  const PORT_BODY = {
+    pageNodeId: 'alpha',
+    webMode: 'port',
+    centralBaseUrl: 'https://dsh.agentlab.fun',
+    nodes: [
+      { nodeId: 'alpha', title: 'alpha', online: true, tunnelUp: true, lastHeartbeatAt: 1, webPort: 29_915 },
+      { nodeId: 'beta', title: 'gpu-server-01', online: true, tunnelUp: true, lastHeartbeatAt: 2, webPort: 29_519 },
+      { nodeId: 'gamma', title: 'dev-box', online: false, tunnelUp: false, lastHeartbeatAt: null },
+    ],
+  }
+  const handlerWith = (switchReply: unknown, body: unknown = PORT_BODY): Handler => url =>
+    url === CENTRAL_NODES_PATH ? reply(body) : reply(switchReply)
+
+  it('校验通过：iframe 用节点端口 url，布局与就绪握手发给 iframe 自己的 origin', async () => {
+    const { container, root } = await mount({
+      handler: handlerWith({ url: 'https://dsh.agentlab.fun:29519/?switch=one-shot' }),
+    })
+    await select(container, 2)
+    const iframe = document.querySelector('iframe')!
+    expect(iframe.getAttribute('src')).toBe('https://dsh.agentlab.fun:29519/?switch=one-shot&embed=1')
+    const post = vi.spyOn(iframe.contentWindow!, 'postMessage').mockImplementation(() => {})
+    frameEvent('load')
+    expect(post).toHaveBeenCalledWith(
+      { type: 'threadharbor:embed', headerHeight: 168 }, 'https://dsh.agentlab.fun:29519',
+    )
+    ready(iframe, 'https://dsh.agentlab.fun')
+    expect(iframe.parentElement?.dataset.phase).toBe('loading')
+    ready(iframe, 'https://dsh.agentlab.fun:29519')
+    expect(iframe.parentElement?.dataset.phase).toBe('ready')
+    await unmount(root)
+  })
+
+  it.each([
+    ['不同 hostname', 'https://evil.example:29519/?switch=one-shot'],
+    ['端口与目标行 webPort 不符', 'https://dsh.agentlab.fun:29915/?switch=one-shot'],
+    ['非根路径', 'https://dsh.agentlab.fun:29519/h/beta/?switch=one-shot'],
+    ['带有额外查询参数', 'https://dsh.agentlab.fun:29519/?switch=one-shot&next=%2F'],
+    ['缺少 switch 参数', 'https://dsh.agentlab.fun:29519/?embed=1'],
+    ['重复 switch 参数', 'https://dsh.agentlab.fun:29519/?switch=a&switch=b'],
+    ['非 http(s) 协议', 'javascript:alert(1)'],
+    ['相对地址', '/h/beta/?switch=one-shot'],
+  ])('拒绝不合规 url（%s）：不建 iframe 并提示失败', async (_label, url) => {
+    const { container, root } = await mount({ handler: handlerWith({ url }) })
+    await select(container, 2)
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.switchFailed'))
+    await unmount(root)
+  })
+
+  it.each([
+    ['目标行缺 webPort', {
+      ...PORT_BODY,
+      nodes: PORT_BODY.nodes.map(node => node.nodeId === 'beta' ? { ...node, webPort: undefined } : node),
+    }],
+    ['缺 centralBaseUrl', { ...PORT_BODY, centralBaseUrl: undefined }],
+  ])('缺校验依据（%s）：不信任 url，提示失败', async (_label, body) => {
+    const { container, root } = await mount({
+      handler: handlerWith({ url: 'https://dsh.agentlab.fun:29519/?switch=one-shot' }, body),
+    })
+    await select(container, 2)
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.switchFailed'))
+    await unmount(root)
+  })
+
+  it('port 模式收到旧式 path 应答：拒绝，不建 iframe', async () => {
+    const { container, root } = await mount({
+      handler: handlerWith({ path: '/h/beta/?switch=one-shot' }),
+    })
+    await select(container, 2)
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.switchFailed'))
+    await unmount(root)
+  })
+
+  it('path 模式显式声明 webMode=path：仍按原 /h/ 逻辑建 iframe', async () => {
+    const body = { ...PORT_BODY, webMode: 'path' }
+    const { container, root } = await mount({
+      handler: handlerWith({ path: '/h/beta/?switch=one-shot' }, body),
+    })
+    await select(container, 2)
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe(
+      'https://dsh.agentlab.fun/h/beta/?switch=one-shot&embed=1',
+    )
+    await unmount(root)
+  })
+})

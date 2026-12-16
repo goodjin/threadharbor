@@ -35,8 +35,11 @@ import {
   isValidCentralTitle,
   parseCentralNodeRow,
   parseCentralSsh,
+  validPort,
   type CentralConnectData,
   type CentralNodesResponse,
+  type CentralSwitchResponse,
+  type CentralWebMode,
   type ConnectMissing,
 } from './central-keys.ts'
 import { computeMachineId } from './machine-id.ts'
@@ -443,12 +446,14 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       const row = parseCentralNodeRow(item)
       return row === undefined ? [] : [row]
     })
+    const webMode = webModeOf(isRecord(reply.value) ? reply.value['webMode'] : undefined)
     const settings = deps.settings()
     const doc = settings === undefined ? undefined : await readDoc(settings).catch(() => undefined)
     const body: CentralNodesResponse = {
       nodes,
       pageNodeId: config.nodeId,
       centralBaseUrl: config.centralBaseUrl,
+      ...(webMode === undefined ? {} : { webMode }),
       selfMachineId: computeMachineId(doc?.data[CENTRAL_MACHINE_ID_KEY]),
     }
     return json(res, 200, body, true)
@@ -466,14 +471,24 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     // 中心 §5.8 口径是 fromNodeId/toNodeId：本机发起方在前，浏览器给的 nodeId 在后。
     const reply = await central('POST', CENTRAL_SWITCH_API_PATH, { fromNodeId: config.nodeId === '' ? 'local' : config.nodeId, toNodeId: nodeId })
     if (!reply.ok) return json(res, 502, { error: 'central-unreachable' })
-    // 中心 §5.8 发的是 { grant, toNodeId, expiresAt }：节点用它拼出浏览器要跳的地址。
+    // 中心 §5.8 发的是 { grant, toNodeId, expiresAt }，port 模式另带 webMode/toWebPort：
+    // 节点用它拼出浏览器要跳的地址。
     const issued = isRecord(reply.value) ? reply.value : undefined
     const grant = issued !== undefined && typeof issued['grant'] === 'string' ? issued['grant'] : undefined
     const target = issued !== undefined && typeof issued['toNodeId'] === 'string' ? issued['toNodeId'] : undefined
     if (grant === undefined || target === undefined) return json(res, 502, { error: 'central-bad-response' })
-    const path = `/h/${encodeURIComponent(target)}/?switch=${encodeURIComponent(grant)}`
-    // 应答只回 { path }：中心多给的字段不进浏览器。
-    return json(res, 200, { path }, true)
+    const webMode = webModeOf(issued?.['webMode'])
+    let answer: CentralSwitchResponse
+    if (webMode === 'port') {
+      const webPort = validPort(issued?.['toWebPort'])
+      const base = config.centralBaseUrl === '' ? undefined : new URL(config.centralBaseUrl)
+      if (webPort === undefined || base === undefined) return json(res, 502, { error: 'central-bad-response' })
+      answer = { url: `${base.protocol}//${base.hostname}:${webPort}/?switch=${encodeURIComponent(grant)}` }
+    } else {
+      answer = { path: `/h/${encodeURIComponent(target)}/?switch=${encodeURIComponent(grant)}` }
+    }
+    // 应答只回 { path } 或 { url }：中心多给的字段不进浏览器。
+    return json(res, 200, answer, true)
   }
 
   async function handleTunnel(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
@@ -719,6 +734,11 @@ function configOf(value: unknown): Config {
     nodeId: text('nodeId').trim(),
     dshPort: typeof port === 'number' ? port : Number.NaN,
   }
+}
+
+/** Center mode field: keep only the two known values; older centers omit it. */
+function webModeOf(value: unknown): CentralWebMode | undefined {
+  return value === 'path' || value === 'port' ? value : undefined
 }
 
 /** 中心地址只留协议/主机/端口；末尾斜杠与路径都丢掉（设计 §6.2）。 */
