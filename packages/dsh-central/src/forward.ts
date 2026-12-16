@@ -20,17 +20,63 @@ import { REWRITE_LIMIT_BYTES } from './constants.ts'
 import { nodeResponseHeaders } from './forward-policy.ts'
 import { rewriteBody, rewriteKind, rewriteLocation } from './rewrite.ts'
 
-/** Browser fetch-metadata headers that would look cross-site to the node's CSRF check. */
-const STRIPPED_FETCH_METADATA = new Set([
-  'sec-fetch-site',
-  'sec-fetch-mode',
-  'sec-fetch-dest',
-  'sec-fetch-user',
-])
-
-/** Only origins of the center's own public host may keep an Origin header. */
+/** Only origins of the center's own public host count as same-origin. */
 function isPublicOrigin(origin: string, publicHost: string): boolean {
-  return origin === `https://${publicHost}` || origin === `http://${publicHost}`
+  let url: URL
+  try {
+    url = new URL(origin)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  const host = publicHost.toLowerCase()
+  return url.origin === `https://${host}` || url.origin === `http://${host}`
+}
+
+/** True when a Referer is present and belongs to the configured embed whitelist. */
+function refererAllowed(req: IncomingMessage, options: ForwardOptions): boolean {
+  const referer = headerString(req.headers['referer'])
+  if (referer === undefined) return true
+  let origin: string
+  try {
+    origin = new URL(referer).origin.toLowerCase()
+  } catch {
+    return false
+  }
+  // frame-ancestors always includes 'self'.
+  if (isPublicOrigin(origin, options.publicHost)) return true
+  for (const raw of options.embedFrameAncestors ?? []) {
+    const entry = raw.toLowerCase()
+    if (entry === "'self'") {
+      if (isPublicOrigin(origin, options.publicHost)) return true
+      continue
+    }
+    if (entry === origin) return true
+    if (entry.endsWith(':*')) {
+      const prefix = entry.slice(0, -1)
+      if (origin.startsWith(prefix) && /^\d+$/.test(origin.slice(prefix.length))) return true
+    }
+  }
+  return false
+}
+
+/**
+ * A legitimate embed document navigation: the desktop page framing a node page
+ * (the first `?switch=...&embed=1` request and the 303 follow-up `?embed=1`).
+ * Only this narrow shape may have its cross-site fetch metadata normalized;
+ * API/fetch, non-navigation, form POST and WebSocket handshakes keep their
+ * browser-sent Origin/Sec-Fetch headers so the node's CSRF check still rejects
+ * cross-site requests.
+ */
+function isEmbedDocumentNavigation(req: IncomingMessage, method: string, options: ForwardOptions): boolean {
+  if (options.embed !== true) return false
+  if (method !== 'GET' && method !== 'HEAD') return false
+  const mode = headerString(req.headers['sec-fetch-mode'])?.trim().toLowerCase()
+  const dest = headerString(req.headers['sec-fetch-dest'])?.trim().toLowerCase()
+  if (mode !== 'navigate' || (dest !== 'document' && dest !== 'iframe')) return false
+  const origin = headerString(req.headers['origin'])
+  if (origin !== undefined && !isPublicOrigin(origin, options.publicHost)) return false
+  return refererAllowed(req, options)
 }
 
 /** Request headers that belong to this hop only and must not be forwarded (§5.7). */
@@ -144,7 +190,7 @@ export async function forwardUpgrade(
       port: options.port,
       method: 'GET',
       path: `${options.upstreamPath}${options.search}`,
-      headers: upgradeHeaders(req, cookie, options.publicHost),
+      headers: upgradeHeaders(req, cookie, options),
     })
 
     upstream.on('upgrade', (upRes, upSocket, upHead) => {
@@ -225,7 +271,7 @@ function sendUpstream(
       port: options.port,
       method,
       path: `${options.upstreamPath}${options.search}`,
-      headers: requestHeaders(req, cookie, options.publicHost),
+      headers: requestHeaders(req, method, cookie, options, true),
     }, response => {
       resolve({ kind: 'response', response })
     })
@@ -241,17 +287,27 @@ function sendUpstream(
 }
 
 /** The request headers as the node should see them: the browser's, minus this hop's own. */
-function requestHeaders(req: IncomingMessage, cookie: string | undefined, publicHost: string): Record<string, string | string[]> {
+function requestHeaders(
+  req: IncomingMessage,
+  method: string,
+  cookie: string | undefined,
+  options: ForwardOptions,
+  allowEmbedNavigation: boolean,
+): Record<string, string | string[]> {
   const headers: Record<string, string | string[]> = {}
+  const embedNavigation = allowEmbedNavigation && isEmbedDocumentNavigation(req, method, options)
   for (const [key, value] of Object.entries(req.headers)) {
     const lower = key.toLowerCase()
-    if (value === undefined || HOP_BY_HOP_REQUEST.has(lower) || STRIPPED_FETCH_METADATA.has(lower)) continue
-    if (lower === 'origin') {
-      // Browsers mark the desktop -> center iframe as cross-site. The center's
-      // grant/marker/cookie checks are the entry boundary; pass only the
-      // center's own origin so the node's CSRF check accepts the request.
+    if (value === undefined || HOP_BY_HOP_REQUEST.has(lower)) continue
+    if (embedNavigation && lower === 'sec-fetch-site') {
+      // Desktop -> center is cross-site; the node only sees this iframe document
+      // navigation. Normalize just this request's marker to same-origin.
+      headers[key] = 'same-origin'
+      continue
+    }
+    if (embedNavigation && lower === 'origin') {
       const origin = headerString(value)
-      if (origin === undefined || !isPublicOrigin(origin, publicHost)) continue
+      if (origin === undefined || !isPublicOrigin(origin, options.publicHost)) continue
     }
     headers[key] = value
   }
@@ -263,8 +319,10 @@ function requestHeaders(req: IncomingMessage, cookie: string | undefined, public
 }
 
 /** Upgrade headers: the browser's, with this hop's connection headers spelled out. */
-function upgradeHeaders(req: IncomingMessage, cookie: string | undefined, publicHost: string): Record<string, string | string[]> {
-  const headers = requestHeaders(req, cookie, publicHost)
+function upgradeHeaders(req: IncomingMessage, cookie: string | undefined, options: ForwardOptions): Record<string, string | string[]> {
+  // WebSocket handshakes are never document navigations: keep Origin/Sec-Fetch
+  // intact so cross-site handshakes are rejected by the node.
+  const headers = requestHeaders(req, 'GET', cookie, options, false)
   headers['connection'] = 'Upgrade'
   headers['upgrade'] = headerString(req.headers.upgrade) ?? 'websocket'
   return headers

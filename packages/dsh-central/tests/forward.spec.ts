@@ -37,7 +37,10 @@ afterEach(async () => {
 })
 
 /** One fake upstream plus the center that forwards to it. */
-async function setup(handler: Handler): Promise<{
+async function setup(
+  handler: Handler,
+  overrides: Parameters<typeof startCenter>[2] = {},
+): Promise<{
   upstream: { port: number; seen: Seen[] }
   center: { port: number }
   clock: FakeClock
@@ -45,7 +48,7 @@ async function setup(handler: Handler): Promise<{
   const upstream = await startUpstream(handler)
   closers.push(upstream.close)
   const clock = new FakeClock(TEST_EPOCH_MS)
-  const center = await startCenter(upstream.port, clock)
+  const center = await startCenter(upstream.port, clock, overrides)
   closers.push(center.close)
   return { upstream, center, clock }
 }
@@ -118,47 +121,140 @@ describe('HTTP 转发与改写', () => {
     expect(page.headers['accept-encoding']).toBe('identity')
   })
 
-  it('转发前剥离 sec-fetch-*、删除异源 Origin，保留同源 Origin 与其他头', async () => {
-    const { upstream, center } = await setup(exchangeAndPage(res => res.end('ok')))
+  it('合法 embed iframe 文档导航：只把 Sec-Fetch-Site 改写 same-origin，Origin 缺失时不补，其余头保留', async () => {
+    const { upstream, center } = await setup(exchangeAndPage(res => res.end('ok')), {
+      embedFrameAncestors: ['http://127.0.0.1:*'],
+    })
     await registerNode(center.port)
     const { cookie } = await switchAndGetCookie(center.port, 'mini')
 
-    const crossSite = await call(center.port, 'GET', '/h/mini/page', {
-      host: 'center.example.com',
+    const reply = await call(center.port, 'GET', '/h/mini/?embed=1', {
+      host: PUBLIC_HOST,
       cookie,
       authorization: 'Bearer browser-token',
       'x-custom': 'kept',
+      referer: 'http://127.0.0.1:60350/',
       'sec-fetch-site': 'cross-site',
       'sec-fetch-mode': 'navigate',
       'sec-fetch-dest': 'iframe',
       'sec-fetch-user': '?1',
-      origin: 'http://127.0.0.1:60350',
     })
-    expect(crossSite.status).toBe(200)
-    const seenCross = upstream.seen[upstream.seen.length - 1]!
-    for (const header of ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user', 'origin']) {
-      expect(seenCross.headers[header]).toBeUndefined()
-    }
-    expect(seenCross.headers.authorization).toBe('Bearer browser-token')
-    expect(seenCross.headers['x-custom']).toBe('kept')
-    expect(seenCross.headers.cookie).toContain('node_session=abc')
-    expect(seenCross.headers.host).toBe('center.example.com')
+    expect(reply.status).toBe(200)
+    const seen = upstream.seen[upstream.seen.length - 1]!
+    expect(seen.headers['sec-fetch-site']).toBe('same-origin')
+    expect(seen.headers['sec-fetch-mode']).toBe('navigate')
+    expect(seen.headers['sec-fetch-dest']).toBe('iframe')
+    expect(seen.headers['sec-fetch-user']).toBe('?1')
+    expect(seen.headers.origin).toBeUndefined()
+    expect(seen.headers.authorization).toBe('Bearer browser-token')
+    expect(seen.headers['x-custom']).toBe('kept')
+    expect(seen.headers.cookie).toContain('node_session=abc')
+    expect(seen.headers.host).toBe(PUBLIC_HOST)
+  })
 
-    const sameOrigin = await call(center.port, 'GET', '/h/mini/page', {
+  it('303 后的第二次 GET 与 HEAD/document 同样算 embed 导航；public Origin 保留', async () => {
+    const { upstream, center } = await setup(exchangeAndPage(res => res.end('ok')), {
+      embedFrameAncestors: ['https://desktop.example'],
+    })
+    await registerNode(center.port)
+    const { cookie } = await switchAndGetCookie(center.port, 'mini')
+
+    const redirectFollow = await call(center.port, 'GET', '/h/mini/?embed=1', {
       host: PUBLIC_HOST,
       cookie,
+      referer: 'https://desktop.example/app',
       origin: `https://${PUBLIC_HOST}`,
-      'sec-fetch-site': 'same-origin',
+      'sec-fetch-site': 'cross-site',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+    })
+    expect(redirectFollow.status).toBe(200)
+    const seenGet = upstream.seen[upstream.seen.length - 1]!
+    expect(seenGet.headers['sec-fetch-site']).toBe('same-origin')
+    expect(seenGet.headers.origin).toBe(`https://${PUBLIC_HOST}`)
+    expect(seenGet.headers['sec-fetch-dest']).toBe('document')
+
+    const head = await call(center.port, 'HEAD', '/h/mini/?embed=1', {
+      host: PUBLIC_HOST,
+      cookie,
+      'sec-fetch-site': 'cross-site',
       'sec-fetch-mode': 'navigate',
       'sec-fetch-dest': 'iframe',
     })
-    expect(sameOrigin.status).toBe(200)
-    const seenSame = upstream.seen[upstream.seen.length - 1]!
-    expect(seenSame.headers.origin).toBe(`https://${PUBLIC_HOST}`)
-    for (const header of ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest']) {
-      expect(seenSame.headers[header]).toBeUndefined()
+    expect(head.status).toBe(200)
+    const seenHead = upstream.seen[upstream.seen.length - 1]!
+    expect(seenHead.headers['sec-fetch-site']).toBe('same-origin')
+  })
+
+  it('非合法 embed 导航保留原始 Sec-Fetch/Origin（API GET/POST、非导航、表单 POST、异源 Origin、非白名单 Referer、无 embed、WS 之外）', async () => {
+    const { upstream, center } = await setup(exchangeAndPage(res => res.end('ok')), {
+      embedFrameAncestors: ['http://127.0.0.1:*'],
+    })
+    await registerNode(center.port)
+    const { cookie } = await switchAndGetCookie(center.port, 'mini')
+    const attacker = 'https://evil.example'
+    const cases: Array<{
+      method: string
+      path: string
+      headers: Record<string, string>
+      body?: string
+    }> = [
+      {
+        method: 'GET',
+        path: '/h/mini/api/session',
+        headers: { origin: attacker, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+      },
+      {
+        method: 'POST',
+        path: '/h/mini/api/session?embed=1',
+        headers: { origin: attacker, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+        body: '{}',
+      },
+      {
+        method: 'POST',
+        path: '/h/mini/?embed=1',
+        headers: { origin: attacker, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+        body: 'x=1',
+      },
+      {
+        method: 'GET',
+        path: '/h/mini/?embed=1',
+        headers: { origin: attacker, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe' },
+      },
+      {
+        method: 'GET',
+        path: '/h/mini/?embed=1',
+        headers: {
+          referer: 'https://evil.example/page',
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'iframe',
+        },
+      },
+      {
+        method: 'GET',
+        path: '/h/mini/',
+        headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' },
+      },
+      {
+        method: 'GET',
+        path: '/h/mini/api/session?embed=1',
+        headers: { origin: attacker, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+      },
+    ]
+    for (const scenario of cases) {
+      const reply = await call(center.port, scenario.method, scenario.path, {
+        host: PUBLIC_HOST,
+        cookie,
+        ...scenario.headers,
+      }, scenario.body)
+      expect(reply.status).toBe(200)
+      const seen = upstream.seen[upstream.seen.length - 1]!
+      for (const [name, value] of Object.entries(scenario.headers)) {
+        expect(seen.headers[name], `${scenario.method} ${scenario.path} header ${name}`).toBe(value)
+      }
+      expect(seen.headers.cookie).toContain('node_session=abc')
     }
-    expect(seenSame.headers.cookie).toContain('node_session=abc')
   })
 
   it('CSS 与 JS 前缀改写', async () => {

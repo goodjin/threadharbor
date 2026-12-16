@@ -132,7 +132,7 @@ describe('WebSocket 升级', () => {
     }
   })
 
-  it('升级请求同样剥离 sec-fetch-* 与异源 Origin，保留其他头与 cookie', async () => {
+  it('WebSocket 升级不是文档导航：保留异源 Origin 与 Sec-Fetch，不全局剥离', async () => {
     const upstream = await startUpstream(AUTH_NAME)
     const center = await startCenter(upstream.port, undefined, { cookieIsolation: true })
     closers.push(center.close)
@@ -150,9 +150,11 @@ describe('WebSocket 升级', () => {
     ]))
     await raw.waitFor('101 Switching Protocols')
     const seen = upstream.upgrades[0]!
-    for (const header of ['origin', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user']) {
-      expect(seen.headers[header]).toBeUndefined()
-    }
+    expect(seen.headers.origin).toBe('http://127.0.0.1:60350')
+    expect(seen.headers['sec-fetch-site']).toBe('cross-site')
+    expect(seen.headers['sec-fetch-mode']).toBe('websocket')
+    expect(seen.headers['sec-fetch-dest']).toBe('websocket')
+    expect(seen.headers['sec-fetch-user']).toBe('?1')
     expect(seen.headers['x-custom']).toBe('kept')
     expect(seen.headers.cookie).toContain(`${AUTH_NAME}=abc`)
     expect(seen.headers.host).toBe('center.example.com')

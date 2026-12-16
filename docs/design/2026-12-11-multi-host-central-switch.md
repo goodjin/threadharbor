@@ -341,7 +341,7 @@ ssh -R 在中心上留下的端口
 - 现在网关丢掉浏览器的 `Cookie`，自己拿着换来的 cookie（`host-gateway.ts:54-66`）。新转发**把浏览器的 Cookie 原样送上去**，也把上游的 `Set-Cookie` 原样送回来。原因见下一小节。
 - `Host` 原样用浏览器正在访问的那个。不要改写成 `127.0.0.1`。节点的 `--trusted-host` 和 cookie 都认这个值。
 - 查询串、方法、其余头（除 hop-by-hop）原样。`X-Forwarded-*` 节点不读（`api-request-trust.ts:91-118` 的实现里没有这些头），不要靠它过检。
-- 转发前清掉浏览器的 `sec-fetch-site` / `sec-fetch-mode` / `sec-fetch-dest` / `sec-fetch-user`；`Origin` 只有等于中心 public origin（`https://<publicHost>` 或 `http://<publicHost>`）才保留，其余删除。否则桌面 iframe 的跨站标记会让节点 DSH 0.3.0 的 CSRF 校验直接回 403（入口边界由中心的 grant/marker/cookie 校验把守）。
+- 只有「合法 embed 文档导航」才改写来源头：`GET`/`HEAD`、查询带 `embed=1` 且白名单非空、`sec-fetch-mode: navigate`、`sec-fetch-dest` 为 `document` 或 `iframe`、`Origin` 缺失或等于中心 public origin、`Referer`（若带）属于 `embedFrameAncestors` 白名单；此时把 `sec-fetch-site` 改写为 `same-origin`。桌面 iframe 切页（含 303 后的第二次 `?embed=1` GET）靠这一条通过节点 DSH 0.3.0 的 CSRF 校验。其余请求（API/XHR、POST、非导航、非 embed、WebSocket 升级）原样保留 `Sec-Fetch-*` 与 `Origin` 交给节点拒绝（403），不能全局剥离，否则会关掉节点对跨站请求/CSWSH 的防护。
 
 响应体改写范围与现在一致：HTML、CSS、JS 以及 `Location`。上限继续用现有的 32 MiB（`host-gateway-path.ts` 里的 `REWRITE_LIMIT_BYTES`）。超过则不改写并记一条日志，避免把二进制当文本。
 
