@@ -282,9 +282,10 @@ describe('主机行：接口失败时的降级', () => {
     await unmount(root)
   })
 
-  it('一次都没拿到：只显示当前这一台，名字未知时用「本机」占位，不出现空白', async () => {
+  it('一次都没拿到：只显示当前这一台，占位行显示「本机 · nodeId」，不出现空白', async () => {
     window.history.replaceState({}, '', '/h/alpha/')
     const { container, root } = await mount({ handler: () => reply({ error: 'central-unreachable' }, 502) })
+    await flush()
 
     expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
     expect(trigger(container).getAttribute('aria-expanded')).toBe('false')
@@ -294,8 +295,7 @@ describe('主机行：接口失败时的降级', () => {
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
     expect(rows(container)).toHaveLength(1)
-    expect(text(rows(container)[0] ?? null)).toContain(t('hostRow.selfPlaceholder'))
-    expect(text(rows(container)[0] ?? null)).toContain(t('hostRow.selfTag'))
+    expect(text(rows(container)[0] ?? null)).toBe(t('hostRow.selfWithName', { name: 'alpha' }))
     await unmount(root)
   })
 
@@ -805,26 +805,30 @@ describe('主机行：本机改名', () => {
     await unmount(root)
   })
 
-  it('观察者：预填 host-store 当前名称，保存 synced=false 后留下未同步提示', async () => {
+  it('观察者：占位行显示 host-store 本机名称；预填当前名称，保存 synced=false 后行内名称立即更新并留提示', async () => {
     const observerNodes = {
       pageNodeId: 'desktop',
       nodes: NODES_BODY.nodes,
     }
+    let hostTitle = '桌面-改名测试'
     let saved = ''
     const handler: Handler = (url, init) => {
       if (url === CENTRAL_NODES_PATH) return reply(observerNodes)
       if (url === CENTRAL_TITLE_PATH) {
         if (init?.method === 'POST') {
           saved = (JSON.parse(String(init.body)) as { title: string }).title
+          hostTitle = saved
           return reply({ title: saved, synced: false })
         }
-        return reply({ title: '桌面-改名测试', nodeId: 'desktop' })
+        return reply({ title: hostTitle, nodeId: 'desktop' })
       }
       throw new Error(`unexpected url ${url}`)
     }
     const { container, root, calls } = await mount({ handler })
+    await flush()
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
+    expect(text(rows(container)[0] ?? null)).toBe(t('hostRow.selfWithName', { name: '桌面-改名测试' }))
     act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
     await flush()
 
@@ -836,12 +840,13 @@ describe('主机行：本机改名', () => {
     expect(saved).toBe('桌面-改名测试2')
     expect(container.querySelector('form')).toBeNull()
     expect(text(container.querySelector('[role="status"]'))).toBe(t('hostRow.rename.savedPending'))
+    expect(text(rows(container)[0] ?? null)).toBe(t('hostRow.selfWithName', { name: '桌面-改名测试2' }))
     expect(calls.filter(call => call.url === CENTRAL_NODES_PATH)).toHaveLength(3)
     expect(text(trigger(container))).toContain(t('hostRow.triggerLabel'))
     await unmount(root)
   })
 
-  it('host-store 没有 title 时回退预填 nodeId', async () => {
+  it('host-store 没有 title 时占位行与预填都回退 nodeId', async () => {
     const observerNodes = { pageNodeId: 'desktop', nodes: NODES_BODY.nodes }
     const handler: Handler = (url, init) => {
       if (url === CENTRAL_NODES_PATH) return reply(observerNodes)
@@ -851,8 +856,10 @@ describe('主机行：本机改名', () => {
       throw new Error(`unexpected url ${url}`)
     }
     const { container, root } = await mount({ handler })
+    await flush()
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
+    expect(text(rows(container)[0] ?? null)).toBe(t('hostRow.selfWithName', { name: 'desktop' }))
     act(() => { renameOpenButton(container).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
     await flush()
     expect(renameInput(container).value).toBe('desktop')

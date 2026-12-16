@@ -155,6 +155,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
   const [expanded, setExpanded] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
+  const [localTitle, setLocalTitle] = useState('')
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState('')
   const [titleSaving, setTitleSaving] = useState(false)
@@ -203,6 +204,25 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
   }, [refreshSeq])
 
   const localId = resolvePageNodeId(responsePageId, pathname)
+  const localListed = localId !== undefined && nodes !== undefined && nodes.some(node => node.nodeId === localId)
+  useEffect(() => {
+    if (localId === undefined || localListed) return
+    let cancelled = false
+    const load = async (): Promise<void> => {
+      try {
+        const response = await fetchFace(CENTRAL_TITLE_PATH, {
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+        })
+        if (!response.ok) return
+        const payload: unknown = await response.json()
+        const stored = isRecord(payload) && typeof payload['title'] === 'string' ? payload['title'].trim() : ''
+        if (!cancelled) setLocalTitle(stored)
+      } catch { /* 取不到就用 nodeId 回退显示 */ }
+    }
+    void load()
+    return () => { cancelled = true }
+  }, [localId, localListed, fetchFace])
   const currentId = frame?.nodeId ?? localId
   const rows: readonly HostNode[] = nodes === undefined
     ? (localId === undefined ? [] : [placeholderNode(localId)])
@@ -212,6 +232,10 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
   const current: HostNode | undefined = currentId === undefined ? undefined : rows.find(node => node.nodeId === currentId)
 
   const displayName = (node: HostNode): string => {
+    if (node.online === null) {
+      const name = localTitle.trim() !== '' ? localTitle.trim() : node.nodeId
+      return t('hostRow.selfWithName', { name })
+    }
     const title = node.title.trim()
     return title === '' ? t('hostRow.selfPlaceholder') : title
   }
@@ -305,10 +329,15 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
         return
       }
       let synced = false
+      let savedTitle = title
       try {
         const payload: unknown = await response.json()
         synced = isRecord(payload) && payload['synced'] === true
+        if (isRecord(payload) && typeof payload['title'] === 'string' && payload['title'].trim() !== '') {
+          savedTitle = payload['title'].trim()
+        }
       } catch { /* 200 但应答不成形：按未同步提示，不让用户以为已经进列表 */ }
+      setLocalTitle(savedTitle)
       setEditingTitle(false)
       setTitleDraft('')
       setTitleNotice(t(synced ? 'hostRow.rename.savedSynced' : 'hostRow.rename.savedPending'))
@@ -400,7 +429,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
                 />
                 <span className={css.itemName}>{displayName(node)}</span>
                 {offline && <span className={css.offlineText}>{t('hostRow.offline')}</span>}
-                {node.nodeId === localId && <span className={css.selfTag}>{t('hostRow.selfTag')}</span>}
+                {node.nodeId === localId && node.online !== null && <span className={css.selfTag}>{t('hostRow.selfTag')}</span>}
               </button>
             )
           })}
