@@ -67,6 +67,9 @@ const EXPECTED_METHOD: Readonly<Record<string, string>> = {
 }
 
 /** The 401 body when a `/h/` request has no valid marker: it tells a person what to do, nothing else (§5.8). */
+/** Hashed machine fingerprint: printable token, 1–128 characters. */
+const MACHINE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+
 const NO_MARKER_MESSAGE = '这个地址需要先从那台主机切换过来：回到任意一台已经打开的节点，再点一次切换。'
 /** The 401 body when a switch grant is unknown, used, or past its minute (§5.8). */
 const BAD_GRANT_MESSAGE = '切换凭据无效或已过期，请回到任意一台已经打开的节点再点一次切换。'
@@ -78,6 +81,7 @@ type NodeListItem = {
   readonly online: boolean
   readonly tunnelUp: boolean | null
   readonly lastHeartbeatAt: number | null
+  readonly machineId?: string
 }
 
 /** One node's facts as returned by `/central/v1/status` (§5.5): the list item plus the port and SSH facts. */
@@ -356,6 +360,7 @@ export class CentralServer {
       online: this.#registry.isOnline(record, now),
       tunnelUp: record.tunnelUp ?? null,
       lastHeartbeatAt: record.lastHeartbeatAt ?? null,
+      ...(record.machineId === undefined ? {} : { machineId: record.machineId }),
     }))
     sendJson(res, 200, { nodes })
   }
@@ -729,6 +734,7 @@ type RegisterFields = {
     title: string
     dshPort: number
     launchToken: string
+    machineId?: string
     sshTarget: string
     sshPort?: number
     sshUser: string
@@ -752,6 +758,9 @@ function parseRegisterBody(body: unknown): RegisterFields | undefined {
 
   const launchToken = record.launchToken
   if (typeof launchToken !== 'string' || launchToken.length === 0) return undefined
+
+  const machineId = record.machineId
+  if (machineId !== undefined && (typeof machineId !== 'string' || !MACHINE_ID_PATTERN.test(machineId))) return undefined
 
   const ssh = record.ssh
   if (typeof ssh !== 'object' || ssh === null || Array.isArray(ssh)) return undefined
@@ -778,6 +787,7 @@ function parseRegisterBody(body: unknown): RegisterFields | undefined {
       title,
       dshPort,
       launchToken,
+      ...(machineId === undefined ? {} : { machineId }),
       sshTarget: sshTarget as string,
       ...(sshPort === undefined ? {} : { sshPort }),
       sshUser: sshUser as string,

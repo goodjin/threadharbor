@@ -896,3 +896,99 @@ describe('主机行：本机改名', () => {
     await unmount(root)
   })
 })
+
+describe('主机行：同机去重（machineId）', () => {
+  it('观察者页隐藏所有同机已登记节点（离线/隧道未通也隐藏），远端多节点不合并；点本机行打开 online 优先的同机节点页', async () => {
+    const body = {
+      pageNodeId: 'desktop',
+      selfMachineId: 'self-fp',
+      nodes: [
+        { nodeId: 'bridge1-off', title: 'bridge1-off', online: false, tunnelUp: false, lastHeartbeatAt: 1, machineId: 'self-fp' },
+        { nodeId: 'bridge1', title: 'bridge1', online: true, tunnelUp: true, lastHeartbeatAt: 3, machineId: 'self-fp' },
+        { nodeId: 'bridge1-down', title: 'bridge1-down', online: true, tunnelUp: false, lastHeartbeatAt: 2, machineId: 'self-fp' },
+        { nodeId: 'macmini', title: 'macmini', online: true, tunnelUp: true, lastHeartbeatAt: 4, machineId: 'other-fp' },
+        { nodeId: 'tencent03', title: 'tencent03', online: true, tunnelUp: true, lastHeartbeatAt: 5, machineId: 'other-fp' },
+      ],
+    }
+    const handler: Handler = (url, init) => {
+      if (url === CENTRAL_NODES_PATH) return reply(body)
+      if (url === CENTRAL_TITLE_PATH) return reply({ title: 'good-m5', nodeId: 'desktop' })
+      if (url === CENTRAL_SWITCH_PATH) {
+        const requested = JSON.parse(String(init?.body)) as { nodeId: string }
+        return reply({ path: `/h/${requested.nodeId}/?switch=swap` })
+      }
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root, calls } = await mount({ handler })
+    await flush()
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+
+    expect(rows(container).map(row => rowName(row))).toEqual([
+      t('hostRow.selfWithName', { name: 'good-m5' }),
+      'macmini',
+      'tencent03',
+    ])
+
+    act(() => { rows(container)[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+    const switched = calls.find(call => call.url === CENTRAL_SWITCH_PATH)
+    expect(JSON.parse(String(switched?.init?.body))).toEqual({ nodeId: 'bridge1' })
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/bridge1/?switch=swap&embed=1')
+    await unmount(root)
+  })
+
+  it('已登记节点页保留当前节点行、隐藏同机其它节点；远端同机多节点仍分别显示', async () => {
+    const body = {
+      pageNodeId: 'bridge1',
+      selfMachineId: 'self-fp',
+      nodes: [
+        { nodeId: 'bridge1', title: 'bridge1', online: true, tunnelUp: true, lastHeartbeatAt: 1, machineId: 'self-fp' },
+        { nodeId: 'bridge1-old', title: 'bridge1-old', online: false, tunnelUp: false, lastHeartbeatAt: 2, machineId: 'self-fp' },
+        { nodeId: 'bridge1-down', title: 'bridge1-down', online: true, tunnelUp: false, lastHeartbeatAt: 3, machineId: 'self-fp' },
+        { nodeId: 'macmini', title: 'macmini', online: true, tunnelUp: true, lastHeartbeatAt: 4, machineId: 'other-fp' },
+        { nodeId: 'macmini-2', title: 'macmini-2', online: true, tunnelUp: true, lastHeartbeatAt: 5, machineId: 'other-fp' },
+      ],
+    }
+    const handler: Handler = (url) => {
+      if (url === CENTRAL_NODES_PATH) return reply(body)
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root } = await mount({ handler })
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+
+    expect(rows(container).map(row => rowName(row))).toEqual(['bridge1', 'macmini', 'macmini-2'])
+    const current = rows(container).filter(row => row.getAttribute('data-current') === 'true')
+    expect(current).toHaveLength(1)
+    expect(rowName(current[0]!)).toBe('bridge1')
+    expect(text(current[0]!)).toContain(t('hostRow.selfTag'))
+    await unmount(root)
+  })
+
+  it('旧节点/旧中心没有 machineId 字段时不去重（向后兼容）', async () => {
+    const body = {
+      pageNodeId: 'desktop',
+      selfMachineId: 'self-fp',
+      nodes: [
+        { nodeId: 'bridge1', title: 'bridge1', online: true, tunnelUp: true, lastHeartbeatAt: 1 },
+        { nodeId: 'macmini', title: 'macmini', online: true, tunnelUp: true, lastHeartbeatAt: 2 },
+      ],
+    }
+    const handler: Handler = (url) => {
+      if (url === CENTRAL_NODES_PATH) return reply(body)
+      if (url === CENTRAL_TITLE_PATH) return reply({ title: '', nodeId: 'desktop' })
+      throw new Error(`unexpected url ${url}`)
+    }
+    const { container, root } = await mount({ handler })
+    await flush()
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+    expect(rows(container).map(row => rowName(row))).toEqual([
+      t('hostRow.selfWithName', { name: 'desktop' }),
+      'bridge1',
+      'macmini',
+    ])
+    await unmount(root)
+  })
+})

@@ -218,6 +218,7 @@ ssh -R 在中心上留下的端口
 | `title` | 是 | 显示名，1～64 个 Unicode 码位，不含控制字符 |
 | `dshPort` | 是 | 节点本机 DSH 端口，1～65535 |
 | `launchToken` | 是 | 当前启动令牌，非空字符串。中心只收不回显 |
+| `machineId` | 否 | 域分隔 SHA-256 机器指纹（1–128 可打印字符，旧节点可省略；用于同机去重） |
 | `ssh.target` | 是 | 节点拨过去的主机名或 IP，给连接页填命令用 |
 | `ssh.port` | 否 | SSH 端口，默认 22 |
 | `ssh.user` | 是 | SSH 用户 |
@@ -278,6 +279,7 @@ ssh -R 在中心上留下的端口
 | `online` | `now - lastHeartbeatAt <= 90s` |
 | `tunnelUp` | 最近一次探测 |
 | `lastHeartbeatAt` | 从未心跳则为 `null`（刚登记完、下一次心跳前） |
+| `machineId` | 可选；节点上报的机器指纹，旧节点无此字段（不参与去重） |
 
 不含端口、SSH、启动令牌。排序按 `nodeId` 字节序，保证各节点看到的顺序一致。
 

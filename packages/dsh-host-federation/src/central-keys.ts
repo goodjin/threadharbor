@@ -30,6 +30,9 @@ export const CENTRAL_NODE_ID_PATTERN = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/
 /** 设置槽 data 里的显示名：改名后立即重新登记，中心列表即刷新。 */
 export const CENTRAL_TITLE_KEY = 'dsh.central.title'
 
+/** 设置槽 data 里的可选机器指纹覆盖（应对 VM/容器克隆；哈希后上报）。 */
+export const CENTRAL_MACHINE_ID_KEY = 'dsh.central.machineId'
+
 /** 名称上限：1–64 个 Unicode 码位，不含控制字符（与中心登记校验对齐）。 */
 export const CENTRAL_TITLE_MAX_CODE_POINTS = 64
 
@@ -109,6 +112,8 @@ export type CentralNodeRow = {
   readonly online: boolean
   readonly tunnelUp: boolean
   readonly lastHeartbeatAt: number | null
+  /** Hashed machine fingerprint; omitted by older nodes/centers. */
+  readonly machineId?: string
 }
 
 /** 节点列表同源应答。 */
@@ -117,6 +122,8 @@ export type CentralNodesResponse = {
   readonly pageNodeId: string
   /** Public HTTP(S) origin only; never expose the node credentials. */
   readonly centralBaseUrl: string
+  /** This host's hashed machine fingerprint (including observer pages). */
+  readonly selfMachineId?: string
 }
 
 /** 从设置文档里解析 SSH 事实；坏 JSON 或非字符串字段一律当没填。 */
@@ -158,7 +165,8 @@ export function parseCentralNodeRow(value: unknown): CentralNodeRow | undefined 
   const lastHeartbeatAt = typeof record['lastHeartbeatAt'] === 'number' && Number.isFinite(record['lastHeartbeatAt'])
     ? record['lastHeartbeatAt']
     : null
-  return { nodeId, title, online, tunnelUp, lastHeartbeatAt }
+  const machineId = nonEmpty(record['machineId'])
+  return { nodeId, title, online, tunnelUp, lastHeartbeatAt, ...(machineId === undefined ? {} : { machineId }) }
 }
 
 /**

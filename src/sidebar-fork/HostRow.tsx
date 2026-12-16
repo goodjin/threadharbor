@@ -27,6 +27,8 @@ export type HostNode = {
   online: boolean | null
   tunnelUp: boolean
   lastHeartbeatAt: number | null
+  /** Hashed machine fingerprint; absent for older nodes/centers. */
+  machineId?: string
 }
 
 export type HostRowProps = {
@@ -44,6 +46,7 @@ type NodesPayload = {
   nodes: HostNode[]
   pageNodeId: string | undefined
   centralBaseUrl: string | undefined
+  selfMachineId: string | undefined
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -68,12 +71,15 @@ function parseNode(value: unknown): HostNode | undefined {
   const online = value['online']
   const tunnelUp = value['tunnelUp']
   const lastHeartbeatAt = value['lastHeartbeatAt']
+  const machineId = typeof value['machineId'] === 'string' && value['machineId'].trim() !== ''
+    ? value['machineId'].trim() : undefined
   return {
     nodeId,
     title: typeof title === 'string' ? title : nodeId,
     online: typeof online === 'boolean' ? online : false,
     tunnelUp: typeof tunnelUp === 'boolean' ? tunnelUp : false,
     lastHeartbeatAt: typeof lastHeartbeatAt === 'number' ? lastHeartbeatAt : null,
+    ...(machineId === undefined ? {} : { machineId }),
   }
 }
 
@@ -89,10 +95,13 @@ export function parseNodesPayload(body: unknown): NodesPayload | undefined {
   if (!Array.isArray(nodes)) return undefined
   const parsed = nodes.map(parseNode).filter((node): node is HostNode => node !== undefined)
   const pageNodeId = body['pageNodeId']
+  const selfMachineId = typeof body['selfMachineId'] === 'string' && body['selfMachineId'].trim() !== ''
+    ? body['selfMachineId'].trim() : undefined
   return {
     nodes: parsed,
     pageNodeId: typeof pageNodeId === 'string' && pageNodeId !== '' ? pageNodeId : undefined,
     centralBaseUrl: centralOrigin(body['centralBaseUrl']),
+    selfMachineId,
   }
 }
 
@@ -150,7 +159,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
   const request = useRef<AbortController | undefined>(undefined)
   useEffect(() => () => { request.current?.abort() }, [])
   const [list, setList] = useState<NodesPayload>()
-  const { nodes, pageNodeId: responsePageId, centralBaseUrl } = list ?? {}
+  const { nodes, pageNodeId: responsePageId, centralBaseUrl, selfMachineId } = list ?? {}
   const [stale, setStale] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const [switching, setSwitching] = useState(false)
@@ -224,12 +233,27 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
     return () => { cancelled = true }
   }, [localId, localListed, fetchFace])
   const currentId = frame?.nodeId ?? localId
-  const rows: readonly HostNode[] = nodes === undefined
+  const sameMachineNodes = selfMachineId !== undefined && nodes !== undefined
+    ? nodes.filter(node => node.machineId === selfMachineId)
+    : []
+  // Observer page: hide same-machine registered nodes and let the local row open
+  // the same-machine node page (prefer an online one, then list order).
+  const localTarget = localId !== undefined && !localListed
+    ? (sameMachineNodes.find(node => node.online) ?? sameMachineNodes[0])
+    : undefined
+  const visibleNodes: readonly HostNode[] | undefined = nodes === undefined
+    ? undefined
+    : nodes.filter(node => !(
+      selfMachineId !== undefined && node.machineId === selfMachineId && node.nodeId !== localId
+    ))
+  const rows: readonly HostNode[] = visibleNodes === undefined
     ? (localId === undefined ? [] : [placeholderNode(localId)])
-    : (localId !== undefined && !nodes.some(node => node.nodeId === localId)
-        ? [placeholderNode(localId), ...nodes]
-        : nodes)
-  const current: HostNode | undefined = currentId === undefined ? undefined : rows.find(node => node.nodeId === currentId)
+    : (localId !== undefined && !localListed
+        ? [placeholderNode(localId), ...visibleNodes]
+        : visibleNodes)
+  const current: HostNode | undefined = currentId === undefined
+    ? undefined
+    : (nodes?.find(node => node.nodeId === currentId) ?? rows.find(node => node.nodeId === currentId))
 
   const displayName = (node: HostNode): string => {
     if (node.online === null) {
@@ -261,7 +285,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
       return
     }
     if (nodeId === currentId && !failed.current) { setExpanded(false); return }
-    const node = rows.find(row => row.nodeId === nodeId)
+    const node = nodes?.find(row => row.nodeId === nodeId) ?? rows.find(row => row.nodeId === nodeId)
     if (node?.online === false) {
       setNotice(t('hostRow.offlineNotice', { title: displayName(node) }))
       return
@@ -426,7 +450,10 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
                 data-current={isCurrent ? 'true' : undefined}
                 data-offline={offline ? 'true' : undefined}
                 data-tunnel-down={tunnelDown ? 'true' : undefined}
-                onClick={() => { void switchTo(node.nodeId) }}
+                onClick={() => {
+                  const targetId = node.online === null && localTarget !== undefined ? localTarget.nodeId : node.nodeId
+                  void switchTo(targetId)
+                }}
               >
                 <span
                   className={css.dot}

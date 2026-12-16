@@ -311,3 +311,27 @@ describe('端口分配：避让 OS 占用与持久化', () => {
     expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ n1: asJson(again).listenPort })
   })
 })
+
+describe('machineId 透传', () => {
+  it('注册接受可选 machineId，nodes 列表按行透传；未上报则省略字段', async () => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const withId = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1', { machineId: 'abc123._:-XYZ' }), bearer(nodeToken('n1')))
+    expect(withId.status).toBe(200)
+    await dispatch(server, 'POST', '/central/v1/register', registerBody('alpha'), bearer(nodeToken('alpha')))
+    const listed = await dispatch(server, 'GET', '/central/v1/nodes', undefined, bearer(TOKEN))
+    expect(listed.status).toBe(200)
+    const nodes = asJson(listed).nodes as Array<Record<string, unknown>>
+    expect(nodes.find(node => node['nodeId'] === 'n1')?.['machineId']).toBe('abc123._:-XYZ')
+    expect(nodes.find(node => node['nodeId'] === 'alpha')).not.toHaveProperty('machineId')
+  })
+
+  it.each(['', ' ', 'a b', 'a/b', 'a'.repeat(129), 42])('非法 machineId %j 回 400', async value => {
+    const { server } = serverWithProbe()
+    stubProbe(false)
+    const res = await dispatch(server, 'POST', '/central/v1/register', registerBody('n1', { machineId: value }), bearer(nodeToken('n1')))
+    expect(res.status).toBe(400)
+    expect(asJson(res)).toEqual({ error: 'bad-request' })
+    expect(server.registry.get('n1')).toBeUndefined()
+  })
+})

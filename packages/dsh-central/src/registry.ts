@@ -35,6 +35,8 @@ export type NodeRegistration = {
   readonly dshPort: number
   /** The node's current launch token. Held in memory only, never echoed back. */
   readonly launchToken: string
+  /** Hashed machine fingerprint for same-machine dedupe; optional for older nodes. */
+  readonly machineId?: string
   /** Host or IP to ssh to, for the connect page's command template. */
   readonly sshTarget: string
   readonly sshPort?: number

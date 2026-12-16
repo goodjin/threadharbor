@@ -20,6 +20,7 @@ import {
   CENTRAL_HEARTBEAT_PATH,
   CENTRAL_LEGACY_CLEANUP_PATH,
   CENTRAL_LEGACY_KEYS,
+  CENTRAL_MACHINE_ID_KEY,
   CENTRAL_NODES_API_PATH,
   CENTRAL_NODES_PATH,
   CENTRAL_NODE_ID_PATTERN,
@@ -38,6 +39,7 @@ import {
   type CentralNodesResponse,
   type ConnectMissing,
 } from './central-keys.ts'
+import { computeMachineId } from './machine-id.ts'
 import {
   LAUNCHD_PLIST_PATH,
   SYSTEMD_UNIT_PATH,
@@ -246,6 +248,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       title,
       dshPort: config.dshPort,
       launchToken: token,
+      machineId: computeMachineId(doc.data[CENTRAL_MACHINE_ID_KEY]),
       ssh: {
         target: ssh.target ?? '',
         ...(ssh.port === undefined ? {} : { port: ssh.port }),
@@ -440,7 +443,14 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       const row = parseCentralNodeRow(item)
       return row === undefined ? [] : [row]
     })
-    const body: CentralNodesResponse = { nodes, pageNodeId: config.nodeId, centralBaseUrl: config.centralBaseUrl }
+    const settings = deps.settings()
+    const doc = settings === undefined ? undefined : await readDoc(settings).catch(() => undefined)
+    const body: CentralNodesResponse = {
+      nodes,
+      pageNodeId: config.nodeId,
+      centralBaseUrl: config.centralBaseUrl,
+      selfMachineId: computeMachineId(doc?.data[CENTRAL_MACHINE_ID_KEY]),
+    }
     return json(res, 200, body, true)
   }
 

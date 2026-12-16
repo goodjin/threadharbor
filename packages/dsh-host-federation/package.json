@@ -18,6 +18,10 @@
       "types": "./src/central-node.ts",
       "default": "./src/central-node.ts"
     },
+    "./machine-id": {
+      "types": "./src/machine-id.ts",
+      "default": "./src/machine-id.ts"
+    },
     "./package.json": "./package.json"
   },
   "dependencies": {

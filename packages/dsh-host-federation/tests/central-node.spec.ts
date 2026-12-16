@@ -14,6 +14,7 @@ import { apply, createCentralNode, type Config } from '../src/central-node.ts'
 import {
   CENTRAL_CONNECT_PATH,
   CENTRAL_LEGACY_CLEANUP_PATH,
+  CENTRAL_MACHINE_ID_KEY,
   CENTRAL_NODES_PATH,
   CENTRAL_SWITCH_PATH,
   CENTRAL_TUNNEL_PATH,
@@ -21,6 +22,7 @@ import {
   CENTRAL_TITLE_KEY,
   CENTRAL_TITLE_PATH,
 } from '../src/central-keys.ts'
+import { computeMachineId } from '../src/machine-id.ts'
 import { FULL_UI_PAIR_PATH, HOST_ACCESS_ORIGIN_KEY } from '../src/federation-keys.ts'
 import { launchdPlist, systemdUnit, tunnelCommand, LAUNCHD_PLIST_PATH, SYSTEMD_UNIT_PATH } from '../src/central-command.ts'
 
@@ -314,6 +316,7 @@ describe('登记与心跳', () => {
         title: '工作室主机',
         dshPort: 3080,
         launchToken: 'launch-token-1',
+        machineId: computeMachineId(),
         ssh: {
           target: 'harbor.example.com',
           port: 2222,
@@ -394,7 +397,8 @@ describe('同源代理', () => {
       const reply = await invoke(runtime.handleNodes, 'GET')
       expect(reply.status).toBe(200)
       expect(reply.headers['cache-control']).toBe('no-store')
-      expect(jsonBody(reply)).toEqual({
+      const listed = jsonBody(reply) as Record<string, unknown>
+      expect(listed).toEqual({
         nodes: [{
           nodeId: 'macbook',
           title: '工作室主机',
@@ -404,7 +408,9 @@ describe('同源代理', () => {
         }],
         pageNodeId: 'macbook',
         centralBaseUrl: central.origin,
+        selfMachineId: computeMachineId(),
       })
+      expect((listed['nodes'] as Array<Record<string, unknown>>)[0]).not.toHaveProperty('machineId')
     } finally {
       runtime.stop()
       await central.close()
@@ -457,6 +463,54 @@ describe('同源代理', () => {
       observer.stop()
       bare.stop()
       await central.close()
+    }
+  })
+
+  it('host-store dsh.central.machineId 覆盖机器指纹，并随登记与 selfMachineId 生效', async () => {
+    const central = await createCentral()
+    const settings = createSettings({ ...fullSettings(), [CENTRAL_MACHINE_ID_KEY]: 'custom-vm-id' })
+    const runtime = createCentralNode({
+      config: configFor(central.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      const register = central.seen.find(entry => entry.path === '/central/v1/register')
+      expect((register?.body as Record<string, unknown>)['machineId']).toBe(computeMachineId('custom-vm-id'))
+      const reply = await invoke(runtime.handleNodes, 'GET')
+      expect(jsonBody(reply)).toMatchObject({ selfMachineId: computeMachineId('custom-vm-id') })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('列表行透传中心下发的 machineId；旧中心无字段时省略该属性', async () => {
+    const withMachine = await createCentral({
+      nodes: {
+        nodes: [{
+          nodeId: 'macbook', title: '工作室主机', online: true, tunnelUp: true,
+          lastHeartbeatAt: 1, machineId: 'hashed-other-machine',
+        }],
+      },
+    })
+    const settings = createSettings(fullSettings())
+    const runtime = createCentralNode({
+      config: configFor(withMachine.origin),
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(withMachine.origin).host] }),
+      log: () => {},
+    })
+    try {
+      const reply = await invoke(runtime.handleNodes, 'GET')
+      const body = jsonBody(reply) as { nodes: Array<Record<string, unknown>>; selfMachineId: string }
+      expect(body.nodes[0]?.['machineId']).toBe('hashed-other-machine')
+      expect(body.selfMachineId).toBe(computeMachineId())
+    } finally {
+      runtime.stop()
+      await withMachine.close()
     }
   })
 
