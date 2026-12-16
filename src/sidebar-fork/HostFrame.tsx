@@ -4,8 +4,8 @@ import type { RuntimeT } from '../locales.ts'
 import css from './HostRow.module.css'
 import { DEFAULT_HEADER_HEIGHT, EMBED } from './embed.ts'
 
-// A cold DSH page can spend over 30s downloading the client bundles via the tunnel.
-export const FRAME_TIMEOUT_MS = 60_000
+// A cold DSH page can spend 40-55s downloading the client bundles via the tunnel.
+export const FRAME_TIMEOUT_MS = 120_000
 
 export type SessionRef = Ref<() => void>
 
@@ -92,7 +92,12 @@ export function HostFrame({
         </div>
       ) : (
         <>
-          {phase === 'loading' && <div role="status">{t('hostRow.loading', { nodeId })}</div>}
+          {phase === 'loading' && (
+            <div role="status" className={css.loading}>
+              <span>{t('hostRow.loading', { nodeId })}</span>
+              <span className={css.loadingHint}>{t('hostRow.loadingSlow')}</span>
+            </div>
+          )}
           <iframe
             ref={frameRef}
             data-threadharbor-frame=""

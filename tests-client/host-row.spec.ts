@@ -992,3 +992,76 @@ describe('主机行：同机去重（machineId）', () => {
     await unmount(root)
   })
 })
+
+describe('本机行退出与慢加载', () => {
+  const observerBody = {
+    pageNodeId: 'desktop',
+    selfMachineId: 'self-fp',
+    nodes: [
+      { nodeId: 'bridge1', title: 'bridge1', online: true, tunnelUp: true, lastHeartbeatAt: 1, machineId: 'self-fp' },
+      { nodeId: 'macmini', title: 'macmini', online: true, tunnelUp: true, lastHeartbeatAt: 2, machineId: 'other-fp' },
+    ],
+  }
+  const observerHandler: Handler = (url, init) => {
+    if (url === CENTRAL_NODES_PATH) return reply(observerBody)
+    if (url === CENTRAL_TITLE_PATH) return reply({ title: 'good-m5', nodeId: 'desktop' })
+    if (url === CENTRAL_SWITCH_PATH) {
+      const requested = JSON.parse(String(init?.body)) as { nodeId: string }
+      return reply({ path: `/h/${requested.nodeId}/?switch=swap` })
+    }
+    throw new Error(`unexpected url ${url}`)
+  }
+
+  it('首页点本机行打开 bridge1 节点页；frame 内（加载中）点本机行不发 switch、立即卸载 iframe 并清掉超时计时器', async () => {
+    vi.useFakeTimers()
+    const { container, root, calls } = await mount({ handler: observerHandler })
+    await flush()
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+    const localLabel = t('hostRow.selfWithName', { name: 'good-m5' })
+    expect(rows(container).map(rowName)).toEqual([localLabel, 'macmini'])
+
+    // 首页：本机占位行打开同机节点页（bridge1）。
+    act(() => { rows(container)[0]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+    const switches = (): Array<{ url: string; init: RequestInit | undefined }> =>
+      calls.filter(call => call.url === CENTRAL_SWITCH_PATH)
+    expect(switches()).toHaveLength(1)
+    expect(JSON.parse(String(switches()[0]!.init?.body))).toEqual({ nodeId: 'bridge1' })
+    expect(document.querySelector('iframe')?.getAttribute('src')).toBe('/h/bridge1/?switch=swap&embed=1')
+    expect(document.querySelector('iframe')?.parentElement?.dataset.phase).toBe('loading')
+
+    // frame 内（仍在加载）：点本机行直接退出，不再 POST switch，也不新建 iframe。
+    click(container, `[aria-label="${t('hostRow.label')}"]`)
+    await flush()
+    const localRow = rows(container).find(row => rowName(row) === localLabel)!
+    act(() => { localRow.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+    expect(switches()).toHaveLength(1)
+    expect(document.querySelector('iframe')).toBeNull()
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+
+    // 已卸载的 HostFrame 不再触发旧计时器失败。
+    act(() => { vi.advanceTimersByTime(FRAME_TIMEOUT_MS) })
+    expect(document.querySelector('iframe, [role="alert"]')).toBeNull()
+    await unmount(root)
+  })
+
+  it('慢加载：显示次要提示，60s 仍在加载，120s 才超时失败', async () => {
+    expect(FRAME_TIMEOUT_MS).toBe(120_000)
+    vi.useFakeTimers()
+    const { container, root } = await mount({ handler: switchHandler() })
+    await select(container, 2)
+    const status = document.querySelector('[role="status"]')!
+    expect(text(status)).toContain(t('hostRow.loading', { nodeId: 'beta' }))
+    expect(text(status)).toContain(t('hostRow.loadingSlow'))
+
+    act(() => { vi.advanceTimersByTime(60_000) })
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(document.querySelector('iframe')?.parentElement?.dataset.phase).toBe('loading')
+
+    act(() => { vi.advanceTimersByTime(60_000) })
+    expect(text(document.querySelector('[role="alert"]'))).toContain(t('hostRow.loadFailed', { nodeId: 'beta' }))
+    await unmount(root)
+  })
+})

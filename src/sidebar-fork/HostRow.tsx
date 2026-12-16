@@ -451,7 +451,12 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
                 data-offline={offline ? 'true' : undefined}
                 data-tunnel-down={tunnelDown ? 'true' : undefined}
                 onClick={() => {
-                  const targetId = node.online === null && localTarget !== undefined ? localTarget.nodeId : node.nodeId
+                  // While a remote frame is open or its switch is in flight, the
+                  // local row returns home immediately instead of opening the
+                  // same-machine node page again.
+                  const inFrame = frame !== undefined || switching
+                  const targetId = !inFrame && node.online === null && localTarget !== undefined
+                    ? localTarget.nodeId : node.nodeId
                   void switchTo(targetId)
                 }}
               >

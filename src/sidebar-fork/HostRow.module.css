@@ -299,6 +299,16 @@
 }
 
 .frameLayer[data-phase='loading'] iframe { visibility: hidden; }
+.loading {
+  display: grid;
+  gap: 6px;
+  text-align: center;
+}
+.loadingHint {
+  color: var(--dsw-alias-label-tertiary, GrayText);
+  font-size: 12px;
+  line-height: 16px;
+}
 .failure { text-align: center; }
 .failure button {
   cursor: pointer;
