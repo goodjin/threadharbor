@@ -259,7 +259,7 @@ describe('端口网关：grant 换票与 Cookie 前缀', () => {
     })
     expect(reply.status).toBe(303)
     expect(reply.headers.location).toBe('/?embed=1')
-    expect(reply.headers['referrer-policy']).toBe('no-referrer')
+    expect(reply.headers['referrer-policy']).toBe('origin')
     expect(reply.headers['cache-control']).toBe('no-store')
     const cookies = setCookieLines(reply.headers)
     expect(cookies).toHaveLength(2)
@@ -272,6 +272,21 @@ describe('端口网关：grant 换票与 Cookie 前缀', () => {
     expect(exchange.headers.host).toBe(setup.host)
     expect(exchange.headers['x-th-node']).toBeUndefined()
 
+    // 303 后浏览器按 Referrer-Policy: origin 跟随，Referer 只带 loopback origin（不含 grant）仍通过。
+    const follow = await gwRequest(setup, 'GET', '/?embed=1', {
+      referer: 'http://127.0.0.1:60350/',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'iframe',
+    })
+    expect(follow.status).toBe(200)
+    // iframe 刷新（Referer 为目标自身/节点端口或父页）同样合法。
+    const refresh = await gwRequest(setup, 'GET', '/?embed=1', {
+      referer: `https://${setup.host}/`,
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'iframe',
+    })
+    expect(refresh.status).toBe(200)
+
     const replay = await gwRequest(setup, 'GET', `/?switch=${encodeURIComponent(grant.grant)}`)
     expect(replay.status).toBe(401)
 
@@ -281,7 +296,7 @@ describe('端口网关：grant 换票与 Cookie 前缀', () => {
       'x-th-node': 'alpha',
     })
     expect(wrongNode.status).toBe(401)
-    expect(setup.upstream.seen).toHaveLength(1)
+    expect(setup.upstream.seen).toHaveLength(3)
   })
 
   it('非 embed 换票保留 Strict；换票失败（无 cookie）回 502', async () => {
@@ -454,6 +469,7 @@ describe('端口网关：嵌入窄口', () => {
     expect(csp).toContain(`https://${PUBLIC_HOST}:*`)
     expect(csp).toContain(`http://${PUBLIC_HOST}:*`)
 
+    const before = setup.upstream.seen.length
     const evil = await gwRequest(setup, 'GET', '/?embed=1', {
       origin: 'https://evil.example',
       referer: 'https://evil.example/page',
@@ -461,12 +477,9 @@ describe('端口网关：嵌入窄口', () => {
       'sec-fetch-mode': 'navigate',
       'sec-fetch-dest': 'iframe',
     })
-    expect(evil.status).toBe(200)
-    const seenEvil = setup.upstream.seen.at(-1)!
-    expect(seenEvil.headers['sec-fetch-site']).toBe('cross-site')
-    expect(seenEvil.headers.origin).toBe('https://evil.example')
-    expect(evil.headers['x-frame-options']).toBe('DENY')
-    expect(evil.headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'")
+    expect(evil.status).toBe(403)
+    expect(evil.body).toBe('forbidden')
+    expect(setup.upstream.seen).toHaveLength(before)
   })
 
   it('public Origin 保留；API fetch、表单 POST 与无 embed 请求不归一且不放宽响应头', async () => {
@@ -484,7 +497,7 @@ describe('端口网关：嵌入窄口', () => {
     expect(seenNav.headers.origin).toBe(publicOrigin)
     expect(nav.headers['x-frame-options']).toBeUndefined()
 
-    const negCases: Array<{ method: string; path: string; headers: Record<string, string>; body?: string }> = [
+    const forbidden: Array<{ method: string; path: string; headers: Record<string, string>; body?: string }> = [
       {
         method: 'GET',
         path: '/api/data?embed=1',
@@ -510,15 +523,6 @@ describe('端口网关：嵌入窄口', () => {
       },
       {
         method: 'GET',
-        path: '/',
-        headers: {
-          'sec-fetch-site': 'cross-site',
-          'sec-fetch-mode': 'navigate',
-          'sec-fetch-dest': 'document',
-        },
-      },
-      {
-        method: 'GET',
         path: '/?embed=1',
         headers: {
           referer: 'https://evil.example/page',
@@ -527,17 +531,114 @@ describe('端口网关：嵌入窄口', () => {
           'sec-fetch-dest': 'iframe',
         },
       },
+      {
+        // referrerpolicy=no-referrer：Origin/Referer 都没有，必须拒绝。
+        method: 'GET',
+        path: '/?embed=1',
+        headers: {
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'iframe',
+        },
+      },
+      {
+        // 合法 Origin 但 Referer 是外站：仍拒绝。
+        method: 'GET',
+        path: '/?embed=1',
+        headers: {
+          origin: 'http://127.0.0.1:60350',
+          referer: 'https://evil.example/page',
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'iframe',
+        },
+      },
+      {
+        method: 'GET',
+        path: '/api/data',
+        headers: { origin: 'https://evil.example', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' },
+      },
+      {
+        // curl / 非浏览器：只带外站 Referer、无 Sec-Fetch，也必须 403。
+        method: 'GET',
+        path: '/?embed=1',
+        headers: { referer: 'https://evil.example/page' },
+      },
+      {
+        // curl / no-referrer iframe：Origin 与 Referer 都没有，也必须 403。
+        method: 'GET',
+        path: '/?embed=1',
+        headers: {},
+      },
     ]
-    for (const scenario of negCases) {
+    for (const scenario of forbidden) {
+      const before = setup.upstream.seen.length
       const reply = await gwRequest(setup, scenario.method, scenario.path, scenario.headers, scenario.body)
-      expect(reply.status).toBe(200)
-      const seen = setup.upstream.seen.at(-1)!
-      for (const [name, value] of Object.entries(scenario.headers)) {
-        if (name === 'content-type') continue
-        expect(seen.headers[name], `${scenario.method} ${scenario.path} ${name}`).toBe(value)
-      }
-      expect(reply.headers['x-frame-options']).toBe('DENY')
-      expect(reply.headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'")
+      expect(reply.status, `${scenario.method} ${scenario.path}`).toBe(403)
+      expect(setup.upstream.seen, `${scenario.method} ${scenario.path} must not reach upstream`).toHaveLength(before)
+    }
+
+    // 同源/合法父子请求仍通过，且非 embed 文档导航不放宽响应头。
+    const allowed: Array<{ method: string; path: string; headers: Record<string, string>; body?: string; check?: (r: Awaited<ReturnType<typeof gwRequest>>) => void }> = [
+      {
+        method: 'GET',
+        path: '/?embed=1',
+        headers: {
+          origin: `https://${setup.host}`,
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'iframe',
+        },
+      },
+      {
+        method: 'GET',
+        path: '/api/data?embed=1',
+        headers: {
+          origin: `https://${setup.host}`,
+          'sec-fetch-site': 'same-origin',
+          'sec-fetch-mode': 'cors',
+          'sec-fetch-dest': 'empty',
+        },
+        check: (reply) => {
+          const seen = setup.upstream.seen.at(-1)!
+          expect(seen.headers.origin).toBe(`https://${setup.host}`)
+          expect(seen.headers['sec-fetch-mode']).toBe('cors')
+          expect(reply.headers['x-frame-options']).toBe('DENY')
+          expect(reply.headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'")
+        },
+      },
+      {
+        method: 'POST',
+        path: '/?embed=1',
+        headers: {
+          origin: `https://${setup.host}`,
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'document',
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'a=1',
+        check: (reply) => {
+          expect(reply.headers['x-frame-options']).toBe('DENY')
+          expect(reply.headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'")
+        },
+      },
+      {
+        method: 'GET',
+        path: '/',
+        headers: {
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'document',
+        },
+        check: (reply) => {
+          expect(reply.headers['x-frame-options']).toBe('DENY')
+          expect(reply.headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'")
+        },
+      },
+    ]
+    for (const scenario of allowed) {
+      const reply = await gwRequest(setup, scenario.method, scenario.path, scenario.headers, scenario.body)
+      expect(reply.status, `${scenario.method} ${scenario.path}`).toBe(200)
+      scenario.check?.(reply)
     }
   })
 })
@@ -614,5 +715,46 @@ describe('端口网关：WebSocket 升级', () => {
     ])
     expect(raw.text()).toContain('content-length: 65536')
     expect(raw.text().length).toBeLessThan(100_000)
+  })
+
+  it('WS 同源 Origin 放行；异源 Origin 网关直接 403，不触达上游', async () => {
+    const setup = await setupGateway((_req, res) => {
+      res.writeHead(200)
+      res.end('no upgrade')
+    })
+    const same = await openRaw(setup.gatewayPort)
+    closers.push(async () => { same.socket.destroy() })
+    same.socket.write([
+      'GET /api/remote.mux HTTP/1.1',
+      `Host: ${setup.host}`,
+      'X-Th-Node: mini',
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Version: 13',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+      `Origin: https://${setup.host}`,
+      '',
+      '',
+    ].join('\r\n'))
+    await same.waitFor('101 Switching Protocols')
+    expect(setup.upstream.upgrades).toHaveLength(1)
+
+    const before = setup.upstream.upgrades.length
+    const evil = await openRaw(setup.gatewayPort)
+    closers.push(async () => { evil.socket.destroy() })
+    evil.socket.write([
+      'GET /api/remote.mux HTTP/1.1',
+      `Host: ${setup.host}`,
+      'X-Th-Node: mini',
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Version: 13',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+      'Origin: https://evil.example',
+      '',
+      '',
+    ].join('\r\n'))
+    await evil.waitFor('HTTP/1.1 403 Forbidden')
+    expect(setup.upstream.upgrades).toHaveLength(before)
   })
 })

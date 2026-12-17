@@ -87,6 +87,19 @@ export function originAllowedByWhitelist(origin: string, options: EmbedGuardOpti
   return false
 }
 
+/** True when an Origin is an allowed embed parent: same publicHost any port or configured whitelist. */
+export function isAllowedParentOrigin(origin: string, options: EmbedGuardOptions): boolean {
+  return isSamePublicHost(origin, options.publicHost) || originAllowedByWhitelist(origin, options)
+}
+
+/** True when the request is a GET/HEAD embed document navigation (mode navigate, dest document|iframe). */
+export function isEmbedDocumentRequest(req: IncomingMessage, method: string): boolean {
+  if (method !== 'GET' && method !== 'HEAD') return false
+  const mode = headerString(req.headers['sec-fetch-mode'])?.trim().toLowerCase()
+  const dest = headerString(req.headers['sec-fetch-dest'])?.trim().toLowerCase()
+  return mode === 'navigate' && (dest === 'document' || dest === 'iframe')
+}
+
 /** True when a Referer is absent or belongs to the public origin / embed whitelist. */
 export function refererAllowed(referer: string | undefined, options: EmbedGuardOptions): boolean {
   if (referer === undefined) return true
@@ -113,10 +126,7 @@ export function isEmbedDocumentNavigation(
   options: EmbedGuardOptions,
 ): boolean {
   if (options.embed !== true) return false
-  if (method !== 'GET' && method !== 'HEAD') return false
-  const mode = headerString(req.headers['sec-fetch-mode'])?.trim().toLowerCase()
-  const dest = headerString(req.headers['sec-fetch-dest'])?.trim().toLowerCase()
-  if (mode !== 'navigate' || (dest !== 'document' && dest !== 'iframe')) return false
+  if (!isEmbedDocumentRequest(req, method)) return false
   const origin = headerString(req.headers['origin'])
   if (origin !== undefined
     && !isPublicOrigin(origin, options.publicHost, options.publicPort)

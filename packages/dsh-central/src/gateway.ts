@@ -14,7 +14,13 @@
 
 import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
-import { headerString, isEmbedDocumentNavigation, isPublicOrigin, withPublicHostAnyPortAncestors } from './embed-guard.ts'
+import {
+  headerString,
+  isAllowedParentOrigin,
+  isEmbedDocumentNavigation,
+  isPublicOrigin,
+  withPublicHostAnyPortAncestors,
+} from './embed-guard.ts'
 import { embedResponseHeaders } from './forward-policy.ts'
 import { convertSetCookies, upstreamRequestCookie } from './gateway-cookie.ts'
 import { publicPortOf } from './gateway-ports.ts'
@@ -92,6 +98,10 @@ export class PortGateway {
     const method = (req.method ?? 'GET').toUpperCase()
     const rawUrl = req.url ?? '/'
     const split = splitTarget(rawUrl)
+    if (!this.#gate(req, method, webPort, split.search)) {
+      sendText(res, 403, 'forbidden')
+      return
+    }
     if ((method === 'GET' || method === 'HEAD') && split.path === '/') {
       const grants = new URLSearchParams(split.search).getAll('switch')
       if (grants.length === 1) {
@@ -112,6 +122,10 @@ export class PortGateway {
     const rawUrl = req.url ?? '/'
     const split = splitTarget(rawUrl)
     const embed = this.#embedRequested(split.search)
+    if (!this.#originGate(req, webPort)) {
+      writeRawText(socket, 403, 'forbidden')
+      return
+    }
     const headers = this.#upstreamHeaders(req, record.nodeId, webPort, embed, false)
     headers['connection'] = 'Upgrade'
     headers['upgrade'] = headerString(req.headers.upgrade) ?? 'websocket'
@@ -238,7 +252,7 @@ export class PortGateway {
     const rest = query.toString()
     const headers: Record<string, string | string[]> = {
       location: rest === '' ? '/' : `/?${rest}`,
-      'referrer-policy': 'no-referrer',
+      'referrer-policy': 'origin',
       'cache-control': 'no-store',
     }
     if (setCookie.length > 0) headers['set-cookie'] = setCookie
@@ -278,6 +292,53 @@ export class PortGateway {
     req.on('error', () => { upstream.destroy() })
     res.on('close', () => { if (!res.writableEnded) upstream.destroy() })
     req.pipe(upstream)
+  }
+
+  #guardOptions(webPort: number): {
+    publicHost: string
+    publicPort: number
+    embedFrameAncestors: readonly string[]
+  } {
+    return {
+      publicHost: this.#options.publicHost,
+      publicPort: webPort,
+      embedFrameAncestors: this.#embedFrameAncestors,
+    }
+  }
+
+  /** Rule 1: any Origin header must be a same-publicHost any-port or whitelisted parent. */
+  #originGate(req: IncomingMessage, webPort: number): boolean {
+    const origin = headerString(req.headers['origin'])
+    if (origin === undefined) return true
+    return isAllowedParentOrigin(origin, this.#guardOptions(webPort))
+  }
+
+  /**
+   * HTTP gate: rule 1 for every request, plus rule 2 for `embed=1` document
+   * navigations (Origin/Referer must be an allowed parent; neither present is
+   * rejected so `referrerpolicy=no-referrer` cannot bypass the check).
+   */
+  #gate(req: IncomingMessage, method: string, webPort: number, search: string): boolean {
+    if (!this.#originGate(req, webPort)) return false
+    const hasEmbed = new URLSearchParams(search).get('embed') === '1'
+    // Any embed=1 GET/HEAD is treated as document-like for the parent-evidence
+    // check, so a non-browser/referrerless request cannot bypass it by omitting
+    // Sec-Fetch headers.
+    if (!hasEmbed || (method !== 'GET' && method !== 'HEAD')) return true
+    const options = this.#guardOptions(webPort)
+    const origin = headerString(req.headers['origin'])
+    const referer = headerString(req.headers['referer'])
+    if (origin === undefined && referer === undefined) return false
+    if (referer !== undefined) {
+      let refererOrigin: string
+      try {
+        refererOrigin = new URL(referer).origin
+      } catch {
+        return false
+      }
+      if (!isAllowedParentOrigin(refererOrigin, options)) return false
+    }
+    return true
   }
 
   #embedRequested(search: string): boolean {
