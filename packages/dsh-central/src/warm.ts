@@ -156,22 +156,40 @@ function decodeEntities(text: string): string {
     .replace(/&#x2f;|&#47;/gi, '/')
 }
 
-/** Extract root-relative same-origin static asset URLs from shell HTML. */
+const WARM_BASE_ORIGIN = 'https://warm.invalid'
+
+/**
+ * Extract same-origin static asset URLs from shell HTML.
+ *
+ * Real DSH shell HTML uses page-root-relative references (`plugins/??...`,
+ * `./assets/index-*.js`, `./assets/index-*.css`, `/plugins/...`). Resolve every
+ * attribute against the page root `/`, keep only `/plugins/` and `/assets/`
+ * paths (query preserved verbatim, including `??` merged parameters and `rev`),
+ * and reject external origins, schemes, traversal, API paths and secret queries.
+ */
 export function extractAssetUrls(html: string): string[] {
   const urls = new Set<string>()
-  const attr = /(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi
+  const attr = /(?<![A-Za-z0-9_-])(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi
   let match: RegExpExecArray | null
   while ((match = attr.exec(html)) !== null) {
-    let raw = decodeEntities(match[1] ?? match[2] ?? '').trim()
-    if (raw === '' || !raw.startsWith('/') || raw.startsWith('//')) continue
-    if (/[\s"'<>\\]/.test(raw)) continue
-    // Reject fragments and only accept the two static prefixes with no traversal/secret query.
+    let raw = decodeEntities(match[1] ?? match[2] ?? match[3] ?? '').trim()
+    if (raw === '') continue
+    if (/[\s"'<>\\]/.test(raw) || raw.includes('\0')) continue
     const hash = raw.indexOf('#')
     if (hash !== -1) raw = raw.slice(0, hash)
-    if (!isCacheableAssetPath(raw)) continue
-    const pathname = raw.split('?', 1)[0] ?? ''
-    if (!(pathname.startsWith('/plugins/') || pathname.startsWith('/assets/'))) continue
-    urls.add(raw)
+    if (raw === '' || raw.includes('..')) continue
+    if (raw.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw)) continue
+    let url: URL
+    try {
+      url = new URL(raw, `${WARM_BASE_ORIGIN}/`)
+    } catch {
+      continue
+    }
+    if (url.origin !== WARM_BASE_ORIGIN || url.username !== '' || url.password !== '') continue
+    if (!(url.pathname.startsWith('/plugins/') || url.pathname.startsWith('/assets/'))) continue
+    const resolved = `${url.pathname}${url.search}`
+    if (!isCacheableAssetPath(resolved)) continue
+    urls.add(resolved)
   }
   return [...urls]
 }

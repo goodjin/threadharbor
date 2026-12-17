@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadConfig } from '../src/config.ts'
+import { extractAssetUrls, revFingerprint } from '../src/warm.ts'
 import type { CentralConfig } from '../src/config.ts'
 import { call, control, registerNode, startCenter, startUpstream, TOKEN } from './live-support.ts'
 
@@ -50,9 +51,9 @@ type WarmFixture = {
 }
 
 const DEFAULT_HTML = `<!doctype html><html><head>
-<link rel="modulepreload" href="/plugins/a.js?rev=r1">
-<script type="module" src="/plugins/b.js?rev=r1"></script>
-<link rel="stylesheet" href="/assets/c.css?rev=r1">
+<link rel="modulepreload" href="./plugins/a.js?rev=r1">
+<script type="module" src="plugins/b.js?rev=r1"></script>
+<link rel="stylesheet" href="assets/c.css?rev=r1">
 <script src="https://evil.example/plugins/evil.js"></script>
 <script src="//evil.example/plugins/evil.js"></script>
 <img src="/api/secret">
@@ -346,6 +347,67 @@ describe('WarmManager progress and cache', () => {
     const { center } = await setupWarm()
     const idle = JSON.parse((await getStatus(center.port, 'mini')).body)
     expect(idle).toMatchObject({ nodeId: 'mini', state: 'idle', phase: 'done', done: 0, total: 0, percent: 0 })
+  })
+})
+
+describe('shell HTML asset URL extraction', () => {
+  it('resolves relative, ./ and absolute forms while preserving ?? merged query, rev, and order', () => {
+    const html = `<!doctype html><html><head>
+<link rel="preload" as="script" href="plugins/??a.js,b.js&rev=r1">
+<link rel="modulepreload" href="./assets/index-abc.js">
+<link rel=stylesheet href='./assets/index-abc.css'>
+<script type="module" src="./assets/index-abc.js"></script>
+<script src="/plugins/single.js?rev=r2&amp;x=1"></script>
+<link rel="preload" href="assets/plain.png">
+<script src=plugins/unquoted.js></script>
+<link href="/assets/dup.css"><link href="./assets/dup.css">
+<link rel="preload" href="./assets/x.css#frag">
+</head><body>
+<script src="https://evil.example/plugins/evil.js"></script>
+<script src="//evil.example/assets/evil.js"></script>
+<script src="javascript:alert(1)"></script>
+<script src="data:text/javascript,alert(1)"></script>
+<script src="../plugins/escape.js"></script>
+<script src="assets/../api/secret"></script>
+<script src="/plugins/%2e%2e/api/secret.js"></script>
+<script src="/api/secret"></script>
+<script src="/plugins/a.js?token=secret"></script>
+<script src="/plugins/a.js?switch=grant"></script>
+<script src="/plugins/a.js?embed=1"></script>
+<img src="/favicon.ico">
+<a href="/other/page">x</a>
+<script data-src="/plugins/not-real.js"></script>
+</body></html>`
+    expect(extractAssetUrls(html)).toEqual([
+      '/plugins/??a.js,b.js&rev=r1',
+      '/assets/index-abc.js',
+      '/assets/index-abc.css',
+      '/plugins/single.js?rev=r2&x=1',
+      '/assets/plain.png',
+      '/plugins/unquoted.js',
+      '/assets/dup.css',
+      '/assets/x.css',
+    ])
+  })
+
+  it('handles absolute root paths and keeps rev fingerprint sensitive to rev/assets', () => {
+    expect(extractAssetUrls('<script src="/plugins/a.js?rev=1"></script><link href="/assets/b.css?rev=1">')).toEqual([
+      '/plugins/a.js?rev=1',
+      '/assets/b.css?rev=1',
+    ])
+    const merged = extractAssetUrls('<link rel="preload" href="plugins/??a.js,b.js&rev=r1">')
+    expect(merged).toEqual(['/plugins/??a.js,b.js&rev=r1'])
+    expect(revFingerprint(merged)).toBe(revFingerprint(merged))
+    expect(revFingerprint(merged)).not.toBe(revFingerprint(['/plugins/??a.js,b.js&rev=r2']))
+    expect(revFingerprint(['/plugins/a.js?rev=r1'])).not.toBe(revFingerprint(['/plugins/a.js?rev=r1', '/assets/b.css?rev=r1']))
+  })
+
+  it('resolves ./plugins and ./assets relative forms', () => {
+    expect(extractAssetUrls(`
+      <link rel="modulepreload" href="./plugins/a.js?rev=1">
+      <script type="module" src="./assets/index.js"></script>
+      <link rel="stylesheet" href="./assets/index.css">
+    `)).toEqual(['/plugins/a.js?rev=1', '/assets/index.js', '/assets/index.css'])
   })
 })
 
