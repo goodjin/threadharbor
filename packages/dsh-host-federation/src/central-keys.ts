@@ -206,3 +206,19 @@ export function hasRequiredSshFacts(facts: Partial<CentralSshFacts>): facts is C
 function nonEmpty(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 }
+
+// Local sync route vocabulary lives in sync-types (pure); re-export here so the
+// central-node route table and the browser share the same constants.
+export {
+  SYNC_CANCEL_PATH,
+  SYNC_DELETE_PATH,
+  SYNC_FILES_PATH,
+  SYNC_MIRROR_PATH,
+  SYNC_MIRROR_REMOVE_PATH,
+  SYNC_OVERVIEW_PATH,
+  SYNC_RETRY_PATH,
+  SYNC_SESSION_PATH,
+  SYNC_SESSIONS_PATH,
+  SYNC_START_PATH,
+  SYNC_WORKSPACES_PATH,
+} from './sync-types.ts'

@@ -70,3 +70,58 @@ export {
 export type { AccessOriginProblem } from './federation-keys.ts'
 export { sessionsFromWorkspaces, UNGROUPED } from './workspace-map.ts'
 export type { WorkspaceLike, SessionLike, WorkspaceSession } from './workspace-map.ts'
+
+// Sync data vocabulary: routes, request/response schemas, manifest/overview
+// shapes, id/path validators and default limits (pure; shared with the browser).
+export {
+  SYNC_OVERVIEW_PATH,
+  SYNC_START_PATH,
+  SYNC_CANCEL_PATH,
+  SYNC_RETRY_PATH,
+  SYNC_DELETE_PATH,
+  SYNC_WORKSPACES_PATH,
+  SYNC_FILES_PATH,
+  SYNC_MIRROR_PATH,
+  SYNC_MIRROR_REMOVE_PATH,
+  SYNC_SESSIONS_PATH,
+  SYNC_SESSION_PATH,
+  SYNC_ROUTE_PATHS,
+  SYNC_SCOPES,
+  CENTRAL_WARM_API_PATH,
+  CENTRAL_WARM_STATUS_API_PATH,
+  CENTRAL_WARM_CANCEL_API_PATH,
+  DEFAULT_SYNC_LIMITS,
+  emptySyncManifest,
+  idleScopeStatus,
+  isValidSyncId,
+  mirrorExclusionReason,
+  normalizeSyncRelPath,
+  parseSyncStartRequest,
+  parseNonNegInt,
+} from './sync-types.ts'
+export type {
+  SyncScope,
+  SyncState,
+  SyncContentMode,
+  SyncJobState,
+  SyncDeleteWhat,
+  SyncSessionState,
+  SyncWorkspaceFileState,
+  SyncContentRequest,
+  SyncScopeStatus,
+  SyncJob,
+  SyncManifest,
+  SyncManifestSessionEntry,
+  SyncManifestWorkspaceFile,
+  SyncSessionSummary,
+  SyncWorkspaceMeta,
+  SyncWorkspaceFileEntry,
+  SyncWorkspaceFiles,
+  SyncMirrorFileEntry,
+  SyncMirrorManifest,
+  SyncNodeOverview,
+  SyncOverview,
+  SyncStartRequest,
+  SyncStartResponse,
+  SyncLimits,
+} from './sync-types.ts'

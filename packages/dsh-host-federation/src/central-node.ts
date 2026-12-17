@@ -43,6 +43,23 @@ import {
   type ConnectMissing,
 } from './central-keys.ts'
 import { computeMachineId } from './machine-id.ts'
+import { SyncEngine, SyncEngineError } from './sync-engine.ts'
+import {
+  SYNC_CANCEL_PATH,
+  SYNC_DELETE_PATH,
+  SYNC_FILES_PATH,
+  SYNC_MIRROR_PATH,
+  SYNC_MIRROR_REMOVE_PATH,
+  SYNC_OVERVIEW_PATH,
+  SYNC_RETRY_PATH,
+  SYNC_SESSION_PATH,
+  SYNC_SESSIONS_PATH,
+  SYNC_START_PATH,
+  SYNC_WORKSPACES_PATH,
+  isValidSyncId,
+  parseNonNegInt,
+  parseSyncStartRequest,
+} from './sync-types.ts'
 import {
   LAUNCHD_PLIST_PATH,
   SYSTEMD_UNIT_PATH,
@@ -70,6 +87,8 @@ export type Config = {
   sharedToken: string
   nodeId: string
   dshPort: number
+  /** Local sync backend toggle (default true; overview reports it as `enabled`). */
+  readonly syncEnabled?: boolean
 }
 
 export const Config: Schema = Schema.object({
@@ -77,6 +96,7 @@ export const Config: Schema = Schema.object({
   sharedToken: Schema.string().description('本节点的中心令牌（central.yml 的 nodeTokens[nodeId]；观察者填中心 sharedToken），只留在配置里'),
   nodeId: Schema.string().description('节点 id，匹配 ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
   dshPort: Schema.natural().min(1).max(65_535).description('本机 DSH 端口，与本进程启动参数一致'),
+  syncEnabled: Schema.boolean().default(true).description('本机“同步数据”后端开关（默认开）'),
 })
 
 const FETCH_TIMEOUT_MS = 8_000
@@ -135,6 +155,10 @@ export type CentralNodeDeps = {
   readonly log?: (message: string) => void
   readonly now?: () => number
   readonly intervalMs?: number
+  /** Test override for the snapshot root (`~/.dsh/threadharbor`). */
+  readonly snapshotRoot?: string
+  /** Optional separate fetch for sync RPCs; defaults to `fetch`. */
+  readonly syncFetch?: FetchLike
 }
 
 export type CentralNodeRuntime = {
@@ -151,6 +175,17 @@ export type CentralNodeRuntime = {
   handleConnect(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
   handleLegacyCleanup(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
   handleTitle(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncOverview(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncStart(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncCancel(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncRetry(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncDelete(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncWorkspaces(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncFiles(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncMirror(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncMirrorRemove(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncSessions(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
+  handleSyncSession(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void>
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -169,11 +204,28 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     sharedToken: deps.config.sharedToken.trim(),
     nodeId: deps.config.nodeId.trim(),
     dshPort: deps.config.dshPort,
+    ...(deps.config.syncEnabled === undefined ? {} : { syncEnabled: deps.config.syncEnabled }),
   }
   const fetchImpl: FetchLike = deps.fetch ?? ((input, init) => fetch(input, init))
   const log = deps.log ?? say
   const now = deps.now ?? Date.now
   const intervalMs = deps.intervalMs ?? CENTRAL_HEARTBEAT_INTERVAL_MS
+  let currentMachineId = computeMachineId()
+  const syncFetch = deps.syncFetch ?? deps.fetch
+  const syncEngine = new SyncEngine({
+    config: {
+      centralBaseUrl: config.centralBaseUrl,
+      sharedToken: config.sharedToken,
+      nodeId: config.nodeId,
+      dshPort: config.dshPort,
+    },
+    machineId: () => currentMachineId,
+    log: message => log(`sync: ${message}`),
+    ...(deps.snapshotRoot === undefined ? {} : { snapshotRoot: deps.snapshotRoot }),
+    ...(syncFetch === undefined ? {} : { fetch: syncFetch }),
+    ...(deps.now === undefined ? {} : { now: deps.now }),
+    ...(config.syncEnabled === undefined ? {} : { enabled: config.syncEnabled }),
+  })
 
   let running = false
   let active = false
@@ -370,6 +422,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
         failure('not registering: settings-unreadable')
         return
       }
+      currentMachineId = computeMachineId(doc.data[CENTRAL_MACHINE_ID_KEY])
       const token = launchToken()
       if (token === undefined) {
         registrationError = 'launch-token-unavailable'
@@ -414,6 +467,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       clearTimeout(timer)
       timer = undefined
     }
+    syncEngine.dispose()
   }
 
   /**
@@ -449,12 +503,13 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     const webMode = webModeOf(isRecord(reply.value) ? reply.value['webMode'] : undefined)
     const settings = deps.settings()
     const doc = settings === undefined ? undefined : await readDoc(settings).catch(() => undefined)
+    currentMachineId = computeMachineId(doc?.data[CENTRAL_MACHINE_ID_KEY])
     const body: CentralNodesResponse = {
       nodes,
       pageNodeId: config.nodeId,
       centralBaseUrl: config.centralBaseUrl,
       ...(webMode === undefined ? {} : { webMode }),
-      selfMachineId: computeMachineId(doc?.data[CENTRAL_MACHINE_ID_KEY]),
+      selfMachineId: currentMachineId,
     }
     return json(res, 200, body, true)
   }
@@ -669,6 +724,208 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return matched ? 'ok' : 'missing'
   }
 
+  const SYNC_BODY_LIMIT = 64 * 1024
+  const SYNC_HOST_LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1'])
+
+  /** Sync routes accept only loopback Host requests that did not pass through a proxy. */
+  function isLocalSyncRequest(req: IncomingMessage): boolean {
+    if (req.headers['x-forwarded-for'] !== undefined || req.headers['x-forwarded-host'] !== undefined) return false
+    const host = req.headers.host
+    if (typeof host !== 'string' || host === '') return false
+    try {
+      const url = new URL(`http://${host}`)
+      return SYNC_HOST_LOOPBACK.has(url.hostname.toLowerCase())
+    } catch {
+      return false
+    }
+  }
+
+  function beginSync(req: IncomingMessage, res: ServerResponse, peer: unknown, method: 'GET' | 'POST'): boolean {
+    if (denied(req, res, peer)) return false
+    if (!isLocalSyncRequest(req)) {
+      json(res, 403, { error: 'local-only' }, true)
+      return false
+    }
+    if (req.method !== method) {
+      methodNotAllowed(res, method)
+      return false
+    }
+    return true
+  }
+
+  function syncFailed(res: ServerResponse, error: unknown): void {
+    if (error instanceof SyncEngineError) return json(res, error.status, { error: error.code }, true)
+    const code = isRecord(error) && typeof error['code'] === 'string' ? error['code'] : undefined
+    if (code === 'bad-id' || code === 'bad-path' || code === 'symlink') return json(res, 400, { error: 'bad-request' }, true)
+    return json(res, 500, { error: 'sync-failed' }, true)
+  }
+
+  async function syncBody(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | undefined> {
+    const body = await readJson(req, SYNC_BODY_LIMIT)
+    if (!body.ok) {
+      json(res, body.status, { error: body.error }, true)
+      return undefined
+    }
+    return body.value
+  }
+
+  function queryOf(req: IncomingMessage): URLSearchParams {
+    try {
+      return new URL(req.url ?? '/', 'http://127.0.0.1').searchParams
+    } catch {
+      return new URLSearchParams()
+    }
+  }
+
+  async function handleSyncOverview(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'GET')) return
+    try {
+      return json(res, 200, await syncEngine.overview(), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncStart(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'POST')) return
+    const body = await syncBody(req, res)
+    if (body === undefined) return
+    const request = parseSyncStartRequest(body)
+    if (request === undefined) return json(res, 400, { error: 'bad-request' }, true)
+    try {
+      return json(res, 200, await syncEngine.start(request), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncCancel(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'POST')) return
+    const body = await syncBody(req, res)
+    if (body === undefined) return
+    const nodeId = body['nodeId']
+    if (!isValidSyncId(nodeId)) return json(res, 400, { error: 'bad-request' }, true)
+    try {
+      return json(res, 200, await syncEngine.cancel(nodeId), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncRetry(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'POST')) return
+    const body = await syncBody(req, res)
+    if (body === undefined) return
+    const nodeId = body['nodeId']
+    if (!isValidSyncId(nodeId)) return json(res, 400, { error: 'bad-request' }, true)
+    try {
+      return json(res, 200, await syncEngine.retry(nodeId), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncDelete(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'POST')) return
+    const body = await syncBody(req, res)
+    if (body === undefined) return
+    const nodeId = body['nodeId']
+    const what = body['what']
+    const workspaceId = body['workspaceId']
+    if (!isValidSyncId(nodeId) || (what !== 'snapshot' && what !== 'mirror' && what !== 'all')
+      || (workspaceId !== undefined && !isValidSyncId(workspaceId))) {
+      return json(res, 400, { error: 'bad-request' }, true)
+    }
+    try {
+      return json(res, 200, await syncEngine.remove(nodeId, what, workspaceId), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncWorkspaces(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'GET')) return
+    const nodeId = queryOf(req).get('nodeId')
+    if (!isValidSyncId(nodeId)) return json(res, 400, { error: 'bad-request' }, true)
+    try {
+      return json(res, 200, await syncEngine.workspaces(nodeId), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncFiles(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'GET')) return
+    const query = queryOf(req)
+    const nodeId = query.get('nodeId')
+    const workspaceId = query.get('workspaceId')
+    if (!isValidSyncId(nodeId) || !isValidSyncId(workspaceId)) return json(res, 400, { error: 'bad-request' }, true)
+    const offset = parseNonNegInt(query.get('offset'), 0)
+    const limit = Math.max(1, parseNonNegInt(query.get('limit'), 100, 500))
+    try {
+      return json(res, 200, await syncEngine.files(nodeId, workspaceId, offset, limit), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncMirror(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'POST')) return
+    const body = await syncBody(req, res)
+    if (body === undefined) return
+    const nodeId = body['nodeId']
+    const workspaceId = body['workspaceId']
+    if (!isValidSyncId(nodeId) || !isValidSyncId(workspaceId)) return json(res, 400, { error: 'bad-request' }, true)
+    try {
+      return json(res, 200, await syncEngine.mirror(nodeId, workspaceId), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncMirrorRemove(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'POST')) return
+    const body = await syncBody(req, res)
+    if (body === undefined) return
+    const nodeId = body['nodeId']
+    const workspaceId = body['workspaceId']
+    if (!isValidSyncId(nodeId) || !isValidSyncId(workspaceId)) return json(res, 400, { error: 'bad-request' }, true)
+    try {
+      return json(res, 200, await syncEngine.remove(nodeId, 'mirror', workspaceId), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncSessions(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'GET')) return
+    const query = queryOf(req)
+    const nodeId = query.get('nodeId')
+    if (!isValidSyncId(nodeId)) return json(res, 400, { error: 'bad-request' }, true)
+    const offset = parseNonNegInt(query.get('offset'), 0)
+    const limit = Math.max(1, parseNonNegInt(query.get('limit'), 100, 500))
+    try {
+      return json(res, 200, await syncEngine.sessions(nodeId, offset, limit), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
+  async function handleSyncSession(req: IncomingMessage, res: ServerResponse, peer?: unknown): Promise<void> {
+    if (!beginSync(req, res, peer, 'GET')) return
+    const query = queryOf(req)
+    const nodeId = query.get('nodeId')
+    const sessionId = query.get('sessionId')
+    if (!isValidSyncId(nodeId) || !isValidSyncId(sessionId)) return json(res, 400, { error: 'bad-request' }, true)
+    const offset = parseNonNegInt(query.get('offset'), 0)
+    const limit = Math.max(1, parseNonNegInt(query.get('limit'), 50, 200))
+    try {
+      return json(res, 200, await syncEngine.session(nodeId, sessionId, offset, limit), true)
+    } catch (error) {
+      return syncFailed(res, error)
+    }
+  }
+
   return {
     start,
     stop,
@@ -681,6 +938,17 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     handleLegacyCleanup,
     handleTitle,
     handlePairUrl,
+    handleSyncOverview,
+    handleSyncStart,
+    handleSyncCancel,
+    handleSyncRetry,
+    handleSyncDelete,
+    handleSyncWorkspaces,
+    handleSyncFiles,
+    handleSyncMirror,
+    handleSyncMirrorRemove,
+    handleSyncSessions,
+    handleSyncSession,
   }
 }
 
@@ -705,6 +973,17 @@ export function apply(ctx: unknown, rawConfig?: unknown): void {
     { path: CENTRAL_LEGACY_CLEANUP_PATH, handler: runtime.handleLegacyCleanup },
     { path: CENTRAL_TITLE_PATH, handler: runtime.handleTitle },
     { path: FULL_UI_PAIR_PATH, handler: runtime.handlePairUrl },
+    { path: SYNC_OVERVIEW_PATH, handler: runtime.handleSyncOverview },
+    { path: SYNC_START_PATH, handler: runtime.handleSyncStart },
+    { path: SYNC_CANCEL_PATH, handler: runtime.handleSyncCancel },
+    { path: SYNC_RETRY_PATH, handler: runtime.handleSyncRetry },
+    { path: SYNC_DELETE_PATH, handler: runtime.handleSyncDelete },
+    { path: SYNC_WORKSPACES_PATH, handler: runtime.handleSyncWorkspaces },
+    { path: SYNC_FILES_PATH, handler: runtime.handleSyncFiles },
+    { path: SYNC_MIRROR_PATH, handler: runtime.handleSyncMirror },
+    { path: SYNC_MIRROR_REMOVE_PATH, handler: runtime.handleSyncMirrorRemove },
+    { path: SYNC_SESSIONS_PATH, handler: runtime.handleSyncSessions },
+    { path: SYNC_SESSION_PATH, handler: runtime.handleSyncSession },
   ] as const
   for (const route of routes) {
     effect(
@@ -728,11 +1007,13 @@ function configOf(value: unknown): Config {
     return typeof entry === 'string' ? entry : ''
   }
   const port = record['dshPort']
+  const syncEnabled = record['syncEnabled']
   return {
     centralBaseUrl: normalizeBaseUrl(text('centralBaseUrl')),
     sharedToken: text('sharedToken'),
     nodeId: text('nodeId').trim(),
     dshPort: typeof port === 'number' ? port : Number.NaN,
+    ...(typeof syncEnabled === 'boolean' ? { syncEnabled } : {}),
   }
 }
 

@@ -1203,6 +1203,17 @@ describe('组合行接线', () => {
         CENTRAL_LEGACY_CLEANUP_PATH,
         CENTRAL_TITLE_PATH,
         FULL_UI_PAIR_PATH,
+        '/api/threadharbor.sync.overview',
+        '/api/threadharbor.sync.start',
+        '/api/threadharbor.sync.cancel',
+        '/api/threadharbor.sync.retry',
+        '/api/threadharbor.sync.delete',
+        '/api/threadharbor.sync.workspaces',
+        '/api/threadharbor.sync.files',
+        '/api/threadharbor.sync.mirror',
+        '/api/threadharbor.sync.mirror.remove',
+        '/api/threadharbor.sync.sessions',
+        '/api/threadharbor.sync.session',
       ].sort())
       expect([...routes.values()].every(kind => kind === 'exact')).toBe(true)
     } finally {
