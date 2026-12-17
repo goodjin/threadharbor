@@ -391,3 +391,166 @@ describe('同步按钮与面板', () => {
     await unmount(root)
   })
 })
+
+describe('门禁竞态：overview 未返回或节点状态未知时不得跳过门禁', () => {
+  type Deferred<T> = { promise: Promise<T>; resolve(value: T): void }
+  function deferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>(r => { resolve = r })
+    return { promise, resolve }
+  }
+
+  /** overview 由一个可手动兑现的应答控制；其余接口与 baseHandler 相同。 */
+  function pendingOverviewHandler(overview: Promise<FakeResponse>): Handler {
+    let grant = 0
+    return (url, init) => {
+      if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
+      if (url === SYNC_API.overview) return overview
+      if (url === SYNC_API.start) return reply({ jobId: 'j1', state: 'running' })
+      if (url.startsWith(SYNC_API.workspaces)) return reply({ workspaces: [] })
+      if (url === CENTRAL_SWITCH_PATH) {
+        const { nodeId } = JSON.parse(String(init?.body)) as { nodeId: string }
+        return reply({ url: `https://center.example:8443/?switch=${nodeId}-${++grant}` })
+      }
+      throw new Error(`unexpected url ${url}`)
+    }
+  }
+
+  it('overview 未返回时点行：先弹 loading 门禁、不切换；overview ready 且已预热后自动打开', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<FakeResponse>()
+    const { container, root, calls } = await mount({ handler: pendingOverviewHandler(pending.promise) })
+    await expand(container)
+
+    click(container, '[data-host-row="beta"]')
+    await flush()
+    expect(switches(calls)).toHaveLength(0)
+    expect(document.querySelector('iframe')).toBeNull()
+    const loadingGate = gate(container)
+    expect(loadingGate).not.toBeNull()
+    expect(loadingGate?.dataset['syncGateLoading']).toBe('true')
+    expect(text(loadingGate)).toContain(t('sync.gate.checkingTitle'))
+    expect(text(loadingGate)).toContain(t('sync.gate.checking', { title: 'gpu-server-01' }))
+    // loading 门禁不提供「开始预热」，但保留兜底与取消。
+    expect(Array.from(loadingGate?.querySelectorAll('button') ?? []).map(button => button.textContent))
+      .toEqual([t('sync.gate.stillOpen'), t('sync.gate.cancel')])
+
+    pending.resolve(reply(overviewBody({ frontend: { ...idleScope, state: 'ready', percent: 100 } })))
+    await flush()
+    expect(gate(container)).toBeNull()
+    expect(switches(calls)).toHaveLength(1)
+    expect(JSON.parse(String(switches(calls)[0]?.init?.body))).toEqual({ nodeId: 'beta' })
+    expect(document.querySelector('iframe')).not.toBeNull()
+    await unmount(root)
+  })
+
+  it('overview 未返回时点行：overview ready 但未预热 → 转正常门禁（开始预热/仍要打开），不自动打开', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<FakeResponse>()
+    const { container, root, calls } = await mount({ handler: pendingOverviewHandler(pending.promise) })
+    await expand(container)
+    click(container, '[data-host-row="beta"]')
+    await flush()
+    expect(gate(container)?.dataset['syncGateLoading']).toBe('true')
+
+    pending.resolve(reply(overviewBody()))
+    await flush()
+    const normalGate = gate(container)
+    expect(normalGate).not.toBeNull()
+    expect(normalGate?.dataset['syncGateLoading']).toBeUndefined()
+    expect(text(normalGate)).toContain(t('sync.gate.message', { title: 'gpu-server-01' }))
+    expect(Array.from(normalGate?.querySelectorAll('button') ?? []).map(button => button.textContent))
+      .toEqual([t('sync.gate.start'), t('sync.gate.stillOpen'), t('sync.gate.cancel')])
+    expect(switches(calls)).toHaveLength(0)
+
+    act(() => { gateButton(container, t('sync.gate.stillOpen')).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+    expect(switches(calls)).toHaveLength(1)
+    await unmount(root)
+  })
+
+  it('overview 未返回时点行：overview ready 但前端预热失败 → 转门禁并给出重试/仍要打开', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<FakeResponse>()
+    const { container, root, calls } = await mount({ handler: pendingOverviewHandler(pending.promise) })
+    await expand(container)
+    click(container, '[data-host-row="beta"]')
+    await flush()
+
+    pending.resolve(reply(overviewBody({ frontend: { ...idleScope, state: 'failed', error: 'node offline' } })))
+    await flush()
+    expect(text(gate(container))).toContain(t('sync.gate.failed', { error: 'node offline' }))
+    expect(gateButton(container, t('sync.gate.retry'))).toBeDefined()
+    expect(switches(calls)).toHaveLength(0)
+    await unmount(root)
+  })
+
+  it('overview 未返回时点行：接口不可用（404）→ 降级后自动打开，不卡在门禁', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<FakeResponse>()
+    const { container, root, calls } = await mount({ handler: pendingOverviewHandler(pending.promise) })
+    await expand(container)
+    click(container, '[data-host-row="beta"]')
+    await flush()
+    expect(gate(container)?.dataset['syncGateLoading']).toBe('true')
+    expect(switches(calls)).toHaveLength(0)
+
+    pending.resolve(reply({ error: 'not-found' }, 404))
+    await flush()
+    expect(gate(container)).toBeNull()
+    expect(switches(calls)).toHaveLength(1)
+    expect(document.querySelector('iframe')).not.toBeNull()
+    await unmount(root)
+  })
+
+  it('loading 门禁里点「仍要打开」：不等 overview 立即切换，迟到的应答不再干扰', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<FakeResponse>()
+    const { container, root, calls } = await mount({ handler: pendingOverviewHandler(pending.promise) })
+    await expand(container)
+    click(container, '[data-host-row="beta"]')
+    await flush()
+    act(() => { gateButton(container, t('sync.gate.stillOpen')).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+    expect(gate(container)).toBeNull()
+    expect(switches(calls)).toHaveLength(1)
+
+    pending.resolve(reply(overviewBody()))
+    await flush()
+    await tick(1000)
+    expect(switches(calls)).toHaveLength(1)
+    expect(document.querySelector('iframe')).not.toBeNull()
+    await unmount(root)
+  })
+
+  it('overview 已就绪但该节点缺记录或字段不完整（未知状态）：按未同步弹门禁，不直接打开', async () => {
+    vi.useFakeTimers()
+    for (const nodes of [
+      { alpha: nodeSync() },
+      { alpha: nodeSync(), beta: {} },
+    ]) {
+      const handler: Handler = (url, init) => {
+        if (url === CENTRAL_NODES_PATH) return reply(NODES_BODY)
+        if (url === SYNC_API.overview) return reply({ machineId: 'm1', enabled: true, snapshotRoot: '/snap', nodes })
+        if (url === CENTRAL_SWITCH_PATH) {
+          const { nodeId } = JSON.parse(String(init?.body)) as { nodeId: string }
+          return reply({ url: `https://center.example:8443/?switch=${nodeId}-1` })
+        }
+        throw new Error(`unexpected url ${url}`)
+      }
+      const { container, root, calls } = await mount({ handler })
+      await expand(container)
+      expect(syncButton(container, 'beta').dataset['syncState']).toBe('idle')
+      click(container, '[data-host-row="beta"]')
+      await flush()
+      expect(switches(calls)).toHaveLength(0)
+      expect(document.querySelector('iframe')).toBeNull()
+      expect(gate(container)?.dataset['syncGateLoading']).toBeUndefined()
+      expect(gateButton(container, t('sync.gate.start'))).toBeDefined()
+      expect(gateButton(container, t('sync.gate.stillOpen'))).toBeDefined()
+      await unmount(root)
+      document.body.innerHTML = ''
+      window.history.replaceState({}, '', '/')
+    }
+  })
+})

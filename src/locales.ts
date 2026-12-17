@@ -297,6 +297,8 @@ export const zh = {
   'sync.state.aria': '同步状态：{state}',
   /** 点行门禁。 */
   'sync.gate.title': '打开前需要预热',
+  'sync.gate.checkingTitle': '正在读取同步状态',
+  'sync.gate.checking': '正在确认「{title}」是否已预热…',
   'sync.gate.message': '「{title}」尚未完成前端预热，首次打开可能要等很久。',
   'sync.gate.progress': '预热中 {percent}%',
   'sync.gate.start': '开始预热',
@@ -676,6 +678,8 @@ export const en = {
   'sync.state.retry': 'Retry',
   'sync.state.aria': 'Sync status: {state}',
   'sync.gate.title': 'Warm-up needed before opening',
+  'sync.gate.checkingTitle': 'Checking sync status',
+  'sync.gate.checking': 'Checking whether “{title}” is warmed up…',
   'sync.gate.message': '“{title}” has not finished front-end warm-up; the first open may take a long time.',
   'sync.gate.progress': 'Warming {percent}%',
   'sync.gate.start': 'Start warm-up',

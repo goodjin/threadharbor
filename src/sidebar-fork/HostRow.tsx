@@ -208,8 +208,15 @@ type GateState = {
   nodeId: string
   targetId: string
   waiting: boolean
+  /** 点行时 overview 还没返回：先弹 loading 门禁，等 overview 落地再决定打开或门禁。 */
+  checking?: boolean | undefined
   starting?: boolean | undefined
   error?: string | undefined
+}
+
+type OverviewLoad = {
+  status: 'idle' | 'loading' | 'ready' | 'unavailable'
+  data?: SyncOverview
 }
 
 export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, localPage }: HostRowProps): ReactElement | null {
@@ -236,7 +243,8 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
   const [titleSaving, setTitleSaving] = useState(false)
   const [titleError, setTitleError] = useState<string | undefined>(undefined)
   const [titleNotice, setTitleNotice] = useState<string | undefined>(undefined)
-  const [overview, setOverview] = useState<SyncOverview>()
+  const [overviewLoad, setOverviewLoad] = useState<OverviewLoad>({ status: 'idle' })
+  const overview = overviewLoad.data
   const [panelNode, setPanelNode] = useState<string | undefined>(undefined)
   const [viewer, setViewer] = useState<ViewerRequest | undefined>(undefined)
   const [gate, setGate] = useState<GateState | undefined>(undefined)
@@ -290,9 +298,11 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
     let alive = true
     const controller = typeof AbortController === 'undefined' ? undefined : new AbortController()
     const load = async (): Promise<void> => {
+      setOverviewLoad(current => current.status === 'idle' ? { status: 'loading' } : current)
       const next = await syncApi.overview(controller?.signal)
-      if (!alive || next === undefined) return
-      setOverview(next)
+      if (!alive || controller?.signal.aborted === true) return
+      if (next !== undefined) setOverviewLoad({ status: 'ready', data: next })
+      else setOverviewLoad(current => current.status === 'ready' ? current : { status: 'unavailable' })
     }
     void load()
     const timer = window.setInterval(() => { void load() }, 1000)
@@ -448,20 +458,34 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
   function requestOpen(targetId: string): void {
     if (targetId === localId || targetId === '') { void switchTo(targetId); return }
     const node = nodes?.find(row => row.nodeId === targetId) ?? rows.find(row => row.nodeId === targetId)
-    if (isLocal && node !== undefined && node.online === true && node.tunnelUp) {
-      const nodeState = overview?.nodes[node.nodeId]
-      const applicable = p1Applicable(webMode, node.online, node.tunnelUp, overview, nodeState)
-      if (needsGate(applicable, nodeState?.frontend)) {
-        setPanelNode(undefined)
-        setGate({ nodeId: node.nodeId, targetId, waiting: false })
-        return
-      }
+    if (!isLocal || node === undefined || node.online !== true || !node.tunnelUp || webMode !== 'port') {
+      void switchTo(targetId)
+      return
+    }
+    // overview 还没回来：不能当成「不适用」直接打开，先进 loading 门禁并立刻拉取。
+    if (overviewLoad.status === 'idle' || overviewLoad.status === 'loading') {
+      setPanelNode(undefined)
+      setGate({ nodeId: node.nodeId, targetId, waiting: false, checking: true })
+      setSyncTick(tick => tick + 1)
+      return
+    }
+    if (overviewLoad.status === 'unavailable' || overviewLoad.data === undefined) {
+      void switchTo(targetId)
+      return
+    }
+    const data = overviewLoad.data
+    const nodeState = data.nodes[node.nodeId]
+    const applicable = p1Applicable(webMode, node.online, node.tunnelUp, data, nodeState)
+    if (needsGate(applicable, nodeState?.frontend)) {
+      setPanelNode(undefined)
+      setGate({ nodeId: node.nodeId, targetId, waiting: false })
+      return
     }
     void switchTo(targetId)
   }
 
   async function startGateWarmup(): Promise<void> {
-    if (gate === undefined) return
+    if (gate === undefined || gate.checking === true) return
     const nodeId = gate.nodeId
     setGate(current => current !== undefined && current.nodeId === nodeId
       ? { ...current, starting: true, error: undefined } : current)
@@ -482,9 +506,28 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
     setSyncTick(tick => tick + 1)
   }
 
-  const gateFrontend = gate === undefined ? undefined : overview?.nodes[gate.nodeId]?.frontend
+  const gateFrontend = gate === undefined ? undefined : overviewLoad.data?.nodes[gate.nodeId]?.frontend
   useEffect(() => {
-    if (gate === undefined || !gate.waiting || gateFrontend === undefined) return
+    if (gate === undefined) return
+    if (gate.checking === true) {
+      if (overviewLoad.status === 'idle' || overviewLoad.status === 'loading') return
+      const target = gate.targetId
+      if (overviewLoad.status === 'unavailable' || overviewLoad.data === undefined) {
+        setGate(undefined)
+        void switchTo(target)
+        return
+      }
+      const nodeState = overviewLoad.data.nodes[gate.nodeId]
+      const applicable = overviewLoad.data.enabled && nodeState?.frontend.state !== 'unsupported'
+      if (needsGate(applicable, nodeState?.frontend)) {
+        setGate({ nodeId: gate.nodeId, targetId: target, waiting: false })
+      } else {
+        setGate(undefined)
+        void switchTo(target)
+      }
+      return
+    }
+    if (!gate.waiting || gateFrontend === undefined) return
     if (gateFrontend.state === 'ready' || gateFrontend.state === 'partial') {
       const target = gate.targetId
       setGate(undefined)
@@ -494,7 +537,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
     }
     // switchTo is recreated every render; the effect only fires on gate/overview changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate, gateFrontend])
+  }, [gate, overviewLoad, gateFrontend])
 
   async function saveTitle(): Promise<void> {
     const title = titleDraft.trim()
@@ -696,7 +739,8 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
       {gate !== undefined && (() => {
         const node = nodes?.find(row => row.nodeId === gate.nodeId) ?? rows.find(row => row.nodeId === gate.nodeId)
         const title = node === undefined ? gate.nodeId : displayName(node)
-        const frontend = overview?.nodes[gate.nodeId]?.frontend
+        const frontend = overviewLoad.data?.nodes[gate.nodeId]?.frontend
+        const checking = gate.checking === true
         const active = frontend?.state === 'running' || frontend?.state === 'queued'
         const failed = frontend?.state === 'failed' || frontend?.state === 'cancelled'
         const percent = frontend?.percent ?? 0
@@ -704,25 +748,36 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
           <div
             className={css.gate}
             role="dialog"
-            aria-label={t('sync.gate.title')}
+            aria-label={t(checking ? 'sync.gate.checkingTitle' : 'sync.gate.title')}
             data-sync-gate={gate.nodeId}
+            data-sync-gate-loading={checking ? 'true' : undefined}
           >
-            <div className={css.gateTitle}>{t('sync.gate.title')}</div>
-            <div className={css.gateText}>{t('sync.gate.message', { title })}</div>
-            {active && <div className={css.gateText}>{t('sync.gate.progress', { percent })}</div>}
-            {frontend?.error !== undefined && frontend.error !== '' && (
-              <div className={css.panelError} role="alert">{t('sync.gate.failed', { error: frontend.error })}</div>
-            )}
-            {gate.error !== undefined && <div className={css.panelError} role="alert">{gate.error}</div>}
+            <div className={css.gateTitle}>
+              {t(checking ? 'sync.gate.checkingTitle' : 'sync.gate.title')}
+            </div>
+            {checking
+              ? <div className={css.gateText} aria-live="polite">{t('sync.gate.checking', { title })}</div>
+              : (
+                  <>
+                    <div className={css.gateText}>{t('sync.gate.message', { title })}</div>
+                    {active && <div className={css.gateText}>{t('sync.gate.progress', { percent })}</div>}
+                    {frontend?.error !== undefined && frontend.error !== '' && (
+                      <div className={css.panelError} role="alert">{t('sync.gate.failed', { error: frontend.error })}</div>
+                    )}
+                    {gate.error !== undefined && <div className={css.panelError} role="alert">{gate.error}</div>}
+                  </>
+                )}
             <div className={css.gateActions}>
-              <button
-                type="button"
-                className={css.primaryButton}
-                disabled={gate.starting === true || active || (gate.waiting && !failed)}
-                onClick={() => { void startGateWarmup() }}
-              >
-                {failed ? t('sync.gate.retry') : t('sync.gate.start')}
-              </button>
+              {!checking && (
+                <button
+                  type="button"
+                  className={css.primaryButton}
+                  disabled={gate.starting === true || active || (gate.waiting && !failed)}
+                  onClick={() => { void startGateWarmup() }}
+                >
+                  {failed ? t('sync.gate.retry') : t('sync.gate.start')}
+                </button>
+              )}
               <button
                 type="button"
                 className={css.panelButton}
