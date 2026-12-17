@@ -1108,6 +1108,9 @@ describe('主机行：端口模式（webMode=port）', () => {
     ['重复 switch 参数', 'https://dsh.agentlab.fun:29519/?switch=a&switch=b'],
     ['非 http(s) 协议', 'javascript:alert(1)'],
     ['相对地址', '/h/beta/?switch=one-shot'],
+    ['带 userinfo', 'https://user:pass@dsh.agentlab.fun:29519/?switch=one-shot'],
+    ['只有用户名 userinfo', 'https://user@dsh.agentlab.fun:29519/?switch=one-shot'],
+    ['协议与中心不一致（http）', 'http://dsh.agentlab.fun:29519/?switch=one-shot'],
   ])('拒绝不合规 url（%s）：不建 iframe 并提示失败', async (_label, url) => {
     const { container, root } = await mount({ handler: handlerWith({ url }) })
     await select(container, 2)

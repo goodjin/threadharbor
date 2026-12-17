@@ -32,7 +32,9 @@ function listen(server: ReturnType<typeof createServer>): Promise<number> {
   })
 }
 
-async function startNode(handler: Handler): Promise<{
+async function startNode(handler: Handler, options: {
+  upgradeResponse?: { status: number; statusText?: string; body: Buffer }
+} = {}): Promise<{
   port: number
   seen: Seen[]
   upgrades: UpgradeSeen[]
@@ -47,6 +49,18 @@ async function startNode(handler: Handler): Promise<{
   })
   server.on('upgrade', (req, socket) => {
     upgrades.push({ url: req.url ?? '', headers: req.headers })
+    if (options.upgradeResponse !== undefined) {
+      const { status, statusText = '', body } = options.upgradeResponse
+      socket.write(
+        `HTTP/1.1 ${status} ${statusText}\r\n`
+        + 'content-type: text/plain\r\n'
+        + `content-length: ${body.length}\r\n`
+        + 'connection: close\r\n\r\n',
+      )
+      socket.end(body)
+      socket.on('error', () => socket.destroy())
+      return
+    }
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSet-Cookie: dsh-auth-up=up; Path=/; HttpOnly; SameSite=Strict\r\n\r\n')
     socket.on('data', chunk => socket.write(chunk))
     socket.on('error', () => socket.destroy())
@@ -80,9 +94,10 @@ async function setupGateway(
     overrides?: Partial<CentralConfig>
     register?: { nodeId?: string; heartbeat?: boolean }
     skipRegister?: boolean
+    upgradeResponse?: { status: number; statusText?: string; body: Buffer }
   } = {},
 ): Promise<GatewaySetup> {
-  const upstream = await startNode(handler)
+  const upstream = await startNode(handler, { ...(options.upgradeResponse === undefined ? {} : { upgradeResponse: options.upgradeResponse }) })
   closers.push(upstream.close)
   const dir = mkdtempSync(join(tmpdir(), 'gateway-test-'))
   const stateFile = join(dir, 'ports.json')
@@ -249,9 +264,9 @@ describe('端口网关：grant 换票与 Cookie 前缀', () => {
     const cookies = setCookieLines(reply.headers)
     expect(cookies).toHaveLength(2)
     expect(cookies[0]).toBe(
-      'thn-mini-dsh-auth-deadbeef=abc; Path=/; SameSite=None; Max-Age=2592000; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly; Secure',
+      'thn.mini.dsh-auth-deadbeef=abc; Path=/; SameSite=None; Max-Age=2592000; Expires=Wed, 21 Oct 2026 07:28:00 GMT; HttpOnly; Secure',
     )
-    expect(cookies[1]).toBe('thn-mini-biz=keep; Path=/app; SameSite=None; Secure')
+    expect(cookies[1]).toBe('thn.mini.biz=keep; Path=/app; SameSite=None; Secure')
     const exchange = setup.upstream.seen[0]!
     expect(exchange.url).toBe('/?token=launch-token-mini')
     expect(exchange.headers.host).toBe(setup.host)
@@ -284,7 +299,7 @@ describe('端口网关：grant 换票与 Cookie 前缀', () => {
     expect(reply.status).toBe(303)
     expect(reply.headers.location).toBe('/')
     const cookies = setCookieLines(reply.headers)
-    expect(cookies).toEqual(['thn-mini-dsh-auth-x=abc; Path=/; SameSite=Strict; HttpOnly; Secure'])
+    expect(cookies).toEqual(['thn.mini.dsh-auth-x=abc; Path=/; SameSite=Strict; HttpOnly; Secure'])
 
     const noCookie = await setupGateway((req, res) => {
       res.writeHead(200)
@@ -326,9 +341,9 @@ describe('端口网关：根路径透传与 Cookie 往返', () => {
     })
     const headers = {
       cookie: [
-        'thn-mini-dsh-auth-deadbeef=abc',
-        'thn-mini-biz=keep%20me',
-        'thn-other-dsh-auth-x=zzz',
+        'thn.mini.dsh-auth-deadbeef=abc',
+        'thn.mini.biz=keep%20me',
+        'thn.other.dsh-auth-x=zzz',
         'dsh-auth-deadbeef--mini=old',
         'th_slot=marker',
         'plain=1',
@@ -347,8 +362,8 @@ describe('端口网关：根路径透传与 Cookie 往返', () => {
     expect(reply.headers['x-frame-options']).toBe('DENY')
     expect(reply.headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'")
     expect(setCookieLines(reply.headers)).toEqual([
-      'thn-mini-node_session=abc; Path=/; SameSite=Strict; HttpOnly; Secure',
-      'thn-mini-empty=; Path=/; Max-Age=0; Secure',
+      'thn.mini.node_session=abc; Path=/; SameSite=Strict; HttpOnly; Secure',
+      'thn.mini.empty=; Path=/; Max-Age=0; Secure',
     ])
     const seen = setup.upstream.seen.at(-1)!
     expect(seen.method).toBe('GET')
@@ -361,7 +376,7 @@ describe('端口网关：根路径透传与 Cookie 往返', () => {
     expect(seen.headers['accept-encoding']).toBe('gzip, br')
 
     const post = await gwRequest(setup, 'POST', '/api/echo?x=1', {
-      cookie: 'thn-mini-biz=keep',
+      cookie: 'thn.mini.biz=keep',
       'content-type': 'text/plain',
     }, 'hello-body')
     expect(post.status).toBe(200)
@@ -378,7 +393,7 @@ describe('端口网关：根路径透传与 Cookie 往返', () => {
       res.end(req.headers.cookie === undefined ? 'unauthorized' : 'ok')
     })
     const reply = await gwRequest(setup, 'GET', '/', {
-      cookie: 'thn-other-a=1; dsh-auth-old=2; plain=3',
+      cookie: 'thn.other.a=1; dsh-auth-old=2; plain=3',
     })
     expect(reply.status).toBe(401)
     expect(reply.body).toBe('unauthorized')
@@ -415,8 +430,43 @@ describe('端口网关：嵌入窄口', () => {
     expect(reply.headers['x-frame-options']).toBeUndefined()
     expect(reply.headers['content-security-policy']).toContain("frame-ancestors 'self' http://127.0.0.1:* https://parent.example")
     expect(setCookieLines(reply.headers)).toEqual([
-      'thn-mini-dsh-auth-x=abc; Path=/; SameSite=None; HttpOnly; Secure',
+      'thn.mini.dsh-auth-x=abc; Path=/; SameSite=None; HttpOnly; Secure',
     ])
+  })
+
+  it('port 模式嵌套：同 publicHost 任意端口父源（Referer/Origin）视为合法 embed 父源，CSP 允许 https://<publicHost>:*；外站仍拒绝', async () => {
+    const setup = await setupGateway(upstreamHandler)
+    const parent = `https://${PUBLIC_HOST}:29915`
+    const nested = await gwRequest(setup, 'GET', '/?embed=1', {
+      origin: parent,
+      referer: `${parent}/h/mini/`,
+      'sec-fetch-site': 'same-site',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'iframe',
+    })
+    expect(nested.status).toBe(200)
+    const seen = setup.upstream.seen.at(-1)!
+    expect(seen.headers['sec-fetch-site']).toBe('same-origin')
+    expect(seen.headers.origin).toBeUndefined()
+    expect(nested.headers['x-frame-options']).toBeUndefined()
+    const csp = String(nested.headers['content-security-policy'])
+    expect(csp).toContain("frame-ancestors 'self'")
+    expect(csp).toContain(`https://${PUBLIC_HOST}:*`)
+    expect(csp).toContain(`http://${PUBLIC_HOST}:*`)
+
+    const evil = await gwRequest(setup, 'GET', '/?embed=1', {
+      origin: 'https://evil.example',
+      referer: 'https://evil.example/page',
+      'sec-fetch-site': 'cross-site',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'iframe',
+    })
+    expect(evil.status).toBe(200)
+    const seenEvil = setup.upstream.seen.at(-1)!
+    expect(seenEvil.headers['sec-fetch-site']).toBe('cross-site')
+    expect(seenEvil.headers.origin).toBe('https://evil.example')
+    expect(evil.headers['x-frame-options']).toBe('DENY')
+    expect(evil.headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'")
   })
 
   it('public Origin 保留；API fetch、表单 POST 与无 embed 请求不归一且不放宽响应头', async () => {
@@ -508,7 +558,7 @@ describe('端口网关：WebSocket 升级', () => {
       'Upgrade: websocket',
       'Sec-WebSocket-Version: 13',
       'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
-      'Cookie: thn-mini-dsh-auth-x=abc; thn-other-z=drop; th_slot=drop',
+      'Cookie: thn.mini.dsh-auth-x=abc; thn.other.z=drop; th_slot=drop',
       'Origin: http://127.0.0.1:60350',
       'Sec-Fetch-Site: cross-site',
       'Sec-Fetch-Mode: navigate',
@@ -518,7 +568,7 @@ describe('端口网关：WebSocket 升级', () => {
       '',
     ].join('\r\n'))
     await raw.waitFor('101 Switching Protocols')
-    expect(raw.text()).toContain('set-cookie: thn-mini-dsh-auth-up=up; Path=/; SameSite=None; HttpOnly; Secure')
+    expect(raw.text()).toContain('set-cookie: thn.mini.dsh-auth-up=up; Path=/; SameSite=None; HttpOnly; Secure')
     expect(setup.upstream.upgrades).toHaveLength(1)
     const seen = setup.upstream.upgrades[0]!
     expect(seen.url).toBe('/api/remote.mux?embed=1')
@@ -533,5 +583,36 @@ describe('端口网关：WebSocket 升级', () => {
 
     raw.socket.write('ping-frame')
     await raw.waitFor('ping-frame')
+  })
+
+  it('WS 升级遇到非 101 大响应：状态透传且响应体限幅（不超过 64KiB），不无限缓冲', async () => {
+    const big = Buffer.alloc(5 * 1024 * 1024, 0x78)
+    const setup = await setupGateway((_req, res) => {
+      res.writeHead(200)
+      res.end('ok')
+    }, {
+      upgradeResponse: { status: 403, statusText: 'Forbidden', body: big },
+    })
+    const raw = await openRaw(setup.gatewayPort)
+    const closed = new Promise<void>(resolve => { raw.socket.once('close', () => resolve()) })
+    closers.push(async () => { raw.socket.destroy() })
+    raw.socket.write([
+      'GET /api/remote.mux HTTP/1.1',
+      `Host: ${setup.host}`,
+      'X-Th-Node: mini',
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Version: 13',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+      '',
+      '',
+    ].join('\r\n'))
+    await raw.waitFor('HTTP/1.1 403 Forbidden')
+    await Promise.race([
+      closed,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('socket did not close')), 3000)),
+    ])
+    expect(raw.text()).toContain('content-length: 65536')
+    expect(raw.text().length).toBeLessThan(100_000)
   })
 })

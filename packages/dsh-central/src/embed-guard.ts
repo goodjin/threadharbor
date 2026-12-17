@@ -32,6 +32,38 @@ export function isPublicOrigin(origin: string, publicHost: string, publicPort?: 
   return url.origin === `https://${host}${suffix}` || url.origin === `http://${host}${suffix}`
 }
 
+/** True when `origin` is http(s) on the center's public host (any port). */
+export function isSamePublicHost(origin: string, publicHost: string): boolean {
+  let url: URL
+  try {
+    url = new URL(origin)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
+  return url.hostname.toLowerCase() === publicHost.toLowerCase()
+}
+
+/**
+ * Port mode lets any node page on the same public host be a parent: add
+ * `https://<publicHost>:*` and `http://<publicHost>:*` to the effective
+ * frame-ancestors whitelist. An empty configured whitelist stays empty (embedding
+ * stays disabled); a non-empty one is extended for same-host node ports.
+ */
+export function withPublicHostAnyPortAncestors(
+  ancestors: readonly string[],
+  publicHost: string,
+): string[] {
+  if (ancestors.length === 0) return []
+  const result = [...ancestors]
+  const host = publicHost.toLowerCase()
+  for (const scheme of ['https', 'http']) {
+    const entry = `${scheme}://${host}:*`
+    if (!result.includes(entry)) result.push(entry)
+  }
+  return result
+}
+
 /** True when an origin matches one entry of the configured frame-ancestors whitelist. */
 export function originAllowedByWhitelist(origin: string, options: EmbedGuardOptions): boolean {
   let normalized: string
@@ -65,6 +97,7 @@ export function refererAllowed(referer: string | undefined, options: EmbedGuardO
     return false
   }
   if (isPublicOrigin(origin, options.publicHost, options.publicPort)) return true
+  if (options.publicPort !== undefined && isSamePublicHost(origin, options.publicHost)) return true
   return originAllowedByWhitelist(origin, options)
 }
 
@@ -87,6 +120,7 @@ export function isEmbedDocumentNavigation(
   const origin = headerString(req.headers['origin'])
   if (origin !== undefined
     && !isPublicOrigin(origin, options.publicHost, options.publicPort)
+    && !(options.publicPort !== undefined && isSamePublicHost(origin, options.publicHost))
     && !originAllowedByWhitelist(origin, options)) return false
   return refererAllowed(headerString(req.headers['referer']), options)
 }

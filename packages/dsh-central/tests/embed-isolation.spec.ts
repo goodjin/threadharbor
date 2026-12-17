@@ -214,6 +214,14 @@ describe('configuration', () => {
       portStateFile: join(directory, 'central-ports.json'),
     })
   })
+  it('accepts publicHost wildcard-port embed ancestors and rejects wildcards for other hosts', () => {
+    const parsed = config('embedFrameAncestors:\n  - https://center.example.com:*\n  - http://center.example.com:*\n')
+    expect(parsed.embedFrameAncestors).toEqual([
+      'https://center.example.com:*',
+      'http://center.example.com:*',
+    ])
+    expect(() => config('embedFrameAncestors:\n  - https://other.example:*\n')).toThrow('embedFrameAncestors')
+  })
   it('accepts explicit portStateFile (resolved against config directory) and rejects empty/non-string', () => {
     expect(config('portStateFile: state/ports.json').portStateFile).toBe(join(directory, 'state/ports.json'))
     expect(config('portStateFile: /var/lib/threadharbor/ports.json').portStateFile).toBe('/var/lib/threadharbor/ports.json')
@@ -295,8 +303,11 @@ describe('configuration', () => {
   ])('rejects invalid gatewayListen: %s', snippet => {
     expect(() => config(`${snippet}\n`)).toThrow('gatewayListen')
   })
-  it('rejects gatewayListen identical to listen in port mode but allows it in path mode', () => {
+  it('rejects gatewayListen identical to listen in port mode (including loopback aliases) but allows it in path mode', () => {
     expect(() => config('webMode: port\ngatewayListen: 127.0.0.1:7090\n')).toThrow('gatewayListen')
+    expect(() => config('webMode: port\ngatewayListen: localhost:7090\n')).toThrow('gatewayListen')
+    expect(() => config('webMode: port\nlisten: localhost:7090\ngatewayListen: 127.0.0.1:7090\n')).toThrow('gatewayListen')
+    expect(() => config('webMode: port\nlisten: "[::1]:7090"\ngatewayListen: "::1:7090"\n')).toThrow('gatewayListen')
     expect(config('gatewayListen: 127.0.0.1:7090\n').webMode).toBe('path')
   })
   it.each([

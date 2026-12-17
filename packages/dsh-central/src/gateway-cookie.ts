@@ -2,7 +2,7 @@
  * Full cookie translation for the multi-port gateway.
  *
  * Browsers share one cookie jar per hostname across ports. The gateway therefore
- * namespaces every cookie a node sets as `thn-<nodeId>-<name>` and, on the way
+ * namespaces every cookie a node sets as `thn.<nodeId>.<name>` and, on the way
  * back to a node, keeps only that node's prefix and restores the original name.
  * Values are passed through byte for byte. Attributes are normalised so a
  * cookie set over the plaintext loopback hop is still safe in a browser:
@@ -15,7 +15,7 @@ type CookiePrefixResult = { readonly ok: true; readonly name: string } | { reado
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 function cookiePrefix(nodeId: string): string {
-  return `thn-${nodeId}-`
+  return `thn.${nodeId}.`
 }
 
 function validateNodeId(nodeId: string): void {

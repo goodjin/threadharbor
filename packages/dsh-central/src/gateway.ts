@@ -6,7 +6,7 @@
  * Location or compression rewriting. The gateway only:
  * - resolves the node from `X-Th-Node` + the Host port, checks reachability;
  * - exchanges a one-time switch grant at `/?switch=...` for the node's cookie;
- * - namespaces every cookie with `thn-<nodeId>-` in both directions;
+ * - namespaces every cookie with `thn.<nodeId>.` in both directions;
  * - applies the narrow embed-document guard for CSP/XFO and fetch metadata.
  *
  * The legacy `/h/` forwarder on :7090 is untouched.
@@ -14,7 +14,7 @@
 
 import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
-import { headerString, isEmbedDocumentNavigation, isPublicOrigin } from './embed-guard.ts'
+import { headerString, isEmbedDocumentNavigation, isPublicOrigin, withPublicHostAnyPortAncestors } from './embed-guard.ts'
 import { embedResponseHeaders } from './forward-policy.ts'
 import { convertSetCookies, upstreamRequestCookie } from './gateway-cookie.ts'
 import { publicPortOf } from './gateway-ports.ts'
@@ -45,6 +45,9 @@ const HOP_BY_HOP_RESPONSE = new Set([
 
 const BAD_GRANT_MESSAGE = '切换凭据无效或已过期，请回到任意一台已经打开的节点再点一次切换。'
 
+/** Upper bound for a non-101 response body on a WebSocket upgrade attempt. */
+const MAX_UPGRADE_FAILURE_BODY = 64 * 1024
+
 export type PortGatewayOptions = {
   readonly publicHost: string
   readonly embedFrameAncestors: readonly string[]
@@ -70,10 +73,13 @@ type TargetResult =
 export class PortGateway {
   readonly #options: PortGatewayOptions
   readonly #exchange: (port: number, launchToken: string, host: string) => Promise<ExchangeResult>
+  /** Effective embed whitelist: configured entries plus same-host any-port parents. */
+  readonly #embedFrameAncestors: readonly string[]
 
   constructor(options: PortGatewayOptions) {
     this.#options = options
     this.#exchange = options.exchange ?? exchangeCookie
+    this.#embedFrameAncestors = withPublicHostAnyPortAncestors(options.embedFrameAncestors, options.publicHost)
   }
 
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -152,12 +158,19 @@ export class PortGateway {
 
     upstream.on('response', upRes => {
       const chunks: Buffer[] = []
-      upRes.on('data', (chunk: Buffer) => chunks.push(chunk))
+      let total = 0
+      upRes.on('data', (chunk: Buffer) => {
+        if (total >= MAX_UPGRADE_FAILURE_BODY) return
+        const take = Math.min(chunk.length, MAX_UPGRADE_FAILURE_BODY - total)
+        chunks.push(take === chunk.length ? chunk : chunk.subarray(0, take))
+        total += take
+      })
       upRes.on('end', () => {
         if (socket.destroyed) return
         const status = upRes.statusCode ?? 502
         const outHeaders = this.#responseHeaders(upRes.headers, record.nodeId, embed, false)
         const body = Buffer.concat(chunks)
+        outHeaders['content-length'] = String(body.length)
         const lines = [`HTTP/1.1 ${status} ${upRes.statusMessage ?? statusText(status)}`]
         for (const [key, value] of Object.entries(outHeaders)) {
           if (value === undefined) continue
@@ -268,7 +281,7 @@ export class PortGateway {
   }
 
   #embedRequested(search: string): boolean {
-    if (this.#options.embedFrameAncestors.length === 0) return false
+    if (this.#embedFrameAncestors.length === 0) return false
     return new URLSearchParams(search).get('embed') === '1'
   }
 
@@ -277,7 +290,7 @@ export class PortGateway {
       publicHost: this.#options.publicHost,
       publicPort: webPort,
       embed,
-      embedFrameAncestors: this.#options.embedFrameAncestors,
+      embedFrameAncestors: this.#embedFrameAncestors,
     })
   }
 
@@ -342,7 +355,7 @@ export class PortGateway {
     if (!embedNav) return out
     return embedResponseHeaders(out, {
       embed: true,
-      embedFrameAncestors: this.#options.embedFrameAncestors,
+      embedFrameAncestors: this.#embedFrameAncestors,
     }) as Record<string, string | string[]>
   }
 }

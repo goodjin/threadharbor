@@ -135,6 +135,8 @@ function portSwitchSrc(
     return undefined
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
+  if (url.protocol !== center.protocol) return undefined
+  if (url.username !== '' || url.password !== '') return undefined
   if (url.hostname !== center.hostname) return undefined
   const effectivePort = url.port !== '' ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80)
   if (effectivePort !== webPort) return undefined

@@ -181,7 +181,8 @@ export function loadConfig(path: string): CentralConfig {
     if (!check.ok) problems.push({ field: 'gatewayPortOffset', message: check.message })
   }
   if (webMode === 'port' && listen !== undefined && gatewayListen !== undefined
-    && listen.port === gatewayListen.port && listen.host.toLowerCase() === gatewayListen.host.toLowerCase()) {
+    && listen.port === gatewayListen.port
+    && canonicalLoopbackHost(listen.host) === canonicalLoopbackHost(gatewayListen.host)) {
     problems.push({ field: 'gatewayListen', message: '与 listen 使用同一个地址与端口' })
   }
   const switchGrantTtlSec = parseInteger(raw.switchGrantTtlSec, 'switchGrantTtlSec', DEFAULTS.switchGrantTtlSec, problems)
@@ -189,7 +190,7 @@ export function loadConfig(path: string): CentralConfig {
   const ignoreNodeIds = parseIgnoreNodeIds(raw.ignoreNodeIds, problems)
   const portStateFile = parsePortStateFile(raw.portStateFile, path, problems)
   const nodeTokens = parseNodeTokens(raw.nodeTokens, problems)
-  const embedFrameAncestors = parseEmbedFrameAncestors(raw.embedFrameAncestors, problems)
+  const embedFrameAncestors = parseEmbedFrameAncestors(raw.embedFrameAncestors, problems, publicHost)
 
   const cookieIsolation = parseBoolean(raw.cookieIsolation, 'cookieIsolation', problems)
 
@@ -423,12 +424,29 @@ function parseNodeTokens(value: unknown, problems: ConfigProblem[]): Record<stri
 /** Loopback wildcard-port entries let desktop/platform pages on random ports be a parent origin. */
 const LOOPBACK_WILDCARD = /^(https?):\/\/(127\.0\.0\.1|localhost|\[::1\]):\*$/i
 
+/** Wildcard-port entries for the center's own public host (port mode node pages). */
+const PUBLIC_HOST_WILDCARD = /^(https?):\/\/([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?):\*$/i
+
+/** Treat spelling aliases of the same loopback address as equal for conflict checks. */
+function canonicalLoopbackHost(host: string): string {
+  const lower = host.toLowerCase()
+  if (lower === 'localhost' || lower === '127.0.0.1') return '127.0.0.1'
+  if (lower === '[::1]' || lower === '::1') return '::1'
+  return lower
+}
+
 /**
  * Parent origins allowed to frame node pages. Each entry is either a pure
- * http(s) origin, `'self'`, or a loopback wildcard-port origin
- * (`http://127.0.0.1:*`, `http://localhost:*`, `http://[::1]:*`).
+ * http(s) origin, `'self'`, a loopback wildcard-port origin
+ * (`http://127.0.0.1:*`, `http://localhost:*`, `http://[::1]:*`), or the
+ * center public host with a wildcard port (`https://<publicHost>:*`) for
+ * nested switching between node ports in port mode.
  */
-function parseEmbedFrameAncestors(value: unknown, problems: ConfigProblem[]): string[] {
+function parseEmbedFrameAncestors(
+  value: unknown,
+  problems: ConfigProblem[],
+  publicHost: string | undefined,
+): string[] {
   if (!isPresent(value)) return []
   if (!Array.isArray(value)) {
     problems.push({ field: 'embedFrameAncestors', message: '必须是字符串数组' })
@@ -461,6 +479,21 @@ function parseEmbedFrameAncestors(value: unknown, problems: ConfigProblem[]): st
       const match = LOOPBACK_WILDCARD.exec(text)!
       const normalized = `${match[1]!.toLowerCase()}://${match[2]!.toLowerCase()}:*`
       if (!entries.includes(normalized)) entries.push(normalized)
+      continue
+    }
+    const hostWildcard = PUBLIC_HOST_WILDCARD.exec(text)
+    if (hostWildcard !== null) {
+      const scheme = hostWildcard[1]!.toLowerCase()
+      const host = hostWildcard[2]!.toLowerCase()
+      if (publicHost !== undefined && host === publicHost.toLowerCase()) {
+        const normalized = `${scheme}://${host}:*`
+        if (!entries.includes(normalized)) entries.push(normalized)
+        continue
+      }
+      problems.push({
+        field: 'embedFrameAncestors',
+        message: `${JSON.stringify(raw)} 的通配端口只能用于回环地址或中心 publicHost`,
+      })
       continue
     }
     let url: URL

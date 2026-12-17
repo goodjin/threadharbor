@@ -897,13 +897,16 @@ gatewayPortOffset: 10000
 portStateFile: /var/lib/threadharbor/central-ports.json
 # 按节点 id 隔离 DSH 登录 cookie
 cookieIsolation: true
-# 允许 iframe 嵌入 /h/<id>/ 的父源白名单；仅当请求带 embed=1 时生效。空/省略 = 禁止嵌入。
+# 允许 iframe 嵌入 /h/<id>/ 与 port 模式节点页的父源白名单；仅当请求带 embed=1 时生效。空/省略 = 禁止嵌入。
 # 支持精确 origin；平台/桌面父页使用随机端口时可写回环通配端口条目：
 #   http://127.0.0.1:* / http://localhost:*（https 同理）
+# port 模式下同 publicHost 任意端口（节点页互相嵌套切换）自动视为合法父源，CSP 自动追加
+#   https://<publicHost>:* / http://<publicHost>:*；也可显式写这两条（只接受中心 publicHost 的通配端口）。
 # 注意：CSP 不接受 IPv6 字面量的通配端口 http://[::1]:*（浏览器会忽略并告警）；
 # 需要 IPv6 loopback 时写具体端口如 http://[::1]:3080。解析器暂仍接受旧写法以兼容旧配置。
 embedFrameAncestors:
   - https://harbor.example.com
+  - https://harbor.example.com:*
   - http://127.0.0.1:3080
   - http://localhost:3080
   - http://127.0.0.1:*
