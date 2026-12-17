@@ -121,6 +121,7 @@ export type {
   SyncMirrorManifest,
   SyncNodeOverview,
   SyncOverview,
+  SyncQuota,
   SyncStartRequest,
   SyncStartResponse,
   SyncLimits,

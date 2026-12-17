@@ -63,7 +63,12 @@ export type WorkspaceBaseline = {
 
 export type WorkspaceListing = {
   readonly path: string
-  readonly entries: readonly { readonly name: string; readonly type: 'file' | 'directory' | 'other'; readonly size?: number }[]
+  readonly entries: readonly {
+    readonly name: string
+    readonly type: 'file' | 'directory' | 'other'
+    readonly size?: number
+    readonly mtime?: number
+  }[]
   readonly truncated: boolean
 }
 
@@ -554,7 +559,14 @@ export class SyncClient {
         const type = raw['type'] === 'file' || raw['type'] === 'directory' ? raw['type'] : 'other'
         const kind = type === 'directory' ? 'directory' : type === 'file' ? 'file' : 'other'
         const size = typeof raw['size'] === 'number' && Number.isFinite(raw['size']) ? raw['size'] : undefined
-        entries.push({ name, type: kind, ...(size === undefined ? {} : { size }) })
+        const rawMtime = raw['mtime']
+        const mtime = typeof rawMtime === 'number' && Number.isFinite(rawMtime) && rawMtime >= 0 ? rawMtime : undefined
+        entries.push({
+          name,
+          type: kind,
+          ...(size === undefined ? {} : { size }),
+          ...(mtime === undefined ? {} : { mtime }),
+        })
       }
     }
     return {

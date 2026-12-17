@@ -71,6 +71,18 @@ describe('sync-store', () => {
     expect(await store.readManifest('node-1')).toMatchObject({ schemaVersion: 1, nodeId: 'node-1' })
   })
 
+  it('镜像根链（root→snapshots→machine→…）任一级为符号链接时拒绝写入', async () => {
+    const { store, root } = await makeStore()
+    const outside = await mkdtemp(join(tmpdir(), 'th-sync-outside-'))
+    roots.push(outside)
+    await symlink(outside, join(root, 'snapshots'))
+    await expect(store.writeMirrorFile('node-1', 'w1', 'proj', 'a.txt', Buffer.from('x'))).rejects.toThrow(/symlink/)
+    await rm(join(root, 'snapshots'), { force: true })
+    await mkdir(join(root, 'snapshots'), { recursive: true })
+    await symlink(outside, join(root, 'snapshots', 'machine-1'))
+    await expect(store.writeMirrorFile('node-1', 'w1', 'proj', 'a.txt', Buffer.from('x'))).rejects.toThrow(/symlink/)
+  })
+
   it('mirrorSlug 净化工作区目录名', () => {
     expect(mirrorSlug('/Users/good/proj')).toBe('proj')
     expect(mirrorSlug('/x/../')).toBe('workspace')

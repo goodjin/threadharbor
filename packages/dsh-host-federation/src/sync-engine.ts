@@ -36,6 +36,7 @@ import {
   type SyncMirrorManifest,
   type SyncNodeOverview,
   type SyncOverview,
+  type SyncQuota,
   type SyncScope,
   type SyncScopeStatus,
   type SyncSessionSummary,
@@ -510,10 +511,22 @@ export class SyncEngine {
     for (const nodeId of await this.#store.listNodeIds()) nodeIds.add(nodeId)
     for (const nodeId of this.#lastByNode.keys()) nodeIds.add(nodeId)
     const nodes: Record<string, SyncNodeOverview> = {}
+    let totalUsedBytes = 0
+    let totalMirrorsBytes = 0
     for (const nodeId of [...nodeIds].sort()) {
       const manifest = await this.#store.readManifest(nodeId)
       const active = this.#active.get(nodeId)
       const frontend = await this.#frontendStatus(nodeId, manifest)
+      const usedBytes = await this.#store.nodeBytes(nodeId).catch(() => 0)
+      const mirrorsBytes = await this.#store.directoryBytes(this.#store.mirrorsDir(nodeId)).catch(() => 0)
+      totalUsedBytes += usedBytes
+      totalMirrorsBytes += mirrorsBytes
+      const quota: SyncQuota = {
+        usedBytes,
+        maxBytes: this.#limits.snapshotMaxBytes,
+        mirrorsBytes,
+        mirrorsMaxBytes: this.#limits.mirrorsMaxBytes,
+      }
       const sessionsContentState = manifest.sessionsContent.state
       const contentEntries = Object.values(manifest.sessionsContent.sessions)
       const contentBytes = contentEntries.reduce((sum, entry) => sum + entry.bytes, 0)
@@ -548,6 +561,7 @@ export class SyncEngine {
           bytes: filesBytes,
           percent: manifest.workspaces.state === 'ready' ? 100 : 0,
         }),
+        quota,
         updatedAt: manifest.updatedAt,
       }
       const merged = this.#mergeActiveJob(base, active)
@@ -558,6 +572,12 @@ export class SyncEngine {
       enabled: this.#enabled,
       snapshotRoot: this.#store.machineDir(),
       nodes,
+      quota: {
+        usedBytes: totalUsedBytes,
+        maxBytes: this.#limits.snapshotMaxBytes,
+        mirrorsBytes: totalMirrorsBytes,
+        mirrorsMaxBytes: this.#limits.mirrorsMaxBytes,
+      },
     }
   }
 
@@ -750,7 +770,7 @@ export class SyncEngine {
     }
   }
 
-  async workspaces(nodeId: string): Promise<{ workspaces: unknown[] }> {
+  async workspaces(nodeId: string): Promise<{ workspaces: unknown[]; quota: SyncQuota }> {
     await this.ready
     if (!isValidSyncId(nodeId)) throw new SyncEngineError('bad-request', 400, 'invalid node id')
     const index = await this.#store.readWorkspacesIndex(nodeId)
@@ -783,7 +803,17 @@ export class SyncEngine {
         mirror,
       })
     }
-    return { workspaces }
+    const usedBytes = await this.#store.nodeBytes(nodeId).catch(() => 0)
+    const mirrorsBytes = await this.#store.directoryBytes(this.#store.mirrorsDir(nodeId)).catch(() => 0)
+    return {
+      workspaces,
+      quota: {
+        usedBytes,
+        maxBytes: this.#limits.snapshotMaxBytes,
+        mirrorsBytes,
+        mirrorsMaxBytes: this.#limits.mirrorsMaxBytes,
+      },
+    }
   }
 
   async files(nodeId: string, workspaceId: string, offset: number, limit: number): Promise<{
@@ -1342,6 +1372,7 @@ export class SyncEngine {
           relPath: rel,
           kind: entry.type === 'directory' ? 'dir' : 'file',
           ...(entry.size === undefined ? {} : { size: entry.size }),
+          ...(entry.mtime === undefined ? {} : { mtime: entry.mtime }),
         })
         if (entry.type === 'directory' && item.depth + 1 < limits.workspaceListMaxDepth) {
           const exclusion = mirrorExclusionReason(rel)
@@ -1511,7 +1542,7 @@ export class SyncEngine {
         }
         const fileEntries = listingData.entries.filter(entry => entry.kind === 'file')
         const skipped: { relPath: string; reason: string }[] = []
-        const candidates: { relPath: string; size?: number }[] = []
+        const candidates: { relPath: string; size?: number; mtime?: number }[] = []
         const listedFiles = new Set<string>()
         for (const entry of fileEntries) {
           const normalized = normalizeSyncRelPath(entry.relPath)
@@ -1523,7 +1554,11 @@ export class SyncEngine {
             skipped.push({ relPath: normalized, reason: 'too-large' })
             continue
           }
-          candidates.push({ relPath: normalized, ...(entry.size === undefined ? {} : { size: entry.size }) })
+          candidates.push({
+            relPath: normalized,
+            ...(entry.size === undefined ? {} : { size: entry.size }),
+            ...(entry.mtime === undefined ? {} : { mtime: entry.mtime }),
+          })
         }
         const candidateBytes = candidates.reduce((sum, item) => sum + (item.size ?? 0), 0)
         if (candidates.length > this.#limits.mirrorMaxFiles || candidateBytes > this.#limits.mirrorMaxTotalBytes) {
@@ -1531,9 +1566,13 @@ export class SyncEngine {
         }
         const prevManifest = await this.#store.readMirrorManifest(nodeId, workspaceId)
         const prevFiles: Record<string, SyncMirrorFileEntry> = prevManifest?.files ?? {}
+        const keptSourceMissing = Object.keys(prevFiles).filter(rel => !listedFiles.has(rel))
+        const keptBytes = keptSourceMissing.reduce((sum, rel) => sum + (prevFiles[rel]?.bytes ?? 0), 0)
         const existingMirrorBytes = await this.#store.directoryBytes(this.#store.mirrorWorkspaceDir(nodeId, workspaceId)).catch(() => 0)
+        const totalNodeMirrorsBytes = await this.#store.directoryBytes(this.#store.mirrorsDir(nodeId)).catch(() => 0)
+        const otherMirrorsBytes = Math.max(0, totalNodeMirrorsBytes - existingMirrorBytes)
         const prevTotal = Object.values(prevFiles).reduce((sum, item) => sum + item.bytes, 0)
-        const projectedMirrorBytes = existingMirrorBytes - prevTotal + candidateBytes
+        const projectedMirrorBytes = existingMirrorBytes - prevTotal + keptBytes + candidateBytes
         if (projectedMirrorBytes > this.#limits.mirrorsMaxBytes) throw new SyncEngineError('mirror-quota-exceeded', 507, 'mirror quota exceeded')
         const slug = mirrorSlug(workspace.path !== '' ? workspace.path : workspaceId)
         filesMap[workspaceId] = baseUpdate({ state: 'mirroring', error: null })
@@ -1549,7 +1588,11 @@ export class SyncEngine {
         for (const candidate of candidates) {
           if (signal.aborted) throw abortError()
           const prev = prevFiles[candidate.relPath]
-          if (prev !== undefined && candidate.size !== undefined && prev.size === candidate.size && prev.bytes === candidate.size) {
+          // Only skip when size AND mtime are both known and unchanged; a
+          // missing mtime on either side forces a conservative re-download.
+          const mtimeComparable = candidate.mtime !== undefined && prev?.mtime !== undefined
+          if (prev !== undefined && candidate.size !== undefined && prev.size === candidate.size && prev.bytes === candidate.size
+            && mtimeComparable && prev.mtime === candidate.mtime) {
             const local = join(this.#store.mirrorRoot(nodeId, workspaceId, slug), ...candidate.relPath.split('/'))
             const ok = await stat(local).then(info => info.isFile() && info.size === prev.size).catch(() => false)
             if (ok) { resultFiles[candidate.relPath] = prev; continue }
@@ -1560,23 +1603,38 @@ export class SyncEngine {
               signal,
             )
             await this.#limiter.consume(data.length, signal)
+            // Enforce per-file / total / mirror quotas against the real bytes,
+            // never trusting the node-reported listing size.
+            if (data.length > this.#limits.mirrorMaxFileBytes) {
+              skipped.push({ relPath: candidate.relPath, reason: 'too-large' })
+              continue
+            }
+            const resultBytes = keptBytes + Object.values(resultFiles).reduce((sum, item) => sum + item.bytes, 0)
+            if (resultBytes + data.length > this.#limits.mirrorMaxTotalBytes) {
+              throw new SyncEngineError('workspace-too-large', 413, 'workspace exceeds mirror limits')
+            }
+            if (otherMirrorsBytes + resultBytes + data.length > this.#limits.mirrorsMaxBytes) {
+              throw new SyncEngineError('mirror-quota-exceeded', 507, 'mirror quota exceeded')
+            }
             await this.#store.writeMirrorFile(nodeId, workspaceId, slug, candidate.relPath, data)
             resultFiles[candidate.relPath] = {
               size: data.length,
               sha256: sha256Hex(data),
               bytes: data.length,
               syncedAt: this.#now(),
+              ...(candidate.mtime === undefined ? {} : { mtime: candidate.mtime }),
             }
             active.record.bytes += data.length
             this.#updateJob(active, { bytes: active.record.bytes })
           } catch (error) {
             if (isAbortError(error) || signal.aborted) throw abortError()
+            if (error instanceof SyncEngineError) throw error
             fileErrors += 1
-            const code = error instanceof SyncClientError ? error.code : error instanceof SyncEngineError ? error.code : 'read-failed'
+            const code = error instanceof SyncClientError ? error.code : 'read-failed'
             skipped.push({ relPath: candidate.relPath, reason: `failed:${code}` })
           }
         }
-        const sourceMissing = Object.keys(prevFiles).filter(rel => !listedFiles.has(rel))
+        const sourceMissing = keptSourceMissing
         for (const rel of sourceMissing) {
           const kept = prevFiles[rel]
           if (kept !== undefined) resultFiles[rel] = kept

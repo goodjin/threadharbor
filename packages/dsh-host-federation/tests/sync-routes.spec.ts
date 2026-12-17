@@ -103,7 +103,10 @@ describe('central-node：sync 路由守卫与参数校验', () => {
     const { runtime } = await makeRuntime()
     const overview = await invoke(runtime.handleSyncOverview, 'GET', '/api/threadharbor.sync.overview')
     expect(overview.status).toBe(200)
-    expect(json(overview)).toMatchObject({ enabled: true, nodes: {} })
+    expect(json(overview)).toMatchObject({
+      enabled: true, nodes: {},
+      quota: { usedBytes: 0, maxBytes: 2 * 1024 * 1024 * 1024, mirrorsBytes: 0, mirrorsMaxBytes: 1024 * 1024 * 1024 },
+    })
     const badHost = await invoke(runtime.handleSyncOverview, 'GET', '/api/threadharbor.sync.overview', { headers: { host: 'evil.example:443' } })
     expect(badHost.status).toBe(403)
     expect(json(badHost)).toEqual({ error: 'local-only' })
@@ -132,6 +135,29 @@ describe('central-node：sync 路由守卫与参数校验', () => {
     expect(badDelete.status).toBe(400)
     const badMirror = await invoke(runtime.handleSyncMirror, 'POST', '/api/threadharbor.sync.mirror', { body: { nodeId: 'n1', workspaceId: '../w' } })
     expect(badMirror.status).toBe(400)
+  })
+
+  it('浏览器来源校验：同源 Origin 放行；异源 Origin、Origin=null、Sec-Fetch-Site cross-site 拒 403；无 Origin 本机调用放行', async () => {
+    const { runtime } = await makeRuntime()
+    const del = (headers: Record<string, string>) => invoke(runtime.handleSyncDelete, 'POST', '/api/threadharbor.sync.delete', {
+      body: { nodeId: 'n1', what: 'all' }, headers,
+    })
+    expect((await del({})).status).toBe(200)
+    expect((await del({ origin: 'http://127.0.0.1:3080' })).status).toBe(200)
+    expect((await del({ origin: 'http://127.0.0.1:3080', 'sec-fetch-site': 'same-origin' })).status).toBe(200)
+    const otherPort = await del({ origin: 'http://127.0.0.1:9999' })
+    expect(otherPort.status).toBe(403)
+    expect(json(otherPort)).toEqual({ error: 'cross-origin' })
+    expect((await del({ origin: 'https://evil.example' })).status).toBe(403)
+    expect((await del({ origin: 'null' })).status).toBe(403)
+    expect((await del({ origin: 'http://localhost:3080' })).status).toBe(403)
+    expect((await del({ 'sec-fetch-site': 'cross-site' })).status).toBe(403)
+    expect((await del({ origin: 'http://127.0.0.1:3080', 'sec-fetch-site': 'cross-site' })).status).toBe(403)
+    const crossOriginGet = await invoke(runtime.handleSyncOverview, 'GET', '/api/threadharbor.sync.overview', {
+      headers: { origin: 'http://127.0.0.1:4000' },
+    })
+    expect(crossOriginGet.status).toBe(403)
+    expect(json(crossOriginGet)).toEqual({ error: 'cross-origin' })
   })
 
   it('syncEnabled=false：overview enabled=false，start 返回 403 sync-disabled', async () => {
@@ -219,6 +245,10 @@ describe('central-node：快照只读路由', () => {
 
     const workspaces = await invoke(runtime.handleSyncWorkspaces, 'GET', `/api/threadharbor.sync.workspaces?nodeId=${nodeId}`)
     expect(workspaces.status).toBe(200)
+    expect(json(workspaces)).toMatchObject({
+      quota: { maxBytes: 2 * 1024 * 1024 * 1024, mirrorsBytes: 0, mirrorsMaxBytes: 1024 * 1024 * 1024 },
+    })
+    expect((json(workspaces) as { quota: { usedBytes: number } }).quota.usedBytes).toBeGreaterThan(0)
     expect((json(workspaces) as { workspaces: unknown[] }).workspaces[0]).toMatchObject({
       workspaceId: 'w1', path: '/p', sessionCount: 1, files: { state: 'listed', entries: 2 },
     })

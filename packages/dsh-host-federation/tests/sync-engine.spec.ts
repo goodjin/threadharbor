@@ -15,7 +15,7 @@ type FakeWorkspace = {
 }
 
 type FakeFiles = {
-  entries: { name: string; type: 'file' | 'directory' | 'other'; size?: number }[]
+  entries: { name: string; type: 'file' | 'directory' | 'other'; size?: number; mtime?: number }[]
   files: Record<string, Buffer>
   truncated?: boolean
 }
@@ -210,6 +210,10 @@ describe('sync-engine：P2 元数据与概览', () => {
     expect(node.sessionsMeta).toMatchObject({ state: 'ready', done: 2, total: 2, percent: 100 })
     expect(node.activeJob).toBeUndefined()
     expect(overview).toMatchObject({ machineId: 'machine-1', enabled: true, snapshotRoot: join(root, 'snapshots', 'machine-1') })
+    expect(overview.quota).toMatchObject({ maxBytes: 2 * 1024 * 1024 * 1024, mirrorsMaxBytes: 1024 * 1024 * 1024 })
+    expect(overview.quota?.usedBytes).toBeGreaterThan(0)
+    expect(node.quota).toMatchObject({ maxBytes: 2 * 1024 * 1024 * 1024, mirrorsMaxBytes: 1024 * 1024 * 1024 })
+    expect(node.quota?.usedBytes).toBeGreaterThan(0)
     const sessionsIndex = JSON.parse(await readFile(join(root, 'snapshots/machine-1/bridge1/sessions/index.json'), 'utf8'))
     expect(sessionsIndex.sessions.map((s: { sessionId: string }) => s.sessionId)).toEqual(['s1', 's2'])
     const workspacesIndex = JSON.parse(await readFile(join(root, 'snapshots/machine-1/bridge1/workspaces/index.json'), 'utf8'))
@@ -341,14 +345,21 @@ describe('sync-engine：P4 工作区清单与单向镜像', () => {
     expect(ws.workspaces[0]).toMatchObject({ files: { state: 'truncated', truncated: true } })
   })
 
-  it('镜像：排除项/上限生效、增量跳过、源端删除不删本机、mirror.remove 清理', async () => {
+  it('镜像：排除项/上限生效、增量跳过、同大小改 mtime 覆盖、源端删除不删本机、mirror.remove 清理', async () => {
     const fake = await startFakeCentral(makeState())
     servers.push(fake.server)
+    fake.state.workspaceChildren['']!.entries = [
+      { name: 'src', type: 'directory' },
+      { name: 'a.txt', type: 'file', size: 5, mtime: 100 },
+      { name: '.env', type: 'file', size: 6, mtime: 101 },
+      { name: 'big.bin', type: 'file', size: 999, mtime: 102 },
+    ]
     fake.state.workspaceChildren['']!.files = {
       'a.txt': Buffer.from('hello'),
       '.env': Buffer.from('secret'),
       'big.bin': Buffer.from('big'),
     }
+    fake.state.workspaceChildren.src!.entries = [{ name: 'main.ts', type: 'file', size: 4, mtime: 200 }]
     fake.state.workspaceChildren.src!.files = { 'src/main.ts': Buffer.from('main') }
     const { engine, root } = await makeEngine(fake.origin, { mirrorMaxFileBytes: 100 })
     await engine.start({ nodeId: 'bridge1', scopes: ['workspaces'] })
@@ -358,6 +369,8 @@ describe('sync-engine：P4 工作区清单与单向镜像', () => {
     await engine.waitForIdle()
     const mirrorManifest = JSON.parse(await readFile(join(root, 'snapshots/machine-1/bridge1/mirrors/w1/manifest.json'), 'utf8'))
     expect(Object.keys(mirrorManifest.files).sort()).toEqual(['a.txt', 'src/main.ts'])
+    expect(mirrorManifest.files['a.txt']).toMatchObject({ size: 5, mtime: 100 })
+    expect(mirrorManifest.files['src/main.ts']).toMatchObject({ size: 4, mtime: 200 })
     expect(mirrorManifest.skipped).toEqual(expect.arrayContaining([
       { relPath: '.env', reason: 'sensitive:.env' },
       { relPath: 'big.bin', reason: 'too-large' },
@@ -366,26 +379,102 @@ describe('sync-engine：P4 工作区清单与单向镜像', () => {
     expect(await readFile(join(mirrorRoot, 'src/main.ts'), 'utf8')).toBe('main')
     await expect(stat(join(mirrorRoot, '.env'))).rejects.toThrow()
     expect(fake.state.readRequests.sort()).toEqual(['a.txt', 'src/main.ts'])
-    // Second run: unchanged files skipped (no new reads).
+    // Second run: size AND mtime unchanged → skipped (no new reads).
     fake.state.readRequests = []
     await engine.mirror('bridge1', 'w1')
     await engine.waitForIdle()
     expect(fake.state.readRequests).toEqual([])
+    // Same-size content change with a new mtime → re-download and overwrite.
+    fake.state.workspaceChildren['']!.entries = fake.state.workspaceChildren['']!.entries.map(entry =>
+      entry.name === 'a.txt' ? { ...entry, mtime: 150 } : entry)
+    fake.state.workspaceChildren['']!.files['a.txt'] = Buffer.from('world')
+    await engine.start({ nodeId: 'bridge1', scopes: ['workspaces'] })
+    await engine.waitForIdle()
+    await engine.mirror('bridge1', 'w1')
+    await engine.waitForIdle()
+    expect(fake.state.readRequests).toEqual(['a.txt'])
+    expect(await readFile(join(mirrorRoot, 'a.txt'), 'utf8')).toBe('world')
+    const changed = JSON.parse(await readFile(join(root, 'snapshots/machine-1/bridge1/mirrors/w1/manifest.json'), 'utf8'))
+    expect(changed.files['a.txt']).toMatchObject({ size: 5, mtime: 150 })
     // Source deletes a.txt: local file kept, sourceMissing recorded.
+    fake.state.readRequests = []
     fake.state.workspaceChildren['']!.entries = fake.state.workspaceChildren['']!.entries.filter(entry => entry.name !== 'a.txt')
     delete fake.state.workspaceChildren['']!.files['a.txt']
     await engine.start({ nodeId: 'bridge1', scopes: ['workspaces'] })
     await engine.waitForIdle()
     await engine.mirror('bridge1', 'w1')
     await engine.waitForIdle()
+    expect(fake.state.readRequests).toEqual([])
     const updated = JSON.parse(await readFile(join(root, 'snapshots/machine-1/bridge1/mirrors/w1/manifest.json'), 'utf8'))
     expect(updated.sourceMissing).toContain('a.txt')
-    expect(await readFile(join(mirrorRoot, 'a.txt'), 'utf8')).toBe('hello')
+    expect(await readFile(join(mirrorRoot, 'a.txt'), 'utf8')).toBe('world')
     // Mirror state visible on workspaces route; mirror.remove deletes the mirror directory.
     const ws = await engine.workspaces('bridge1')
     expect(ws.workspaces[0]).toMatchObject({ mirror: { files: 2 } })
+    expect(ws.quota.maxBytes).toBeGreaterThan(0)
     await engine.remove('bridge1', 'mirror', 'w1')
     await expect(stat(join(root, 'snapshots/machine-1/bridge1/mirrors/w1'))).rejects.toThrow()
+  })
+
+  it('镜像：mtime 缺失时保守重取（同大小也重新下载）', async () => {
+    const fake = await startFakeCentral(makeState())
+    servers.push(fake.server)
+    fake.state.workspaceChildren['']!.entries = [
+      { name: 'src', type: 'directory' },
+      { name: 'a.txt', type: 'file', size: 5 },
+    ]
+    fake.state.workspaceChildren['']!.files = { 'a.txt': Buffer.from('hello') }
+    fake.state.workspaceChildren['src'] = { entries: [], files: {} }
+    const { engine, root } = await makeEngine(fake.origin, { mirrorMaxFileBytes: 100 })
+    await engine.start({ nodeId: 'bridge1', scopes: ['workspaces'] })
+    await engine.waitForIdle()
+    await engine.mirror('bridge1', 'w1')
+    await engine.waitForIdle()
+    expect(fake.state.readRequests).toEqual(['a.txt'])
+    fake.state.readRequests = []
+    await engine.mirror('bridge1', 'w1')
+    await engine.waitForIdle()
+    expect(fake.state.readRequests).toEqual(['a.txt'])
+    const manifest = JSON.parse(await readFile(join(root, 'snapshots/machine-1/bridge1/mirrors/w1/manifest.json'), 'utf8'))
+    expect(manifest.files['a.txt']).not.toHaveProperty('mtime')
+  })
+
+  it('镜像按实际 data.length 校验单文件上限与累计配额，不依赖节点自报 size', async () => {
+    // Node under-reports size=1 while the real file is 100 bytes.
+    const fake = await startFakeCentral(makeState())
+    servers.push(fake.server)
+    fake.state.workspaceChildren['']!.entries = [
+      { name: 'src', type: 'directory' },
+      { name: 'lie.txt', type: 'file', size: 1, mtime: 10 },
+    ]
+    fake.state.workspaceChildren['']!.files = { 'lie.txt': Buffer.alloc(100, 65) }
+    const { engine, root } = await makeEngine(fake.origin, { mirrorMaxFileBytes: 50 })
+    await engine.start({ nodeId: 'bridge1', scopes: ['workspaces'] })
+    await engine.waitForIdle()
+    await engine.mirror('bridge1', 'w1')
+    await engine.waitForIdle()
+    const manifest = JSON.parse(await readFile(join(root, 'snapshots/machine-1/bridge1/mirrors/w1/manifest.json'), 'utf8'))
+    expect(manifest.skipped).toEqual(expect.arrayContaining([{ relPath: 'lie.txt', reason: 'too-large' }]))
+    expect(manifest.files).toEqual({})
+    await expect(stat(join(root, 'snapshots/machine-1/bridge1/mirrors/w1/proj/lie.txt'))).rejects.toThrow()
+
+    // Cumulative actual bytes exceed mirrorMaxTotalBytes: workspace marked failed.
+    const fake2 = await startFakeCentral(makeState())
+    servers.push(fake2.server)
+    fake2.state.workspaceChildren['']!.entries = [
+      { name: 'src', type: 'directory' },
+      { name: 'f1.bin', type: 'file', size: 1, mtime: 10 },
+      { name: 'f2.bin', type: 'file', size: 1, mtime: 11 },
+    ]
+    fake2.state.workspaceChildren['']!.files = { 'f1.bin': Buffer.alloc(100, 65), 'f2.bin': Buffer.alloc(100, 66) }
+    const { engine: engine2 } = await makeEngine(fake2.origin, { mirrorMaxFileBytes: 1000, mirrorMaxTotalBytes: 150 })
+    await engine2.start({ nodeId: 'bridge1', scopes: ['workspaces'] })
+    await engine2.waitForIdle()
+    await engine2.mirror('bridge1', 'w1')
+    await engine2.waitForIdle()
+    const ws2 = await engine2.workspaces('bridge1')
+    expect(ws2.workspaces[0]).toMatchObject({ files: { state: 'failed', error: 'workspace-too-large' } })
+    expect(fake2.state.readRequests).toHaveLength(2)
   })
 
   it('工作区超过镜像上限（文件数/总字节）时拒绝且不下载', async () => {

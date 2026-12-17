@@ -740,10 +740,38 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     }
   }
 
+  /**
+   * Browser-origin gate for sync routes: a cross-site fetch is refused, and a
+   * present Origin must match the loopback Host (scheme from the socket).
+   * Requests without Origin (local curl / desktop shell) stay allowed after
+   * the loopback Host check.
+   */
+  function syncOriginAllowed(req: IncomingMessage): boolean {
+    const site = req.headers['sec-fetch-site']
+    if (typeof site === 'string' && site.trim().toLowerCase() === 'cross-site') return false
+    const origin = req.headers.origin
+    if (origin === undefined) return true
+    if (typeof origin !== 'string' || origin.trim() === '' || origin.trim().toLowerCase() === 'null') return false
+    const host = req.headers.host
+    if (typeof host !== 'string' || host === '') return false
+    try {
+      const url = new URL(origin)
+      const expectedProtocol = socketEncrypted(req) ? 'https:' : 'http:'
+      if (url.protocol !== expectedProtocol) return false
+      return url.host.toLowerCase() === host.toLowerCase()
+    } catch {
+      return false
+    }
+  }
+
   function beginSync(req: IncomingMessage, res: ServerResponse, peer: unknown, method: 'GET' | 'POST'): boolean {
     if (denied(req, res, peer)) return false
     if (!isLocalSyncRequest(req)) {
       json(res, 403, { error: 'local-only' }, true)
+      return false
+    }
+    if (!syncOriginAllowed(req)) {
+      json(res, 403, { error: 'cross-origin' }, true)
       return false
     }
     if (req.method !== method) {

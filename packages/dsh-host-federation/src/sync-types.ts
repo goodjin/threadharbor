@@ -200,12 +200,20 @@ export type SyncMirrorManifest = {
   readonly skipped: readonly { readonly relPath: string; readonly reason: string }[]
 }
 
+export type SyncQuota = {
+  readonly usedBytes: number
+  readonly maxBytes: number
+  readonly mirrorsBytes: number
+  readonly mirrorsMaxBytes: number
+}
+
 export type SyncNodeOverview = {
   readonly frontend: SyncScopeStatus
   readonly sessionsMeta: SyncScopeStatus
   readonly sessionsContent: SyncScopeStatus
   readonly workspaces: SyncScopeStatus
   readonly files: SyncScopeStatus
+  readonly quota?: SyncQuota
   readonly activeJob?: SyncJob
   readonly updatedAt: number
 }
@@ -215,6 +223,8 @@ export type SyncOverview = {
   readonly enabled: boolean
   readonly snapshotRoot: string
   readonly nodes: Record<string, SyncNodeOverview>
+  /** Aggregate usage across this machine's node snapshots (client-compatible names). */
+  readonly quota?: SyncQuota
 }
 
 export type SyncStartRequest = {

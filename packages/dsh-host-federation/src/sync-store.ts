@@ -316,17 +316,45 @@ export class SyncStore {
     if (rel === '' || rel.startsWith('..') || isAbsolute(rel) || rel.split(sep).includes('..')) {
       throw new SyncStoreError('bad-path', 'mirror path escapes the mirror root')
     }
+    // Verify/create the whole root chain level by level (root → snapshots →
+    // machine → node → mirrors → workspace → slug), refusing any symlink or
+    // non-directory component before creating anything below it.
+    await this.ensureSafeDirChain(this.root, base)
     const segments = normalized.split('/')
     let current = base
-    await this.ensureDir(current)
     for (let i = 0; i < segments.length - 1; i += 1) {
       current = join(current, segments[i] ?? '')
-      await this.ensureNoSymlink(current)
-      await this.ensureDir(current)
+      await this.ensureSafeDir(current)
     }
     await this.ensureNoSymlink(target)
     await this.atomicWrite(target, data)
     return target
+  }
+
+  /** Create each missing directory from base to target; lstat every existing component. */
+  private async ensureSafeDirChain(root: string, target: string): Promise<void> {
+    const rel = relative(root, target)
+    if (rel.startsWith('..') || isAbsolute(rel)) throw new SyncStoreError('bad-path', 'mirror root escapes the store root')
+    const parts = rel === '' ? [] : rel.split(sep)
+    let current = root
+    await this.ensureSafeDir(current)
+    for (const part of parts) {
+      current = join(current, part)
+      await this.ensureSafeDir(current)
+    }
+  }
+
+  private async ensureSafeDir(path: string): Promise<void> {
+    try {
+      const info = await lstat(path)
+      if (info.isSymbolicLink()) throw new SyncStoreError('symlink', 'refusing to follow a symlink in the snapshot root chain')
+      if (!info.isDirectory()) throw new SyncStoreError('not-directory', 'snapshot root component is not a directory')
+      return
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error
+    }
+    await mkdir(path, { mode: 0o700 })
+    await chmod(path, 0o700).catch(() => {})
   }
 
   private async ensureNoSymlink(path: string): Promise<void> {
