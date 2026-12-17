@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { isValidSyncId, type SyncSessionSummary, type SyncWorkspaceMeta } from './sync-types.ts'
+import { MiniWebSocket, WsHandshakeError } from './sync-ws.ts'
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -387,9 +388,7 @@ export class SyncClient {
       throw new SyncClientError('node-request-failed', 'node request failed', 0)
     }
     if (res.status === 401 && !isAborted()) {
-      conn = this.#connections.get(nodeId) ?? conn
-      conn.cookies.clear()
-      this.#connections.delete(nodeId)
+      this.resetNodeConnection(nodeId)
       const fresh = await this.resolveConnection(nodeId, init.signal)
       try {
         res = await send(fresh)
@@ -451,12 +450,22 @@ export class SyncClient {
   }
 
   /**
-   * Workspace baseline: prefer the 0.3.0 `workspace/follow` stream (read only
-   * the baseline frame), fall back to the 0.2.2 `/api/workspace/list` route.
+   * Workspace baseline: 0.3.0 `workspace/follow` is a stream Remote method and
+   * MUST be opened through the Gateway's `/api/remote.mux` WebSocket carrier
+   * (ordinary POST /api/workspace/follow is rejected with
+   * gateway/signature-invalid). Read only the first baseline frame, cancel the
+   * logical stream and close the socket. Older nodes without the carrier fall
+   * back to the legacy `/api/workspace/list` route or report unsupported.
    */
   async workspaceBaseline(nodeId: string, signal?: AbortSignal): Promise<WorkspaceBaseline> {
-    const streamed = await this.followBaseline(nodeId, signal).catch(() => undefined)
+    throwIfAborted(signal)
+    const streamed = await this.followBaseline(nodeId, signal).catch((error: unknown) => {
+      throwIfAborted(signal)
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      return undefined
+    })
     if (streamed !== undefined) return streamed
+    // Legacy fallback for older nodes without the stream carrier.
     const rpcAttempt = await this.rpc(nodeId, 'workspace/list', { _request: {} }, signal).catch(() => undefined)
     const fromRpc = findBaseline(rpcAttempt)
     if (fromRpc !== undefined) return fromRpc
@@ -475,67 +484,113 @@ export class SyncClient {
     throw new SyncUnsupportedError('workspace baseline is not available')
   }
 
-  private async followBaseline(nodeId: string, signal?: AbortSignal): Promise<WorkspaceBaseline | undefined> {
-    const controller = new AbortController()
-    const onAbort = (): void => { controller.abort() }
-    signal?.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => { controller.abort() }, 4_000)
-    try {
-      const rpcId = randomUUID()
-      const res = await this.nodeFetch(nodeId, '/api/workspace/follow', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json, application/x-ndjson' },
-        body: JSON.stringify({ type: 'client-request', rpcId, method: 'workspace/follow', payload: { args: {} } }),
-        signal: controller.signal,
-      })
-      if (res.status === 404 || res.status === 405 || res.status === 501 || !res.ok) {
-        await res.body?.cancel().catch(() => {})
-        return undefined
-      }
-      if (res.body === null) {
-        const parsed: unknown = await res.json().catch(() => undefined)
-        return findBaseline(parsed)
-      }
-      const reader = res.body.getReader()
-      const decoder = new TextDecoder()
-      let text = ''
-      try {
-        for (;;) {
-          const { done, value } = await reader.read()
-          if (done) break
-          text += decoder.decode(value, { stream: true })
-          const found = this.baselineFromText(text)
-          if (found !== undefined) {
-            await reader.cancel().catch(() => {})
-            return found
-          }
-        }
-        text += decoder.decode()
-        return this.baselineFromText(text)
-      } finally {
-        reader.releaseLock()
-      }
-    } finally {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-    }
+  private resetNodeConnection(nodeId: string): void {
+    const conn = this.#connections.get(nodeId)
+    conn?.cookies.clear()
+    this.#connections.delete(nodeId)
   }
 
-  private baselineFromText(text: string): WorkspaceBaseline | undefined {
-    const trimmed = text.trim()
-    if (trimmed === '') return undefined
-    try {
-      return findBaseline(JSON.parse(trimmed))
-    } catch { /* maybe partial or NDJSON */ }
-    for (const rawLine of trimmed.split(/\r?\n/)) {
-      const line = rawLine.trim().replace(/^data:\s*/, '')
-      if (line === '' || line.startsWith(':')) continue
+  private async followBaseline(nodeId: string, signal?: AbortSignal): Promise<WorkspaceBaseline | undefined> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      throwIfAborted(signal)
+      const conn = await this.resolveConnection(nodeId, signal)
+      const muxUrl = remoteMuxUrl(conn.baseUrl)
+      const cookie = cookieHeader(conn.cookies)
+      let ws: MiniWebSocket
       try {
-        const found = findBaseline(JSON.parse(line))
-        if (found !== undefined) return found
-      } catch { /* partial line */ }
+        ws = await MiniWebSocket.connect(muxUrl, {
+          ...(cookie === '' ? {} : { headers: { cookie } }),
+          timeoutMs: 5000,
+          maxMessageBytes: 2 * 1024 * 1024,
+          ...(signal === undefined ? {} : { signal }),
+        })
+      } catch (error) {
+        if (error instanceof WsHandshakeError) {
+          // Exchange a fresh node cookie once when the carrier rejects auth.
+          if (error.status === 401 && attempt === 0) {
+            this.resetNodeConnection(nodeId)
+            continue
+          }
+          return undefined
+        }
+        throwIfAborted(signal)
+        if (error instanceof Error && error.name === 'AbortError') throw error
+        return undefined
+      }
+      try {
+        return await this.readFollowBaseline(ws, signal)
+      } catch (error) {
+        throwIfAborted(signal)
+        if (error instanceof Error && error.name === 'AbortError') throw error
+        return undefined
+      }
     }
     return undefined
+  }
+
+  private readFollowBaseline(ws: MiniWebSocket, signal?: AbortSignal): Promise<WorkspaceBaseline | undefined> {
+    const streamId = randomUUID()
+    return new Promise((resolve, reject) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (action: () => void): void => {
+        if (settled) return
+        settled = true
+        if (timer !== undefined) clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+        try { ws.sendText(JSON.stringify({ type: 'cancel', streamId })) } catch { /* ignore */ }
+        try { ws.close() } catch { /* ignore */ }
+        action()
+      }
+      const onAbort = (): void => {
+        const error = new Error('aborted')
+        error.name = 'AbortError'
+        finish(() => reject(error))
+      }
+      ws.onText(text => {
+        let message: unknown
+        try {
+          message = JSON.parse(text)
+        } catch {
+          return
+        }
+        if (!isRecord(message) || message['streamId'] !== streamId) return
+        if (message['type'] === 'item') {
+          const found = findBaseline(message['value'])
+          if (found !== undefined) finish(() => resolve(found))
+        } else if (message['type'] === 'error') {
+          const failure = isRecord(message['error']) ? message['error'] : {}
+          const code = nonEmptyString(failure['code']) ?? 'workspace-follow-error'
+          finish(() => { reject(new SyncClientError(code, 'workspace follow stream failed', 502)) })
+        } else if (message['type'] === 'end') {
+          finish(() => resolve(undefined))
+        }
+      })
+      ws.onError(() => {
+        finish(() => { reject(new SyncClientError('stream-carrier-failed', 'workspace follow stream failed', 0)) })
+      })
+      ws.onClose(() => {
+        if (!settled) finish(() => resolve(undefined))
+      })
+      if (signal?.aborted === true) {
+        onAbort()
+        return
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      timer = setTimeout(() => {
+        finish(() => { reject(new SyncClientError('workspace-follow-timeout', 'workspace follow baseline timed out', 0)) })
+      }, 5000)
+      try {
+        ws.sendText(JSON.stringify({
+          type: 'open',
+          streamId,
+          endpoint: 'workspace/follow',
+          payload: { args: {} },
+        }))
+      } catch {
+        finish(() => { reject(new SyncClientError('stream-carrier-failed', 'workspace follow open failed', 0)) })
+      }
+    })
   }
 
   async listWorkspaceFiles(
@@ -700,4 +755,20 @@ export class SyncClient {
     }
     return Buffer.concat(chunks, total)
   }
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted === true) {
+    const error = new Error('aborted')
+    error.name = 'AbortError'
+    throw error
+  }
+}
+
+/** Build the `/api/remote.mux` WebSocket URL from a node's HTTP base URL. */
+function remoteMuxUrl(baseUrl: string): string {
+  const base = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
+  const url = new URL('api/remote.mux', base)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.href
 }

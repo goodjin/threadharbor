@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RateLimiter, SyncEngine, SyncEngineError } from '../src/sync-engine.ts'
 import type { SyncLimits } from '../src/sync-types.ts'
-import { buildZip, jsonReply, startTestServer, type TestServer } from './sync-fixtures.ts'
+import { attachMuxServer, buildZip, jsonReply, startTestServer, type TestServer } from './sync-fixtures.ts'
 
 type FakeWorkspace = {
   workspaceId: string
@@ -35,6 +35,7 @@ type FakeState = {
   activeExports: number
   maxActiveExports: number
   switchCount: number
+  muxOpens: number
 }
 
 function makeState(overrides: Partial<FakeState> = {}): FakeState {
@@ -78,6 +79,7 @@ function makeState(overrides: Partial<FakeState> = {}): FakeState {
     activeExports: 0,
     maxActiveExports: 0,
     switchCount: 0,
+    muxOpens: 0,
     ...overrides,
   }
 }
@@ -144,12 +146,6 @@ async function startFakeCentral(initial: FakeState): Promise<{ state: FakeState;
       res.end(data)
       return
     }
-    if (apiPath === '/api/workspace/follow') {
-      if (state.workspaces === null) return jsonReply(res, { error: 'not-found' }, 404)
-      res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-      res.end(`${JSON.stringify({ type: 'baseline', value: { items: state.workspaces, archivedSessionIds: [], pinnedSessionIds: [] } })}\n`)
-      return
-    }
     if (apiPath === '/api/workspace/list') {
       if (state.workspaces === null) return jsonReply(res, { error: 'not-found' }, 404)
       return jsonReply(res, { value: { items: state.workspaces } })
@@ -170,6 +166,44 @@ async function startFakeCentral(initial: FakeState): Promise<{ state: FakeState;
       return jsonReply(res, { rpcId: 'r', result: { ok: true, value: { data: file.toString('base64'), bytes: file.length } } })
     }
     return jsonReply(res, { error: 'not-found' }, 404)
+  })
+  attachMuxServer(server.server, {
+    reject: (req, url) => {
+      const match = /^\/h\/([^/]+)\/api\/remote\.mux$/.exec(url.pathname) ?? /^\/api\/remote\.mux$/.exec(url.pathname)
+      if (match === null) return 404
+      const nodeId = match[1] === undefined ? (state.nodes[0]?.nodeId ?? 'bridge1') : decodeURIComponent(match[1])
+      if (req.headers.cookie !== `dsh-auth-x--${nodeId}=cookie`) return 401
+      return undefined
+    },
+    onConnect: (_req, _url, peer) => {
+      let opened = false
+      peer.onMessage(message => {
+        if (message['type'] !== 'open') return
+        // A second open on the same mux socket is a protocol violation.
+        if (opened) { peer.close(1002); return }
+        opened = true
+        const streamId = message['streamId']
+        const endpoint = message['endpoint']
+        if (typeof streamId !== 'string' || endpoint !== 'workspace/follow') {
+          peer.send({ type: 'error', streamId: streamId ?? 'unknown', error: { code: 'gateway/lookup-not-found', message: 'not found', details: {} } })
+          return
+        }
+        if (state.workspaces === null) {
+          // Simulates an older node without the workspace/follow stream endpoint.
+          peer.send({ type: 'error', streamId, error: { code: 'gateway/lookup-not-found', message: 'not found', details: {} } })
+          return
+        }
+        state.muxOpens += 1
+        peer.send({
+          type: 'item',
+          streamId,
+          value: {
+            type: 'baseline',
+            value: { items: state.workspaces, archivedSessionIds: [], pinnedSessionIds: [] },
+          },
+        })
+      })
+    },
   })
   return { state, server, origin: server.origin }
 }
@@ -335,6 +369,7 @@ describe('sync-engine：P4 工作区清单与单向镜像', () => {
     await engine.waitForIdle()
     const overview = await engine.overview()
     expect(overview.nodes['bridge1']?.workspaces.state).toBe('ready')
+    expect(fake.state.muxOpens).toBeGreaterThan(0)
     const files = await engine.files('bridge1', 'w1', 0, 10)
     expect(files.truncated).toBe(true)
     expect(files.total).toBe(3)

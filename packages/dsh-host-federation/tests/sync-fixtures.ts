@@ -1,6 +1,8 @@
 /** Shared fixtures for sync backend tests: tiny ZIP builder and HTTP server. */
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createHash, randomBytes } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import type { Duplex } from 'node:stream'
 import { deflateRawSync } from 'node:zlib'
 import { crc32 } from '../src/zip-read.ts'
 
@@ -81,6 +83,7 @@ export type RecordedRequest = {
 
 export type TestServer = {
   origin: string
+  server: Server
   requests: RecordedRequest[]
   close(): Promise<void>
 }
@@ -107,6 +110,7 @@ export async function startTestServer(
   const address = server.address() as AddressInfo
   return {
     origin: `http://127.0.0.1:${String(address.port)}`,
+    server,
     requests,
     close: () => new Promise<void>(resolve => { server.close(() => { resolve() }) }),
   }
@@ -117,3 +121,150 @@ export function jsonReply(res: ServerResponse, value: unknown, status = 200): vo
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) })
   res.end(text)
 }
+
+/** One fake /api/remote.mux WebSocket peer for protocol tests. */
+export type MuxPeer = {
+  send(message: unknown): void
+  /** Send one text frame split into two fragments (FIN=0 + continuation). */
+  sendFragmented(message: unknown): void
+  sendPing(): void
+  close(code?: number): void
+  readonly messages: Record<string, unknown>[]
+  readonly closed: boolean
+  onMessage(listener: (message: Record<string, unknown>) => void): void
+}
+
+export type AttachMuxOptions = {
+  /** Reject the upgrade with an HTTP status before switching protocols. */
+  reject?: (req: IncomingMessage, url: URL) => number | undefined
+  onConnect?: (req: IncomingMessage, url: URL, peer: MuxPeer) => void
+}
+
+/**
+ * Attach a minimal RFC 6455 server to an HTTP test server's `upgrade` event.
+ * Handles masked client text frames, server text/ping/close frames, and can
+ * reject specific handshakes (for 401/404 protocol tests).
+ */
+export function attachMuxServer(server: Server, options: AttachMuxOptions = {}): void {
+  const guid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const reject = options.reject?.(req, url)
+    if (reject !== undefined) {
+      socket.write(`HTTP/1.1 ${String(reject)} Rejected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`)
+      socket.destroy()
+      return
+    }
+    const key = req.headers['sec-websocket-key']
+    if (typeof key !== 'string') { socket.destroy(); return }
+    const accept = createHash('sha1').update(`${key}${guid}`).digest('base64')
+    socket.write([
+      'HTTP/1.1 101 Switching Protocols',
+      'Upgrade: websocket',
+      'Connection: Upgrade',
+      `Sec-WebSocket-Accept: ${accept}`,
+      '', '',
+    ].join('\r\n'))
+    let closed = false
+    const messages: Record<string, unknown>[] = []
+    const listeners: ((message: Record<string, unknown>) => void)[] = []
+    const sendFrame = (opcode: number, payload: Buffer, fin = true): void => {
+      if (socket.destroyed) return
+      let header: Buffer
+      const length = payload.length
+      if (length < 126) {
+        header = Buffer.from([(fin ? 0x80 : 0) | opcode, length])
+      } else if (length <= 0xffff) {
+        header = Buffer.alloc(4)
+        header[0] = (fin ? 0x80 : 0) | opcode
+        header[1] = 126
+        header.writeUInt16BE(length, 2)
+      } else {
+        header = Buffer.alloc(10)
+        header[0] = (fin ? 0x80 : 0) | opcode
+        header[1] = 127
+        header.writeBigUInt64BE(BigInt(length), 2)
+      }
+      socket.write(Buffer.concat([header, payload]))
+    }
+    const peer: MuxPeer = {
+      send(message) { sendFrame(0x1, Buffer.from(JSON.stringify(message))) },
+      sendFragmented(message) {
+        const bytes = Buffer.from(JSON.stringify(message))
+        const cut = Math.max(1, Math.floor(bytes.length / 2))
+        sendFrame(0x1, bytes.subarray(0, cut), false)
+        sendFrame(0x0, bytes.subarray(cut), true)
+      },
+      sendPing() { sendFrame(0x9, Buffer.from('ping')) },
+      close(code = 1000) {
+        if (closed) return
+        closed = true
+        const payload = Buffer.alloc(2)
+        payload.writeUInt16BE(code, 0)
+        try { sendFrame(0x8, payload) } catch { /* ignore */ }
+        try { socket.end() } catch { /* ignore */ }
+      },
+      messages,
+      get closed() { return closed },
+      onMessage(listener) {
+        listeners.push(listener)
+        for (const message of messages.splice(0)) listener(message)
+      },
+    }
+    let buffer: Buffer = Buffer.alloc(0)
+    let fragments: Buffer[] = []
+    socket.on('data', (chunk: Buffer) => {
+      buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk])
+      for (;;) {
+        if (buffer.length < 2) return
+        const b0 = buffer[0] as number
+        const b1 = buffer[1] as number
+        const fin = (b0 & 0x80) !== 0
+        const opcode = b0 & 0x0f
+        const masked = (b1 & 0x80) !== 0
+        let length = b1 & 0x7f
+        let offset = 2
+        if (length === 126) {
+          if (buffer.length < 4) return
+          length = buffer.readUInt16BE(2)
+          offset = 4
+        } else if (length === 127) {
+          if (buffer.length < 10) return
+          length = Number(buffer.readBigUInt64BE(2))
+          offset = 10
+        }
+        let mask: Buffer | undefined
+        if (masked) {
+          if (buffer.length < offset + 4) return
+          mask = buffer.subarray(offset, offset + 4)
+          offset += 4
+        }
+        if (buffer.length < offset + length) return
+        const payload = Buffer.from(buffer.subarray(offset, offset + length))
+        if (mask !== undefined) {
+          for (let i = 0; i < payload.length; i += 1) payload[i] = (payload[i] ?? 0) ^ (mask[i & 3] ?? 0)
+        }
+        buffer = buffer.subarray(offset + length)
+        if (opcode === 0x8) { closed = true; try { socket.end() } catch { /* ignore */ } return }
+        if (opcode === 0x9) { sendFrame(0xA, payload); continue }
+        if (opcode === 0xA) continue
+        if (opcode === 0x1 || opcode === 0x0) {
+          if (opcode === 0x1) fragments = [payload]
+          else fragments.push(payload)
+          if (!fin) continue
+          const text = Buffer.concat(fragments).toString('utf8')
+          fragments = []
+          let message: unknown
+          try { message = JSON.parse(text) } catch { continue }
+          if (typeof message !== 'object' || message === null) continue
+          const record = message as Record<string, unknown>
+          messages.push(record)
+          for (const listener of listeners) listener(record)
+        }
+      }
+    })
+    options.onConnect?.(req, url, peer)
+  })
+}
+
+export { randomBytes }

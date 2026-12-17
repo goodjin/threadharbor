@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { SyncClient, SyncClientError, SyncTooLargeError, SyncUnsupportedError } from '../src/sync-client.ts'
-import { buildZip, jsonReply, startTestServer, type TestServer } from './sync-fixtures.ts'
+import { attachMuxServer, buildZip, jsonReply, startTestServer, type MuxPeer, type TestServer } from './sync-fixtures.ts'
 
 const servers: TestServer[] = []
 afterEach(async () => {
@@ -143,7 +143,6 @@ describe('sync-client：节点 API 兼容与限额', () => {
   function nodeHandler(overrides: Partial<Record<string, (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, body: Buffer) => void>> = {}) {
     return async (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, body: Buffer): Promise<void> => {
       const url = req.url ?? '/'
-      if (url.startsWith('/api/workspace/follow') && overrides['follow'] !== undefined) return overrides['follow'](req, res, body)
       if (url === '/api/workspace/list' && overrides['workspaceList'] !== undefined) return overrides['workspaceList'](req, res, body)
       if (url === '/api/workspaceFiles/list') {
         expect(JSON.parse(body.toString())).toMatchObject({ method: 'workspaceFiles/list', payload: { args: { workspaceFileScopeId: 's1', path: '.' } } })
@@ -174,7 +173,13 @@ describe('sync-client：节点 API 兼容与限额', () => {
     }
   }
 
-  async function makeClient(handler: Parameters<typeof startTestServer>[0]): Promise<{ client: SyncClient; central: TestServer }> {
+  async function makeClient(
+    handler: Parameters<typeof startTestServer>[0],
+    mux: {
+      reject?: (req: import('node:http').IncomingMessage, url: URL) => number | undefined
+      onConnect?: (req: import('node:http').IncomingMessage, url: URL, peer: MuxPeer) => void
+    } = {},
+  ): Promise<{ client: SyncClient; central: TestServer }> {
     const node = await server(handler)
     const central = await server(async (req, res, body) => {
       const url = req.url ?? '/'
@@ -198,6 +203,12 @@ describe('sync-client：节点 API 兼容与限额', () => {
       upstream.headers.forEach((value, key) => { outHeaders[key] = value })
       res.writeHead(upstream.status, outHeaders)
       res.end(data)
+    })
+    attachMuxServer(central.server, {
+      ...(mux.reject === undefined ? {} : { reject: mux.reject }),
+      onConnect: (req, url, peer) => {
+        if (mux.onConnect !== undefined) mux.onConnect(req, url, peer)
+      },
     })
     return { client: new SyncClient({ centralBaseUrl: central.origin, sharedToken: 't', selfNodeId: 'desktop' }), central }
   }
@@ -223,30 +234,72 @@ describe('sync-client：节点 API 兼容与限额', () => {
     await expect(c2.listSessions('n1')).rejects.toBeInstanceOf(SyncUnsupportedError)
   })
 
-  it('workspaceBaseline：优先读 workspace/follow 的 baseline 帧；失败回退 /api/workspace/list', async () => {
-    const baseline = { items: [{ workspaceId: 'w1', path: '/p', title: 'P', sessionIds: ['s1'] }], archivedSessionIds: ['s9'], pinnedSessionIds: [] }
-    const { client } = await makeClient(nodeHandler({
-      follow: (req, res, body) => {
-        expect(JSON.parse(body.toString())).toMatchObject({ method: 'workspace/follow' })
-        res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-        res.end(`${JSON.stringify({ type: 'baseline', value: baseline })}\n`)
+  it('workspaceBaseline：经 /api/remote.mux WebSocket stream carrier 打开 workspace/follow，读首个 baseline 帧并取消', async () => {
+    const baseline = {
+      items: [{ workspaceId: 'w1', path: '/p', title: 'P', sessionIds: ['s1'], createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }],
+      archivedSessionIds: ['s9'],
+      pinnedSessionIds: ['s1'],
+    }
+    let muxPeer: MuxPeer | undefined
+    const upgrades: Array<{ path: string; cookie: string | undefined }> = []
+    const { client } = await makeClient(nodeHandler(), {
+      onConnect: (req, url, peer) => {
+        muxPeer = peer
+        upgrades.push({ path: url.pathname, cookie: req.headers.cookie })
+        peer.onMessage(message => {
+          if (message['type'] !== 'open') return
+          // Real 0.3.0 wire shape: stream frame item with a baseline frame value.
+          peer.sendFragmented({
+            type: 'item',
+            streamId: message['streamId'],
+            value: { type: 'baseline', value: baseline },
+          })
+        })
       },
-    }))
+    })
     const result = await client.workspaceBaseline('n1')
-    expect(result.items[0]).toMatchObject({ workspaceId: 'w1', title: 'P' })
+    expect(result.items[0]).toMatchObject({ workspaceId: 'w1', path: '/p', title: 'P', sessionIds: ['s1'] })
     expect(result.archivedSessionIds).toEqual(['s9'])
+    expect(result.pinnedSessionIds).toEqual(['s1'])
+    expect(upgrades).toEqual([{ path: '/h/n1/api/remote.mux', cookie: 'dsh-auth-x--n1=v' }])
+    const open = muxPeer?.messages.find(message => message['type'] === 'open')
+    expect(open).toMatchObject({ endpoint: 'workspace/follow', payload: { args: {} } })
+    await new Promise(resolve => { setTimeout(resolve, 20) })
+    expect(muxPeer?.messages.some(message => message['type'] === 'cancel')).toBe(true)
+  })
 
+  it('workspaceBaseline：stream carrier 握手 401 时重换 cookie 重试一次', async () => {
+    const baseline = { items: [{ workspaceId: 'w2', path: '/q', title: 'Q', sessionIds: ['s1'] }], archivedSessionIds: [], pinnedSessionIds: [] }
+    let attempts = 0
+    const { client, central } = await makeClient(nodeHandler(), {
+      reject: () => {
+        attempts += 1
+        return attempts === 1 ? 401 : undefined
+      },
+      onConnect: (_req, _url, peer) => {
+        peer.onMessage(message => {
+          if (message['type'] !== 'open') return
+          peer.send({ type: 'item', streamId: message['streamId'], value: { type: 'baseline', value: baseline } })
+        })
+      },
+    })
+    const result = await client.workspaceBaseline('n1')
+    expect(result.items[0]?.workspaceId).toBe('w2')
+    expect(attempts).toBe(2)
+    expect(central.requests.filter(req => req.url === '/central/v1/switch')).toHaveLength(2)
+  })
+
+  it('workspaceBaseline：stream carrier 不可用（握手 404）时回退旧 /api/workspace/list；都失败则 unsupported', async () => {
+    const baseline = { items: [{ workspaceId: 'w1', path: '/p', title: 'P', sessionIds: ['s1'] }], archivedSessionIds: ['s9'], pinnedSessionIds: [] }
     const fallback = await makeClient(nodeHandler({
-      follow: (_req, res) => { jsonReply(res, { error: 'not-found' }, 404) },
       workspaceList: (_req, res) => { jsonReply(res, { value: baseline }) },
-    }))
+    }), { reject: () => 404 })
     const viaList = await fallback.client.workspaceBaseline('n1')
     expect(viaList.items).toHaveLength(1)
 
     const unsupported = await makeClient(nodeHandler({
-      follow: (_req, res) => { jsonReply(res, { error: 'not-found' }, 404) },
       workspaceList: (_req, res) => { jsonReply(res, { error: 'not-found' }, 404) },
-    }))
+    }), { reject: () => 404 })
     await expect(unsupported.client.workspaceBaseline('n1')).rejects.toBeInstanceOf(SyncUnsupportedError)
   })
 })
