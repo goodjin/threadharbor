@@ -7,6 +7,13 @@ import type { ReactElement } from 'react'
 import clsx from 'clsx'
 import type { RuntimeT } from '../locales.ts'
 import { HostFrame, type SessionRef } from './HostFrame.tsx'
+import { SyncPanel } from './SyncPanel.tsx'
+import { SnapshotViewer, type ViewerRequest } from './SnapshotViewer.tsx'
+import { createSyncApi } from './sync-api.ts'
+import {
+  isLocalPage, needsGate, p1Applicable, syncButtonView,
+  type SyncOverview,
+} from './sync-state.ts'
 import css from './HostRow.module.css'
 
 /** 当前节点插件给页面的同源路径（中心上的 `/central/v1/*` 不直连）。 */
@@ -42,6 +49,8 @@ export type HostRowProps = {
   fetchImpl?: typeof fetch
   sessionRef?: SessionRef
   onViewingChange?: (viewing: boolean) => void
+  /** 是否本机页面（同步按钮只在机页面显示）；缺省按当前地址判定。测试注入。 */
+  localPage?: boolean
 }
 
 type NodesPayload = {
@@ -195,10 +204,20 @@ function readPrevious(): string | undefined {
   try { return sessionStorage.getItem(PREVIOUS_HOST_KEY) ?? undefined } catch { return undefined }
 }
 
-export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: HostRowProps): ReactElement | null {
+type GateState = {
+  nodeId: string
+  targetId: string
+  waiting: boolean
+  starting?: boolean | undefined
+  error?: string | undefined
+}
+
+export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, localPage }: HostRowProps): ReactElement | null {
   // Pinned for the component's lifetime: a fresh default fetch would change the
   // effect's dependency every render and refetch forever.
   const fetchFace = useRef<typeof fetch>(fetchImpl ?? ((input, init) => globalThis.fetch(input, init))).current
+  const syncApi = useRef(createSyncApi(fetchFace)).current
+  const isLocal = localPage ?? isLocalPage()
   const [frame, setFrame] = useState<{ nodeId: string; src: string; origin?: string; missingCenter: boolean }>()
   const [previous, setPrevious] = useState(readPrevious)
   const readyHost = useRef<string | undefined>(undefined)
@@ -217,6 +236,11 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
   const [titleSaving, setTitleSaving] = useState(false)
   const [titleError, setTitleError] = useState<string | undefined>(undefined)
   const [titleNotice, setTitleNotice] = useState<string | undefined>(undefined)
+  const [overview, setOverview] = useState<SyncOverview>()
+  const [panelNode, setPanelNode] = useState<string | undefined>(undefined)
+  const [viewer, setViewer] = useState<ViewerRequest | undefined>(undefined)
+  const [gate, setGate] = useState<GateState | undefined>(undefined)
+  const [syncTick, setSyncTick] = useState(0)
   const titleTouched = useRef(false)
   const titleRequest = useRef(0)
   // Bumped when the list opens, so the roster is re-read at the moment the
@@ -258,6 +282,26 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
     // fetchFace is pinned above; refreshSeq is the only reason to re-read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSeq])
+
+  // 同步概览：只在展开名单/门禁/面板打开且是本机页面时拉取；1s 轮询恢复后台任务进度。
+  const syncPolling = isLocal && (expanded || panelNode !== undefined || gate !== undefined)
+  useEffect(() => {
+    if (!syncPolling) return
+    let alive = true
+    const controller = typeof AbortController === 'undefined' ? undefined : new AbortController()
+    const load = async (): Promise<void> => {
+      const next = await syncApi.overview(controller?.signal)
+      if (!alive || next === undefined) return
+      setOverview(next)
+    }
+    void load()
+    const timer = window.setInterval(() => { void load() }, 1000)
+    return () => {
+      alive = false
+      controller?.abort()
+      window.clearInterval(timer)
+    }
+  }, [syncPolling, syncApi, syncTick])
 
   const localId = resolvePageNodeId(responsePageId, pathname)
   const localListed = localId !== undefined && nodes !== undefined && nodes.some(node => node.nodeId === localId)
@@ -321,6 +365,8 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
     request.current?.abort()
     setSwitching(false)
     setNotice(undefined)
+    setGate(undefined)
+    setPanelNode(undefined)
     if (nodeId === localId || nodeId === '') {
       if (frame) {
         remember(frame.nodeId)
@@ -398,6 +444,57 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
       if (!controller.signal.aborted) setSwitching(false)
     }
   }
+
+  function requestOpen(targetId: string): void {
+    if (targetId === localId || targetId === '') { void switchTo(targetId); return }
+    const node = nodes?.find(row => row.nodeId === targetId) ?? rows.find(row => row.nodeId === targetId)
+    if (isLocal && node !== undefined && node.online === true && node.tunnelUp) {
+      const nodeState = overview?.nodes[node.nodeId]
+      const applicable = p1Applicable(webMode, node.online, node.tunnelUp, overview, nodeState)
+      if (needsGate(applicable, nodeState?.frontend)) {
+        setPanelNode(undefined)
+        setGate({ nodeId: node.nodeId, targetId, waiting: false })
+        return
+      }
+    }
+    void switchTo(targetId)
+  }
+
+  async function startGateWarmup(): Promise<void> {
+    if (gate === undefined) return
+    const nodeId = gate.nodeId
+    setGate(current => current !== undefined && current.nodeId === nodeId
+      ? { ...current, starting: true, error: undefined } : current)
+    const result = await syncApi.start(nodeId, ['frontend'])
+    if (!result.ok) {
+      setGate(current => current !== undefined && current.nodeId === nodeId
+        ? {
+            ...current,
+            starting: false,
+            error: result.error !== undefined
+              ? t('sync.gate.failed', { error: result.error }) : t('sync.gate.startFailed'),
+          }
+        : current)
+      return
+    }
+    setGate(current => current !== undefined && current.nodeId === nodeId
+      ? { ...current, starting: false, waiting: true } : current)
+    setSyncTick(tick => tick + 1)
+  }
+
+  const gateFrontend = gate === undefined ? undefined : overview?.nodes[gate.nodeId]?.frontend
+  useEffect(() => {
+    if (gate === undefined || !gate.waiting || gateFrontend === undefined) return
+    if (gateFrontend.state === 'ready' || gateFrontend.state === 'partial') {
+      const target = gate.targetId
+      setGate(undefined)
+      void switchTo(target)
+    } else if (gateFrontend.state === 'failed' || gateFrontend.state === 'cancelled') {
+      setGate({ ...gate, waiting: false })
+    }
+    // switchTo is recreated every render; the effect only fires on gate/overview changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gate, gateFrontend])
 
   async function saveTitle(): Promise<void> {
     const title = titleDraft.trim()
@@ -503,44 +600,147 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
             const isCurrent = node.nodeId === currentId
             const offline = node.online === false
             const tunnelDown = node.online === true && !node.tunnelUp
+            const nodeSync = overview?.nodes[node.nodeId]
+            const applicable = isLocal && node.online === true && node.tunnelUp
+              && p1Applicable(webMode, node.online, node.tunnelUp, overview, nodeSync)
+            const syncView = syncButtonView(applicable, nodeSync)
+            const syncLabel = t(syncView.labelKey, { percent: syncView.percent })
             return (
-              <button
-                key={node.nodeId}
-                type="button"
-                className={css.item}
-                aria-current={isCurrent ? 'true' : undefined}
-                data-current={isCurrent ? 'true' : undefined}
-                data-offline={offline ? 'true' : undefined}
-                data-tunnel-down={tunnelDown ? 'true' : undefined}
-                onClick={() => {
-                  // While a remote frame is open or its switch is in flight, the
-                  // local row returns home immediately instead of opening the
-                  // same-machine node page again.
-                  const inFrame = frame !== undefined || switching
-                  const targetId = !inFrame && node.online === null && localTarget !== undefined
-                    ? localTarget.nodeId : node.nodeId
-                  void switchTo(targetId)
-                }}
-              >
-                <span
-                  className={css.dot}
-                  data-online={node.online === null ? 'unknown' : String(node.online)}
-                  aria-hidden="true"
-                />
-                <span className={css.itemName}>{displayName(node)}</span>
-                {offline && <span className={css.offlineText}>{t('hostRow.offline')}</span>}
-                {tunnelDown && <span className={css.tunnelDownText}>{t('hostRow.tunnelDown')}</span>}
-                {node.nodeId === localId && node.online !== null && <span className={css.selfTag}>{t('hostRow.selfTag')}</span>}
-              </button>
+              <div key={node.nodeId} className={css.rowWrap} data-host-row-wrap={node.nodeId}>
+                <button
+                  type="button"
+                  className={css.item}
+                  data-host-row={node.nodeId}
+                  aria-current={isCurrent ? 'true' : undefined}
+                  data-current={isCurrent ? 'true' : undefined}
+                  data-offline={offline ? 'true' : undefined}
+                  data-tunnel-down={tunnelDown ? 'true' : undefined}
+                  onClick={() => {
+                    // While a remote frame is open or its switch is in flight, the
+                    // local row returns home immediately instead of opening the
+                    // same-machine node page again.
+                    const inFrame = frame !== undefined || switching
+                    const targetId = !inFrame && node.online === null && localTarget !== undefined
+                      ? localTarget.nodeId : node.nodeId
+                    requestOpen(targetId)
+                  }}
+                >
+                  <span
+                    className={css.dot}
+                    data-online={node.online === null ? 'unknown' : String(node.online)}
+                    aria-hidden="true"
+                  />
+                  <span className={css.itemName}>{displayName(node)}</span>
+                  {offline && <span className={css.offlineText}>{t('hostRow.offline')}</span>}
+                  {tunnelDown && <span className={css.tunnelDownText}>{t('hostRow.tunnelDown')}</span>}
+                  {node.nodeId === localId && node.online !== null && <span className={css.selfTag}>{t('hostRow.selfTag')}</span>}
+                </button>
+                {isLocal && wide && (
+                  <button
+                    type="button"
+                    className={css.syncButton}
+                    data-sync-button={node.nodeId}
+                    data-sync-state={syncView.kind}
+                    aria-label={t('sync.state.aria', { state: syncLabel })}
+                    aria-pressed={panelNode === node.nodeId}
+                    title={syncView.time === undefined
+                      ? undefined : t('sync.lastSync', { time: new Date(syncView.time).toLocaleString() })}
+                    disabled={overview === undefined}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setGate(undefined)
+                      setPanelNode(previousNode => previousNode === node.nodeId ? undefined : node.nodeId)
+                    }}
+                  >
+                    <span className={css.syncGlyph} aria-hidden="true">{syncGlyph(syncView.kind)}</span>
+                    <span className={css.syncLabel}>{syncLabel}</span>
+                  </button>
+                )}
+              </div>
             )
           })}
           {previous !== undefined && previous !== currentId && (
-            <button type="button" className={css.item} onClick={() => { void switchTo(previous) }}>
-              {t('hostRow.previous')}
-            </button>
+            <div key="__previous__" className={css.rowWrap} data-host-row-wrap="__previous__">
+              <button
+                type="button"
+                className={css.item}
+                data-host-row="__previous__"
+                onClick={() => { void switchTo(previous) }}
+              >
+                {t('hostRow.previous')}
+              </button>
+            </div>
           )}
         </div>
       )}
+
+      {panelNode !== undefined && (() => {
+        const node = nodes?.find(row => row.nodeId === panelNode) ?? rows.find(row => row.nodeId === panelNode)
+        if (node === undefined) return null
+        return (
+          <SyncPanel
+            key={panelNode}
+            t={t}
+            fetchImpl={fetchFace}
+            node={node}
+            nodeTitle={displayName(node)}
+            sync={overview?.nodes[node.nodeId]}
+            overview={overview}
+            onClose={() => { setPanelNode(undefined) }}
+            onOpenViewer={setViewer}
+            onRefresh={() => { setSyncTick(tick => tick + 1) }}
+          />
+        )
+      })()}
+
+      {gate !== undefined && (() => {
+        const node = nodes?.find(row => row.nodeId === gate.nodeId) ?? rows.find(row => row.nodeId === gate.nodeId)
+        const title = node === undefined ? gate.nodeId : displayName(node)
+        const frontend = overview?.nodes[gate.nodeId]?.frontend
+        const active = frontend?.state === 'running' || frontend?.state === 'queued'
+        const failed = frontend?.state === 'failed' || frontend?.state === 'cancelled'
+        const percent = frontend?.percent ?? 0
+        return (
+          <div
+            className={css.gate}
+            role="dialog"
+            aria-label={t('sync.gate.title')}
+            data-sync-gate={gate.nodeId}
+          >
+            <div className={css.gateTitle}>{t('sync.gate.title')}</div>
+            <div className={css.gateText}>{t('sync.gate.message', { title })}</div>
+            {active && <div className={css.gateText}>{t('sync.gate.progress', { percent })}</div>}
+            {frontend?.error !== undefined && frontend.error !== '' && (
+              <div className={css.panelError} role="alert">{t('sync.gate.failed', { error: frontend.error })}</div>
+            )}
+            {gate.error !== undefined && <div className={css.panelError} role="alert">{gate.error}</div>}
+            <div className={css.gateActions}>
+              <button
+                type="button"
+                className={css.primaryButton}
+                disabled={gate.starting === true || active || (gate.waiting && !failed)}
+                onClick={() => { void startGateWarmup() }}
+              >
+                {failed ? t('sync.gate.retry') : t('sync.gate.start')}
+              </button>
+              <button
+                type="button"
+                className={css.panelButton}
+                onClick={() => {
+                  const target = gate.targetId
+                  setGate(undefined)
+                  void switchTo(target)
+                }}
+              >
+                {t('sync.gate.stillOpen')}
+              </button>
+              <button type="button" className={css.panelButton} onClick={() => { setGate(undefined) }}>
+                {t('sync.gate.cancel')}
+              </button>
+            </div>
+          </div>
+        )
+      })()}
 
       {expanded && localId !== undefined && (
         <div className={css.titleEditor}>
@@ -609,6 +809,24 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange }: Hos
       {stale && (
         <div className={clsx(css.status, css.stale)} role="status" aria-live="polite">{t('hostRow.stale')}</div>
       )}
+      {viewer !== undefined && (
+        <SnapshotViewer
+          t={t}
+          fetchImpl={fetchFace}
+          request={viewer}
+          onClose={() => { setViewer(undefined) }}
+        />
+      )}
     </div>
   )
+}
+
+function syncGlyph(kind: ReturnType<typeof syncButtonView>['kind']): string {
+  switch (kind) {
+    case 'synced': return '✓'
+    case 'failed':
+    case 'partial': return '!'
+    case 'unsupported': return '–'
+    default: return '↻'
+  }
 }

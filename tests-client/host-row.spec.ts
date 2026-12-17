@@ -114,7 +114,7 @@ const trigger = (container: HTMLElement): HTMLElement =>
   container.querySelector<HTMLElement>(`[aria-label="${t('hostRow.label')}"]`)!
 
 const rows = (container: HTMLElement): HTMLElement[] =>
-  Array.from(container.querySelectorAll<HTMLElement>(`[aria-label="${t('hostRow.listLabel')}"] button`))
+  Array.from(container.querySelectorAll<HTMLElement>(`[aria-label="${t('hostRow.listLabel')}"] [data-host-row]`))
 
 afterEach(() => {
   sessionStorage.clear()
@@ -203,7 +203,7 @@ describe('主机行：列表与当前页标记', () => {
     expect(offline.getAttribute('data-offline')).toBe('true')
     expect(text(offline)).toContain(t('hostRow.offline'))
 
-    click(container, `[aria-label="${t('hostRow.listLabel')}"] button:nth-child(3)`)
+    click(container, item(3))
     await flush()
 
     expect(calls.some(call => call.url === CENTRAL_SWITCH_PATH)).toBe(false)
@@ -237,7 +237,7 @@ describe('主机行：切换', () => {
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
 
-    click(container, `[aria-label="${t('hostRow.listLabel')}"] button:nth-child(2)`)
+    click(container, item(2))
     await flush()
 
     const post = calls.find(call => call.url === CENTRAL_SWITCH_PATH)
@@ -260,7 +260,7 @@ describe('主机行：切换', () => {
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
 
-    click(container, `[aria-label="${t('hostRow.listLabel')}"] button:nth-child(2)`)
+    click(container, item(2))
     await flush()
 
     expect(document.querySelector('iframe')).toBeNull()
@@ -278,7 +278,7 @@ describe('主机行：切换', () => {
     click(container, `[aria-label="${t('hostRow.label')}"]`)
     await flush()
 
-    click(container, `[aria-label="${t('hostRow.listLabel')}"] button:nth-child(2)`)
+    click(container, item(2))
     await flush()
 
     expect(document.querySelector('iframe')).toBeNull()
@@ -346,7 +346,7 @@ describe('主机行：接口失败时的降级', () => {
 })
 
 const hostButton = `[aria-label="${t('hostRow.label')}"]`
-const item = (n: number): string => `[role="group"] button:nth-child(${n})`
+const item = (n: number): string => `[role="group"] [data-host-row-wrap]:nth-child(${n}) [data-host-row]`
 
 async function select(container: HTMLElement, n: number): Promise<void> {
   click(container, hostButton)
