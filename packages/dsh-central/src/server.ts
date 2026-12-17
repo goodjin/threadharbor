@@ -27,6 +27,9 @@ import { nodeSetCookie, upstreamCookie } from './forward-policy.ts'
 import { forwardHttp, forwardUpgrade, type RefreshOutcome } from './forward.ts'
 import { PortGateway } from './gateway.ts'
 import { DEFAULT_GATEWAY_PORT_OFFSET, publicPortOf } from './gateway-ports.ts'
+import { AssetCache } from './asset-cache.ts'
+import { CacheAuthChecker } from './cache-auth.ts'
+import { WarmManager, isWarmNodeId } from './warm.ts'
 import { FORWARD_PREFIX, parseForwardRequest } from './rewrite.ts'
 import {
   cookieHeaderFromSetCookie,
@@ -54,6 +57,9 @@ const ROUTED_PATHS = new Set([
   '/central/v1/switch',
   '/central/v1/health',
   '/central/v1/status',
+  '/central/v1/warm',
+  '/central/v1/warm/status',
+  '/central/v1/warm/cancel',
   '/central/',
 ])
 
@@ -65,6 +71,9 @@ const EXPECTED_METHOD: Readonly<Record<string, string>> = {
   '/central/v1/switch': 'POST',
   '/central/v1/health': 'GET',
   '/central/v1/status': 'GET',
+  '/central/v1/warm': 'POST',
+  '/central/v1/warm/status': 'GET',
+  '/central/v1/warm/cancel': 'POST',
   '/central/': 'GET',
 }
 
@@ -125,6 +134,9 @@ export class CentralServer {
   readonly #gateway: PortGateway
   readonly #webMode: 'path' | 'port'
   readonly #gatewayPortOffset: number
+  readonly #assetCache: AssetCache
+  readonly #cacheAuth: CacheAuthChecker
+  readonly #warm: WarmManager
   #http: Server | undefined
   #gatewayHttp: Server | undefined
   #gatewayListeningPortValue: number | undefined
@@ -141,6 +153,32 @@ export class CentralServer {
     this.#marker = new MarkerSigner(config.markerTtlSec)
     this.#webMode = config.webMode ?? 'path'
     this.#gatewayPortOffset = config.gatewayPortOffset ?? DEFAULT_GATEWAY_PORT_OFFSET
+    this.#assetCache = new AssetCache({
+      dir: config.assetCacheDir,
+      maxBytes: config.assetCacheMaxBytes,
+      maxObjectBytes: config.assetCacheMaxObjectBytes,
+      ttlMs: config.assetCacheTtlSec * 1000,
+      now: () => this.now(),
+      log: message => this.log(message),
+      enabled: config.assetCacheEnabled,
+    })
+    this.#cacheAuth = new CacheAuthChecker({
+      publicHost: config.publicHost,
+      now: () => this.now(),
+      positiveTtlMs: config.cacheAuthCheckTtlSec * 1000,
+      negativeTtlMs: config.cacheAuthCheckNegativeSec * 1000,
+    })
+    this.#warm = new WarmManager({
+      publicHost: config.publicHost,
+      gatewayPortOffset: this.#gatewayPortOffset,
+      registry: this.#registry,
+      cache: this.#assetCache,
+      now: () => this.now(),
+      log: message => this.log(message),
+      rateBytesPerSec: config.warmRateBytesPerSec,
+      timeoutMs: config.warmTimeoutMs,
+      maxObjectBytes: config.assetCacheMaxObjectBytes,
+    })
     this.#gateway = new PortGateway({
       publicHost: config.publicHost,
       embedFrameAncestors: config.embedFrameAncestors,
@@ -149,6 +187,8 @@ export class CentralServer {
       grants: this.#grants,
       now: () => this.now(),
       log: message => this.log(message),
+      assetCache: this.#assetCache,
+      cacheAuth: this.#cacheAuth,
     })
     if (Object.values(config.nodeTokens).some(tokens => tokens.includes(config.sharedToken))) {
       this.log('warning: sharedToken also appears in nodeTokens (rotation window); remove it once nodes use their own tokens')
@@ -158,6 +198,20 @@ export class CentralServer {
   /** The registry, so tests and the status-page renderer can read what a handler wrote. */
   get registry(): NodeRegistry {
     return this.#registry
+  }
+
+  /** P1 static asset cache (tests and status reporting). */
+  get assetCache(): AssetCache {
+    return this.#assetCache
+  }
+
+  /** P1 warm manager (tests and status reporting). */
+  get warm(): WarmManager {
+    return this.#warm
+  }
+
+  get warmManager(): WarmManager {
+    return this.#warm
   }
 
   /** The port the server is listening on, once `listen` has resolved. Exposed for the startup line and the tests. */
@@ -234,6 +288,8 @@ export class CentralServer {
 
   /** Stop listening. In-flight HTTP requests are allowed to finish; upgrades are ended. */
   close(): Promise<void> {
+    this.#warm.close()
+    this.#assetCache.flush()
     const servers = [this.#http, this.#gatewayHttp].filter((server): server is Server => server !== undefined)
     for (const socket of this.#upgrades) socket.destroy()
     this.#upgrades.clear()
@@ -298,6 +354,15 @@ export class CentralServer {
         return
       case '/central/v1/status':
         await this.handleStatus(req, res)
+        return
+      case '/central/v1/warm':
+        await this.handleWarm(req, res)
+        return
+      case '/central/v1/warm/status':
+        await this.handleWarmStatus(req, res)
+        return
+      case '/central/v1/warm/cancel':
+        await this.handleWarmCancel(req, res)
         return
       case '/central/':
         await this.handleStatusPage(req, res)
@@ -662,7 +727,94 @@ export class CentralServer {
       registeredAt: record.registeredAt,
       ...(this.#webMode === 'port' ? { webPort: publicPortOf(record.listenPort, this.#gatewayPortOffset) } : {}),
     }))
-    sendJson(res, 200, { nodes, ...this.statusMeta(now) })
+    sendJson(res, 200, { nodes, assetCache: this.#assetCache.stats(), ...this.statusMeta(now) })
+  }
+
+  /** `POST /central/v1/warm`: start (or reuse) a warm job for one reachable node. */
+  async handleWarm(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.authorizeKnown(req, res)) return
+    const body = await this.readRequiredJsonBody(req, res)
+    if (body === undefined) return
+    const fields = parseWarmBody(body)
+    if (fields === undefined) {
+      sendError(res, 400, 'bad-request')
+      return
+    }
+    if (this.#webMode !== 'port' || this.#config.assetCacheEnabled === false) {
+      sendError(res, 409, 'warm-unavailable')
+      return
+    }
+    const record = this.#registry.get(fields.nodeId)
+    if (record === undefined) {
+      sendError(res, 404, 'unknown-node')
+      return
+    }
+    if (!this.#registry.isReachable(record, this.now())) {
+      sendError(res, 502, 'node-unreachable')
+      return
+    }
+    sendJson(res, 200, this.#warm.start(fields.nodeId, fields.force))
+  }
+
+  /** `GET /central/v1/warm/status?nodeId=...`: latest warm status (or idle). */
+  async handleWarmStatus(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.authorizeKnown(req, res)) return
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const nodeId = url.searchParams.get('nodeId')
+    if (!isWarmNodeId(nodeId)) {
+      sendError(res, 400, 'bad-request')
+      return
+    }
+    if (this.#registry.get(nodeId) === undefined) {
+      sendError(res, 404, 'unknown-node')
+      return
+    }
+    sendJson(res, 200, this.#warm.status(nodeId))
+  }
+
+  /** `POST /central/v1/warm/cancel`: cancel the running warm job; cached assets stay. */
+  async handleWarmCancel(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!this.authorizeKnown(req, res)) return
+    const body = await this.readRequiredJsonBody(req, res)
+    if (body === undefined) return
+    const fields = parseNodeIdBody(body)
+    if (fields === undefined) {
+      sendError(res, 400, 'bad-request')
+      return
+    }
+    if (this.#webMode !== 'port' || this.#config.assetCacheEnabled === false) {
+      sendError(res, 409, 'warm-unavailable')
+      return
+    }
+    if (this.#registry.get(fields.nodeId) === undefined) {
+      sendError(res, 404, 'unknown-node')
+      return
+    }
+    sendJson(res, 200, this.#warm.cancel(fields.nodeId))
+  }
+
+  /** Read a required JSON body: 413/400 sent here; returns undefined on failure or empty body. */
+  async readRequiredJsonBody(req: IncomingMessage, res: ServerResponse): Promise<unknown> {
+    let text: string
+    try {
+      text = await readBody(req)
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {
+        sendError(res, 413, 'too-large')
+        return undefined
+      }
+      throw error
+    }
+    if (text.trim() === '') {
+      sendError(res, 400, 'bad-request')
+      return undefined
+    }
+    try {
+      return parseJsonBody(text)
+    } catch {
+      sendError(res, 400, 'bad-request')
+      return undefined
+    }
   }
 
   /**
@@ -901,6 +1053,25 @@ function parseHeartbeatBody(body: unknown): { nodeId: string; launchToken: strin
 }
 
 /** Validate a switch body (§5.8 rule 1): both ids must be names this process could hold. */
+type WarmBody = { readonly nodeId: string; readonly force: boolean }
+type NodeIdBody = { readonly nodeId: string }
+
+function parseWarmBody(body: unknown): WarmBody | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined
+  const record = body as Record<string, unknown>
+  if (!isWarmNodeId(record['nodeId'])) return undefined
+  const force = record['force']
+  if (force !== undefined && typeof force !== 'boolean') return undefined
+  return { nodeId: record['nodeId'], force: force === true }
+}
+
+function parseNodeIdBody(body: unknown): NodeIdBody | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined
+  const record = body as Record<string, unknown>
+  if (!isWarmNodeId(record['nodeId'])) return undefined
+  return { nodeId: record['nodeId'] }
+}
+
 function parseSwitchBody(body: unknown): { fromNodeId: string; toNodeId: string } | undefined {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined
   const record = body as Record<string, unknown>

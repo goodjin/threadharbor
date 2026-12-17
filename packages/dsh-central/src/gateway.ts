@@ -22,6 +22,8 @@ import {
   withPublicHostAnyPortAncestors,
 } from './embed-guard.ts'
 import { embedResponseHeaders } from './forward-policy.ts'
+import { isCacheableAssetRequest, type AssetCache } from './asset-cache.ts'
+import { CacheAuthChecker } from './cache-auth.ts'
 import { convertSetCookies, upstreamRequestCookie } from './gateway-cookie.ts'
 import { publicPortOf } from './gateway-ports.ts'
 import { isLoopback } from './http.ts'
@@ -68,6 +70,10 @@ export type PortGatewayOptions = {
   readonly log: (message: string) => void
   /** Test hook; defaults to the real loopback cookie exchange. */
   readonly exchange?: (port: number, launchToken: string, host: string) => Promise<ExchangeResult>
+  /** P1 static asset cache; omitted disables caching. */
+  readonly assetCache?: AssetCache
+  /** P1 cache-hit authentication checker; defaults from the cache when omitted. */
+  readonly cacheAuth?: CacheAuthChecker
 }
 
 type Target = {
@@ -85,11 +91,22 @@ export class PortGateway {
   readonly #exchange: (port: number, launchToken: string, host: string) => Promise<ExchangeResult>
   /** Effective embed whitelist: configured entries plus same-host any-port parents. */
   readonly #embedFrameAncestors: readonly string[]
+  readonly #assetCache: AssetCache | undefined
+  readonly #cacheAuth: CacheAuthChecker | undefined
 
   constructor(options: PortGatewayOptions) {
     this.#options = options
     this.#exchange = options.exchange ?? exchangeCookie
     this.#embedFrameAncestors = withPublicHostAnyPortAncestors(options.embedFrameAncestors, options.publicHost)
+    this.#assetCache = options.assetCache
+    this.#cacheAuth = options.cacheAuth ?? (options.assetCache === undefined
+      ? undefined
+      : new CacheAuthChecker({
+          publicHost: options.publicHost,
+          now: options.now,
+          positiveTtlMs: 300_000,
+          negativeTtlMs: 10_000,
+        }))
   }
 
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -303,8 +320,12 @@ export class PortGateway {
   ): Promise<void> {
     const embed = this.#embedRequested(search)
     const embedNav = this.#embedNavigation(req, method, webPort, embed)
-    const headers = this.#upstreamHeaders(req, record.nodeId, webPort, embed, embedNav)
     const rawUrl = req.url ?? '/'
+    const cacheable = this.#assetCache !== undefined && this.#assetCache.enabled && isCacheableAssetRequest(method, rawUrl)
+    if (cacheable && await this.#tryServeCache(req, res, method, rawUrl, record, webPort)) return
+    if (cacheable) this.#options.log(`gateway node ${record.nodeId}: asset cache miss ${method} ${safePath(rawUrl)}`)
+    const cacheMiss = cacheable
+    const headers = this.#upstreamHeaders(req, record.nodeId, webPort, embed, embedNav)
     const pathName = safePath(rawUrl)
     const retryable = method === 'GET' || method === 'HEAD'
     let current: ReturnType<typeof httpRequest> | undefined
@@ -328,6 +349,7 @@ export class PortGateway {
         headers,
       }, upRes => {
         const outHeaders = this.#responseHeaders(upRes.headers, record.nodeId, embed, embedNav)
+        if (cacheMiss) outHeaders['x-th-cache'] = 'miss'
         res.writeHead(upRes.statusCode ?? 502, outHeaders)
         upRes.pipe(res)
         upRes.on('error', () => { res.destroy() })
@@ -355,6 +377,48 @@ export class PortGateway {
     }
     start(0)
     void req
+  }
+
+  /** Serve a cacheable asset hit after validating the node cookie. */
+  async #tryServeCache(
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: string,
+    rawUrl: string,
+    record: NodeRecord,
+    webPort: number,
+  ): Promise<boolean> {
+    const cache = this.#assetCache
+    const auth = this.#cacheAuth
+    if (cache === undefined || auth === undefined || !cache.enabled) return false
+    const upper = method.toUpperCase()
+    let lookupMethod: 'GET' | 'HEAD' = upper === 'HEAD' ? 'HEAD' : 'GET'
+    let entry = cache.lookup(record.nodeId, lookupMethod, rawUrl, this.#options.now())
+    if (entry === undefined && lookupMethod === 'HEAD') {
+      lookupMethod = 'GET'
+      entry = cache.lookup(record.nodeId, lookupMethod, rawUrl, this.#options.now())
+    }
+    if (entry === undefined) return false
+    const nodeCookie = upstreamRequestCookie(headerString(req.headers.cookie), record.nodeId)
+    if (nodeCookie === undefined || nodeCookie === '') return false
+    const valid = await auth.check(record, webPort, nodeCookie)
+    if (!valid) return false
+    if (res.destroyed) return true
+    const got = cache.get(record.nodeId, lookupMethod, rawUrl, this.#options.now())
+    if (got === undefined) return false
+    const headers: Record<string, string> = {
+      'content-length': String(got.entry.bytes),
+      'x-th-cache': 'hit',
+    }
+    if (got.entry.contentType !== undefined) headers['content-type'] = got.entry.contentType
+    if (got.entry.cacheControl !== undefined) headers['cache-control'] = got.entry.cacheControl
+    if (got.entry.etag !== undefined) headers['etag'] = got.entry.etag
+    if (got.entry.contentEncoding !== undefined) headers['content-encoding'] = got.entry.contentEncoding
+    res.writeHead(got.entry.status, headers)
+    if (upper === 'HEAD') res.end()
+    else res.end(got.body)
+    this.#options.log(`gateway node ${record.nodeId}: asset cache hit ${upper} ${safePath(rawUrl)}`)
+    return true
   }
 
   #guardOptions(webPort: number): {

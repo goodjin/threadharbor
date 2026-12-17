@@ -59,6 +59,24 @@ export type CentralConfig = {
   readonly gatewayListen?: string
   /** Added to a node's tunnel port to get its public web port; default 10000. */
   readonly gatewayPortOffset?: number
+  /** P1 static asset cache switch. Default true (only active in port mode). */
+  readonly assetCacheEnabled: boolean
+  /** Directory of the static asset cache (0700 dirs, 0600 files). */
+  readonly assetCacheDir: string
+  /** Total cache quota in bytes; default 256 MiB. */
+  readonly assetCacheMaxBytes: number
+  /** Per-object cache limit in bytes; default 32 MiB. */
+  readonly assetCacheMaxObjectBytes: number
+  /** Cache entry TTL in seconds; default 7 days. */
+  readonly assetCacheTtlSec: number
+  /** Warm download rate limit in bytes/sec; default 512 KiB/s. */
+  readonly warmRateBytesPerSec: number
+  /** Whole warm job timeout in ms; default 10 minutes. */
+  readonly warmTimeoutMs: number
+  /** Positive auth-probe cache TTL in seconds; default 300. */
+  readonly cacheAuthCheckTtlSec: number
+  /** Negative auth-probe cache TTL in seconds; default 10. */
+  readonly cacheAuthCheckNegativeSec: number
 }
 
 /** The fields a missing one is fatal for; the rest fall back to the documented defaults. */
@@ -81,6 +99,15 @@ const KNOWN_FIELDS = new Set<string>([
   'webMode',
   'gatewayListen',
   'gatewayPortOffset',
+  'assetCacheEnabled',
+  'assetCacheDir',
+  'assetCacheMaxBytes',
+  'assetCacheMaxObjectBytes',
+  'assetCacheTtlSec',
+  'warmRateBytesPerSec',
+  'warmTimeoutMs',
+  'cacheAuthCheckTtlSec',
+  'cacheAuthCheckNegativeSec',
 ])
 
 /** Defaults for the fields §12.1 shows but does not call mandatory. */
@@ -93,6 +120,14 @@ const DEFAULTS = {
   webMode: 'path',
   gatewayListen: '127.0.0.1:7091',
   gatewayPortOffset: DEFAULT_GATEWAY_PORT_OFFSET,
+  assetCacheDir: '/var/lib/threadharbor/asset-cache',
+  assetCacheMaxBytes: 256 * 1024 * 1024,
+  assetCacheMaxObjectBytes: 32 * 1024 * 1024,
+  assetCacheTtlSec: 7 * 24 * 60 * 60,
+  warmRateBytesPerSec: 512 * 1024,
+  warmTimeoutMs: 10 * 60 * 1000,
+  cacheAuthCheckTtlSec: 300,
+  cacheAuthCheckNegativeSec: 10,
 } as const
 
 /** Bounds for the numeric fields. `portSpan` is capped by the range size, not by uint16. */
@@ -102,6 +137,13 @@ const LIMITS = {
   switchGrantTtlSec: { min: 1, max: 86400 },
   markerTtlSec: { min: 1, max: 63072000 },
   gatewayPortOffset: { min: 1, max: 65535 },
+  assetCacheMaxBytes: { min: 1, max: 1_000_000_000_000 },
+  assetCacheMaxObjectBytes: { min: 1, max: 1_000_000_000_000 },
+  assetCacheTtlSec: { min: 1, max: 31_536_000 },
+  warmRateBytesPerSec: { min: 1, max: 1_000_000_000 },
+  warmTimeoutMs: { min: 1, max: 86_400_000 },
+  cacheAuthCheckTtlSec: { min: 1, max: 86_400 },
+  cacheAuthCheckNegativeSec: { min: 1, max: 86_400 },
 } as const
 
 /** Node id charset (§5.1): lowercase alphanumerics and hyphens, 1–63 characters. */
@@ -193,6 +235,15 @@ export function loadConfig(path: string): CentralConfig {
   const embedFrameAncestors = parseEmbedFrameAncestors(raw.embedFrameAncestors, problems, publicHost)
 
   const cookieIsolation = parseBoolean(raw.cookieIsolation, 'cookieIsolation', problems)
+  const assetCacheEnabled = parseBooleanWithDefault(raw.assetCacheEnabled, 'assetCacheEnabled', true, problems)
+  const assetCacheDir = parseAssetCacheDir(raw.assetCacheDir, path, problems)
+  const assetCacheMaxBytes = parseInteger(raw.assetCacheMaxBytes, 'assetCacheMaxBytes', DEFAULTS.assetCacheMaxBytes, problems)
+  const assetCacheMaxObjectBytes = parseInteger(raw.assetCacheMaxObjectBytes, 'assetCacheMaxObjectBytes', DEFAULTS.assetCacheMaxObjectBytes, problems)
+  const assetCacheTtlSec = parseInteger(raw.assetCacheTtlSec, 'assetCacheTtlSec', DEFAULTS.assetCacheTtlSec, problems)
+  const warmRateBytesPerSec = parseInteger(raw.warmRateBytesPerSec, 'warmRateBytesPerSec', DEFAULTS.warmRateBytesPerSec, problems)
+  const warmTimeoutMs = parseInteger(raw.warmTimeoutMs, 'warmTimeoutMs', DEFAULTS.warmTimeoutMs, problems)
+  const cacheAuthCheckTtlSec = parseInteger(raw.cacheAuthCheckTtlSec, 'cacheAuthCheckTtlSec', DEFAULTS.cacheAuthCheckTtlSec, problems)
+  const cacheAuthCheckNegativeSec = parseInteger(raw.cacheAuthCheckNegativeSec, 'cacheAuthCheckNegativeSec', DEFAULTS.cacheAuthCheckNegativeSec, problems)
 
   if (problems.length > 0) throw new ConfigError(path, problems)
 
@@ -214,6 +265,15 @@ export function loadConfig(path: string): CentralConfig {
     gatewayPortOffset: gatewayPortOffset!,
     switchGrantTtlSec: switchGrantTtlSec!,
     markerTtlSec: markerTtlSec!,
+    assetCacheEnabled,
+    assetCacheDir,
+    assetCacheMaxBytes: assetCacheMaxBytes!,
+    assetCacheMaxObjectBytes: assetCacheMaxObjectBytes!,
+    assetCacheTtlSec: assetCacheTtlSec!,
+    warmRateBytesPerSec: warmRateBytesPerSec!,
+    warmTimeoutMs: warmTimeoutMs!,
+    cacheAuthCheckTtlSec: cacheAuthCheckTtlSec!,
+    cacheAuthCheckNegativeSec: cacheAuthCheckNegativeSec!,
   }
 }
 
@@ -521,4 +581,29 @@ function parseBoolean(value: unknown, field: string, problems: ConfigProblem[]):
   if (typeof value === 'boolean') return value
   problems.push({ field, message: '必须是布尔值' })
   return false
+}
+
+function parseBooleanWithDefault(
+  value: unknown,
+  field: string,
+  fallback: boolean,
+  problems: ConfigProblem[],
+): boolean {
+  if (!isPresent(value)) return fallback
+  return parseBoolean(value, field, problems)
+}
+
+/** Asset cache directory: absolute or resolved against the config directory; empty/non-string rejected. */
+function parseAssetCacheDir(value: unknown, configPath: string, problems: ConfigProblem[]): string {
+  if (!isPresent(value)) return DEFAULTS.assetCacheDir
+  if (typeof value !== 'string') {
+    problems.push({ field: 'assetCacheDir', message: '必须是目录路径字符串' })
+    return DEFAULTS.assetCacheDir
+  }
+  const text = value.trim()
+  if (text === '') {
+    problems.push({ field: 'assetCacheDir', message: '不能为空' })
+    return DEFAULTS.assetCacheDir
+  }
+  return resolve(dirname(configPath), text)
 }

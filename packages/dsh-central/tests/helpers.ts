@@ -5,6 +5,8 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { CentralConfig } from '../src/config.ts'
 import { FakeClock, TEST_EPOCH_MS } from './fake-clock.ts'
 import { EventEmitter } from 'node:events'
@@ -37,6 +39,15 @@ export function testConfig(overrides: Partial<CentralConfig> = {}): CentralConfi
     webMode: 'path',
     gatewayListen: '127.0.0.1:7091',
     gatewayPortOffset: 10_000,
+    assetCacheEnabled: true,
+    assetCacheDir: join(tmpdir(), 'threadharbor-central-asset-cache-test'),
+    assetCacheMaxBytes: 256 * 1024 * 1024,
+    assetCacheMaxObjectBytes: 32 * 1024 * 1024,
+    assetCacheTtlSec: 7 * 24 * 60 * 60,
+    warmRateBytesPerSec: 512 * 1024,
+    warmTimeoutMs: 10 * 60 * 1000,
+    cacheAuthCheckTtlSec: 300,
+    cacheAuthCheckNegativeSec: 10,
     ...overrides,
   }
 }
