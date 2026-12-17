@@ -54,6 +54,10 @@ const BAD_GRANT_MESSAGE = '切换凭据无效或已过期，请回到任意一�
 /** Upper bound for a non-101 response body on a WebSocket upgrade attempt. */
 const MAX_UPGRADE_FAILURE_BODY = 64 * 1024
 
+/** Idempotent upstream attempts: first try + up to two retries after 75ms. */
+const MAX_UPSTREAM_RETRIES = 2
+const UPSTREAM_RETRY_DELAY_MS = 75
+
 export type PortGatewayOptions = {
   readonly publicHost: string
   readonly embedFrameAncestors: readonly string[]
@@ -122,87 +126,110 @@ export class PortGateway {
     const rawUrl = req.url ?? '/'
     const split = splitTarget(rawUrl)
     const embed = this.#embedRequested(split.search)
-    if (!this.#originGate(req, webPort)) {
+    if (!this.#gate(req, 'GET', webPort, split.search)) {
       writeRawText(socket, 403, 'forbidden')
       return
     }
     const headers = this.#upstreamHeaders(req, record.nodeId, webPort, embed, false)
     headers['connection'] = 'Upgrade'
     headers['upgrade'] = headerString(req.headers.upgrade) ?? 'websocket'
+    const pathName = safePath(rawUrl)
 
-    const upstream = httpRequest({
-      host: '127.0.0.1',
-      port: record.listenPort,
-      method: 'GET',
-      path: rawUrl,
-      headers,
-    })
-
-    let upgraded = false
-    upstream.on('upgrade', (upRes, upSocket, upHead) => {
-      upgraded = true
-      const converted = this.#convertCookies(upRes.headers['set-cookie'], record.nodeId, embed)
-      const lines = [`HTTP/1.1 ${upRes.statusCode ?? 101} ${upRes.statusMessage ?? 'Switching Protocols'}`]
-      for (const [key, value] of Object.entries(upRes.headers)) {
-        if (value === undefined) continue
-        const lower = key.toLowerCase()
-        if (lower === 'set-cookie') {
-          for (const line of converted) lines.push(`set-cookie: ${line}`)
-          continue
-        }
-        const list = Array.isArray(value) ? value : [value]
-        for (const item of list) lines.push(`${key}: ${item}`)
-      }
-      socket.write(`${lines.join('\r\n')}\r\n\r\n`)
-      if (upHead.length > 0) socket.write(upHead)
-      if (head.length > 0) upSocket.write(head)
-      upSocket.pipe(socket)
-      socket.pipe(upSocket)
-      const fail = (): void => {
-        upSocket.destroy()
-        socket.destroy()
-      }
-      upSocket.on('error', fail)
-      socket.on('error', fail)
-      upSocket.on('end', fail)
-      socket.on('end', fail)
-      upSocket.on('close', fail)
-      socket.on('close', fail)
-    })
-
-    upstream.on('response', upRes => {
-      const chunks: Buffer[] = []
-      let total = 0
-      upRes.on('data', (chunk: Buffer) => {
-        if (total >= MAX_UPGRADE_FAILURE_BODY) return
-        const take = Math.min(chunk.length, MAX_UPGRADE_FAILURE_BODY - total)
-        chunks.push(take === chunk.length ? chunk : chunk.subarray(0, take))
-        total += take
+    const start = (attempt: number): void => {
+      if (socket.destroyed) return
+      let settled = false
+      let upgraded = false
+      const upstream = httpRequest({
+        host: '127.0.0.1',
+        port: record.listenPort,
+        method: 'GET',
+        path: rawUrl,
+        headers,
       })
-      upRes.on('end', () => {
-        if (socket.destroyed) return
-        const status = upRes.statusCode ?? 502
-        const outHeaders = this.#responseHeaders(upRes.headers, record.nodeId, embed, false)
-        const body = Buffer.concat(chunks)
-        outHeaders['content-length'] = String(body.length)
-        const lines = [`HTTP/1.1 ${status} ${upRes.statusMessage ?? statusText(status)}`]
-        for (const [key, value] of Object.entries(outHeaders)) {
+
+      upstream.on('upgrade', (upRes, upSocket, upHead) => {
+        settled = true
+        upgraded = true
+        const converted = this.#convertCookies(upRes.headers['set-cookie'], record.nodeId, embed)
+        const lines = [`HTTP/1.1 ${upRes.statusCode ?? 101} ${upRes.statusMessage ?? 'Switching Protocols'}`]
+        for (const [key, value] of Object.entries(upRes.headers)) {
           if (value === undefined) continue
+          const lower = key.toLowerCase()
+          if (lower === 'set-cookie') {
+            for (const line of converted) lines.push(`set-cookie: ${line}`)
+            continue
+          }
           const list = Array.isArray(value) ? value : [value]
           for (const item of list) lines.push(`${key}: ${item}`)
         }
-        lines.push('connection: close')
         socket.write(`${lines.join('\r\n')}\r\n\r\n`)
-        socket.end(body)
+        if (upHead.length > 0) socket.write(upHead)
+        if (head.length > 0) upSocket.write(head)
+        upSocket.pipe(socket)
+        socket.pipe(upSocket)
+        const fail = (): void => {
+          upSocket.destroy()
+          socket.destroy()
+        }
+        upSocket.on('error', fail)
+        socket.on('error', fail)
+        upSocket.on('end', fail)
+        socket.on('end', fail)
+        upSocket.on('close', fail)
+        socket.on('close', fail)
       })
-      upRes.on('error', () => { socket.destroy() })
-    })
 
-    upstream.on('error', () => {
-      if (!upgraded) writeRawText(socket, 502, '这台主机没连上')
-      else socket.destroy()
-    })
-    upstream.end()
+      upstream.on('response', upRes => {
+        settled = true
+        const chunks: Buffer[] = []
+        let total = 0
+        upRes.on('data', (chunk: Buffer) => {
+          if (total >= MAX_UPGRADE_FAILURE_BODY) return
+          const take = Math.min(chunk.length, MAX_UPGRADE_FAILURE_BODY - total)
+          chunks.push(take === chunk.length ? chunk : chunk.subarray(0, take))
+          total += take
+        })
+        upRes.on('end', () => {
+          if (socket.destroyed) return
+          const status = upRes.statusCode ?? 502
+          const outHeaders = this.#responseHeaders(upRes.headers, record.nodeId, embed, false)
+          const body = Buffer.concat(chunks)
+          outHeaders['content-length'] = String(body.length)
+          const lines = [`HTTP/1.1 ${status} ${upRes.statusMessage ?? statusText(status)}`]
+          for (const [key, value] of Object.entries(outHeaders)) {
+            if (value === undefined) continue
+            const list = Array.isArray(value) ? value : [value]
+            for (const item of list) lines.push(`${key}: ${item}`)
+          }
+          lines.push('connection: close')
+          socket.write(`${lines.join('\r\n')}\r\n\r\n`)
+          socket.end(body)
+        })
+        upRes.on('error', () => { socket.destroy() })
+      })
+
+      upstream.on('error', (error: unknown) => {
+        if (settled) return
+        settled = true
+        const code = errorCode(error)
+        this.#options.log(`gateway node ${record.nodeId}: upstream error GET ${pathName} code=${code} attempt=${attempt + 1}`)
+        if (upgraded) {
+          socket.destroy()
+          return
+        }
+        if (socket.destroyed) return
+        if (attempt < MAX_UPSTREAM_RETRIES) {
+          const timer = setTimeout(() => {
+            if (!socket.destroyed) start(attempt + 1)
+          }, UPSTREAM_RETRY_DELAY_MS)
+          socket.once('close', () => { clearTimeout(timer) })
+          return
+        }
+        writeRawText(socket, 502, '这台主机没连上')
+      })
+      upstream.end()
+    }
+    start(0)
   }
 
   #resolve(req: IncomingMessage): TargetResult {
@@ -216,7 +243,12 @@ export class PortGateway {
     const host = headerString(req.headers.host)?.trim().toLowerCase()
     const expected = `${this.#options.publicHost.toLowerCase()}:${webPort}`
     if (host !== expected) return { ok: false, status: 400, message: 'Host 不匹配' }
-    if (!this.#options.registry.isReachable(record, this.#options.now())) {
+    const now = this.#options.now()
+    if (!this.#options.registry.isReachable(record, now)) {
+      const online = this.#options.registry.isOnline(record, now)
+      this.#options.log(
+        `gateway node ${nodeId}: rejected unreachable ${(req.method ?? 'GET').toUpperCase()} ${safePath(req.url ?? '/')} online=${online} tunnelUp=${record.tunnelUp}`,
+      )
       return { ok: false, status: 502, message: '这台主机没连上' }
     }
     return { ok: true, target: { record, webPort } }
@@ -273,25 +305,56 @@ export class PortGateway {
     const embedNav = this.#embedNavigation(req, method, webPort, embed)
     const headers = this.#upstreamHeaders(req, record.nodeId, webPort, embed, embedNav)
     const rawUrl = req.url ?? '/'
-    const upstream = httpRequest({
-      host: '127.0.0.1',
-      port: record.listenPort,
-      method,
-      path: rawUrl,
-      headers,
-    }, upRes => {
-      const outHeaders = this.#responseHeaders(upRes.headers, record.nodeId, embed, embedNav)
-      res.writeHead(upRes.statusCode ?? 502, outHeaders)
-      upRes.pipe(res)
-      upRes.on('error', () => { res.destroy() })
-    })
-    upstream.on('error', () => {
-      if (!res.headersSent) sendText(res, 502, '这台主机没连上')
-      else res.destroy()
-    })
-    req.on('error', () => { upstream.destroy() })
-    res.on('close', () => { if (!res.writableEnded) upstream.destroy() })
-    req.pipe(upstream)
+    const pathName = safePath(rawUrl)
+    const retryable = method === 'GET' || method === 'HEAD'
+    let current: ReturnType<typeof httpRequest> | undefined
+    let stopped = false
+    const abortCurrent = (): void => {
+      stopped = true
+      current?.destroy()
+    }
+    req.on('error', abortCurrent)
+    res.on('close', () => { if (!res.writableEnded) abortCurrent() })
+    // GET/HEAD bodies are drained on the first attempt; retries only resend headers.
+    if (retryable) req.resume()
+
+    const start = (attempt: number): void => {
+      if (stopped || res.destroyed || res.writableEnded) return
+      const upstream = httpRequest({
+        host: '127.0.0.1',
+        port: record.listenPort,
+        method,
+        path: rawUrl,
+        headers,
+      }, upRes => {
+        const outHeaders = this.#responseHeaders(upRes.headers, record.nodeId, embed, embedNav)
+        res.writeHead(upRes.statusCode ?? 502, outHeaders)
+        upRes.pipe(res)
+        upRes.on('error', () => { res.destroy() })
+      })
+      current = upstream
+      upstream.on('error', (error: unknown) => {
+        const code = errorCode(error)
+        this.#options.log(`gateway node ${record.nodeId}: upstream error ${method} ${pathName} code=${code} attempt=${attempt + 1}`)
+        if (res.headersSent || stopped || res.destroyed || res.writableEnded) {
+          if (!res.writableEnded && !res.destroyed) res.destroy()
+          return
+        }
+        if (retryable && attempt < MAX_UPSTREAM_RETRIES) {
+          const timer = setTimeout(() => {
+            if (stopped || res.destroyed || res.writableEnded) return
+            start(attempt + 1)
+          }, UPSTREAM_RETRY_DELAY_MS)
+          res.once('close', () => { clearTimeout(timer) })
+          return
+        }
+        sendText(res, 502, '这台主机没连上')
+      })
+      if (retryable) upstream.end()
+      else req.pipe(upstream)
+    }
+    start(0)
+    void req
   }
 
   #guardOptions(webPort: number): {
@@ -306,31 +369,22 @@ export class PortGateway {
     }
   }
 
-  /** Rule 1: any Origin header must be a same-publicHost any-port or whitelisted parent. */
-  #originGate(req: IncomingMessage, webPort: number): boolean {
-    const origin = headerString(req.headers['origin'])
-    if (origin === undefined) return true
-    return isAllowedParentOrigin(origin, this.#guardOptions(webPort))
-  }
-
   /**
-   * HTTP gate: rule 1 for every request, plus rule 2 for `embed=1` document
-   * navigations (Origin/Referer must be an allowed parent; neither present is
-   * rejected so `referrerpolicy=no-referrer` cannot bypass the check).
+   * Gateway-level parent evidence gate for all HTTP/WS handshake requests:
+   * - any Origin must be a same-publicHost-any-port or whitelisted parent;
+   * - any Referer must parse and point at an allowed parent (rejects external
+   *   no-referrer/`<img>`/GET CSRF even on old nodes without DSH checks);
+   * - Sec-Fetch-Site: cross-site needs at least one legal Origin/Referer;
+   * - embed=1 GET/HEAD additionally needs legal Origin or Referer (no-referrer
+   *   bypass), regardless of Sec-Fetch availability.
    */
   #gate(req: IncomingMessage, method: string, webPort: number, search: string): boolean {
-    if (!this.#originGate(req, webPort)) return false
-    const hasEmbed = new URLSearchParams(search).get('embed') === '1'
-    // Any embed=1 GET/HEAD is treated as document-like for the parent-evidence
-    // check, so a non-browser/referrerless request cannot bypass it by omitting
-    // Sec-Fetch headers.
-    if (!hasEmbed || (method !== 'GET' && method !== 'HEAD')) return true
     const options = this.#guardOptions(webPort)
     const origin = headerString(req.headers['origin'])
+    if (origin !== undefined && !isAllowedParentOrigin(origin, options)) return false
     const referer = headerString(req.headers['referer'])
-    if (origin === undefined && referer === undefined) return false
+    let refererOrigin: string | undefined
     if (referer !== undefined) {
-      let refererOrigin: string
       try {
         refererOrigin = new URL(referer).origin
       } catch {
@@ -338,6 +392,14 @@ export class PortGateway {
       }
       if (!isAllowedParentOrigin(refererOrigin, options)) return false
     }
+    const site = headerString(req.headers['sec-fetch-site'])?.trim().toLowerCase()
+    if (site === 'cross-site' && origin === undefined && refererOrigin === undefined) return false
+    const hasEmbed = new URLSearchParams(search).get('embed') === '1'
+    if (!hasEmbed || (method !== 'GET' && method !== 'HEAD')) return true
+    // Any embed=1 GET/HEAD is treated as document-like for the parent-evidence
+    // check, so a non-browser/referrerless request cannot bypass it by omitting
+    // Sec-Fetch headers.
+    if (origin === undefined && refererOrigin === undefined) return false
     return true
   }
 
@@ -419,6 +481,20 @@ export class PortGateway {
       embedFrameAncestors: this.#embedFrameAncestors,
     }) as Record<string, string | string[]>
   }
+}
+
+/** Pathname only: never log query strings (switch grants/tokens live there). */
+function safePath(rawUrl: string): string {
+  const q = rawUrl.indexOf('?')
+  return q === -1 ? rawUrl : rawUrl.slice(0, q)
+}
+
+function errorCode(error: unknown): string {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' && code !== '') return code
+  }
+  return error instanceof Error ? error.message : String(error)
 }
 
 function splitTarget(rawUrl: string): { path: string; search: string } {

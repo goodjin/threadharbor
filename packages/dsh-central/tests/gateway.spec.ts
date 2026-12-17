@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net'
 import { connect, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CentralConfig } from '../src/config.ts'
 import { call, PUBLIC_HOST, registerNode, requestSwitch, startCenter } from './live-support.ts'
 
@@ -34,6 +34,7 @@ function listen(server: ReturnType<typeof createServer>): Promise<number> {
 
 async function startNode(handler: Handler, options: {
   upgradeResponse?: { status: number; statusText?: string; body: Buffer }
+  upgradeFailures?: number
 } = {}): Promise<{
   port: number
   seen: Seen[]
@@ -47,8 +48,14 @@ async function startNode(handler: Handler, options: {
     seen.push(record)
     void handler(req, res, record)
   })
+  let upgradeFailures = options.upgradeFailures ?? 0
   server.on('upgrade', (req, socket) => {
     upgrades.push({ url: req.url ?? '', headers: req.headers })
+    if (upgradeFailures > 0) {
+      upgradeFailures -= 1
+      socket.destroy()
+      return
+    }
     if (options.upgradeResponse !== undefined) {
       const { status, statusText = '', body } = options.upgradeResponse
       socket.write(
@@ -95,9 +102,13 @@ async function setupGateway(
     register?: { nodeId?: string; heartbeat?: boolean }
     skipRegister?: boolean
     upgradeResponse?: { status: number; statusText?: string; body: Buffer }
+    upgradeFailures?: number
   } = {},
 ): Promise<GatewaySetup> {
-  const upstream = await startNode(handler, { ...(options.upgradeResponse === undefined ? {} : { upgradeResponse: options.upgradeResponse }) })
+  const upstream = await startNode(handler, {
+    ...(options.upgradeResponse === undefined ? {} : { upgradeResponse: options.upgradeResponse }),
+    ...(options.upgradeFailures === undefined ? {} : { upgradeFailures: options.upgradeFailures }),
+  })
   closers.push(upstream.close)
   const dir = mkdtempSync(join(tmpdir(), 'gateway-test-'))
   const stateFile = join(dir, 'ports.json')
@@ -569,6 +580,30 @@ describe('端口网关：嵌入窄口', () => {
         path: '/?embed=1',
         headers: {},
       },
+      {
+        // 非 embed GET：外站 Referer（旧节点 no-referrer img/GET CSRF）→ 403。
+        method: 'GET',
+        path: '/api/data',
+        headers: { referer: 'https://evil.example/page' },
+      },
+      {
+        // 非 embed POST：外站 Referer（无 Origin）→ 403。
+        method: 'POST',
+        path: '/api/data',
+        headers: { referer: 'https://evil.example/page', 'content-type': 'application/json' },
+        body: '{}',
+      },
+      {
+        // Sec-Fetch-Site: cross-site 且既无合法 Origin 也无合法 Referer → 403。
+        method: 'GET',
+        path: '/',
+        headers: { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' },
+      },
+      {
+        method: 'GET',
+        path: '/api/data',
+        headers: { 'sec-fetch-site': 'cross-site' },
+      },
     ]
     for (const scenario of forbidden) {
       const before = setup.upstream.seen.length
@@ -622,16 +657,31 @@ describe('端口网关：嵌入窄口', () => {
         },
       },
       {
+        // 直接输入 URL：sec-fetch-site none，无 Origin/Referer → 放行。
         method: 'GET',
         path: '/',
         headers: {
-          'sec-fetch-site': 'cross-site',
+          'sec-fetch-site': 'none',
           'sec-fetch-mode': 'navigate',
           'sec-fetch-dest': 'document',
         },
         check: (reply) => {
           expect(reply.headers['x-frame-options']).toBe('DENY')
           expect(reply.headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'")
+        },
+      },
+      {
+        // cross-site 但 Referer 为合法父源（桌面 loopback）→ 放行。
+        method: 'GET',
+        path: '/',
+        headers: {
+          referer: 'http://127.0.0.1:60350/',
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'document',
+        },
+        check: (reply) => {
+          expect(reply.headers['x-frame-options']).toBe('DENY')
         },
       },
     ]
@@ -756,5 +806,125 @@ describe('端口网关：WebSocket 升级', () => {
     ].join('\r\n'))
     await evil.waitFor('HTTP/1.1 403 Forbidden')
     expect(setup.upstream.upgrades).toHaveLength(before)
+  })
+})
+
+describe('端口网关：上游错误日志与幂等重试', () => {
+  it('GET 遇 ECONNRESET 退避重试后成功，并记录 nodeId/method/path/error.code 日志', async () => {
+    const logs: string[] = []
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+      logs.push(String(chunk))
+      return true
+    }) as typeof process.stderr.write)
+    try {
+      let attempts = 0
+      const setup = await setupGateway((req, res) => {
+        attempts += 1
+        if (attempts <= 2) {
+          req.socket.destroy()
+          return
+        }
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end('recovered')
+      })
+      const reply = await gwRequest(setup, 'GET', '/flaky?x=1')
+      expect(reply.status).toBe(200)
+      expect(reply.body).toBe('recovered')
+      expect(attempts).toBe(3)
+      expect(setup.upstream.seen).toHaveLength(3)
+      expect(logs.some(line => line.includes('gateway node mini: upstream error GET /flaky'))).toBe(true)
+      expect(logs.some(line => /code=ECONNRESET/.test(line))).toBe(true)
+      expect(logs.some(line => line.includes('attempt=1'))).toBe(true)
+      expect(logs.some(line => line.includes('attempt=2'))).toBe(true)
+      expect(logs.join('')).not.toContain('x=1')
+      expect(logs.join('')).not.toContain('cookie')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('GET 连续失败最多重试 2 次后回 502；POST 不重试', async () => {
+    const setup = await setupGateway((req, res) => {
+      if (req.method === 'POST') {
+        res.writeHead(200)
+        res.end('post-ok')
+        return
+      }
+      req.socket.destroy()
+    })
+    const get = await gwRequest(setup, 'GET', '/down')
+    expect(get.status).toBe(502)
+    expect(get.body).toBe('这台主机没连上')
+    expect(setup.upstream.seen).toHaveLength(3)
+
+    let postAttempts = 0
+    const postSetup = await setupGateway((req, res) => {
+      postAttempts += 1
+      if (postAttempts === 1) {
+        req.socket.destroy()
+        return
+      }
+      res.writeHead(200)
+      res.end('ok')
+    })
+    const post = await gwRequest(postSetup, 'POST', '/api/mutate', { 'content-type': 'text/plain' }, 'x')
+    expect(post.status).toBe(502)
+    expect(postAttempts).toBe(1)
+  })
+
+  it('WS 升级上游连接失败时退避重试后成功', async () => {
+    const setup = await setupGateway((_req, res) => {
+      res.writeHead(200)
+      res.end('ok')
+    }, { upgradeFailures: 1 })
+    const raw = await openRaw(setup.gatewayPort)
+    closers.push(async () => { raw.socket.destroy() })
+    raw.socket.write([
+      'GET /api/remote.mux HTTP/1.1',
+      `Host: ${setup.host}`,
+      'X-Th-Node: mini',
+      'Connection: Upgrade',
+      'Upgrade: websocket',
+      'Sec-WebSocket-Version: 13',
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+      `Origin: https://${setup.host}`,
+      '',
+      '',
+    ].join('\r\n'))
+    await raw.waitFor('101 Switching Protocols')
+    expect(setup.upstream.upgrades).toHaveLength(2)
+  })
+
+  it('isReachable 拒绝时记录 online/tunnelUp 日志', async () => {
+    const logs: string[] = []
+    const spy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: unknown) => {
+      logs.push(String(chunk))
+      return true
+    }) as typeof process.stderr.write)
+    try {
+      const upstream = await startNode((_req, res) => { res.writeHead(200); res.end('ok') })
+      closers.push(upstream.close)
+      const center = await startCenter(upstream.port, undefined, {
+        webMode: 'port',
+        gatewayListen: '127.0.0.1:0',
+        gatewayPortOffset: OFFSET,
+        portBase: upstream.port > 1 ? upstream.port - 1 : 1,
+        portSpan: 2,
+      })
+      closers.push(center.close)
+      const listenPort = await registerNode(center.port, { nodeId: 'mini', heartbeat: false })
+      const gatewayPort = center.gatewayPort!
+      const reply = await call(gatewayPort, 'GET', '/offline', {
+        host: `${PUBLIC_HOST}:${listenPort + OFFSET}`,
+        'x-th-node': 'mini',
+      })
+      expect(reply.status).toBe(502)
+      const joined = logs.join('')
+      expect(joined).toContain('gateway node mini: rejected unreachable GET /offline')
+      expect(joined).toContain('online=false')
+      expect(joined).toContain('tunnelUp=false')
+    } finally {
+      spy.mockRestore()
+    }
   })
 })
