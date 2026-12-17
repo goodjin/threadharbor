@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
-import { CENTRAL_NODES_PATH, CENTRAL_SWITCH_PATH, HostRow } from '../src/sidebar-fork/HostRow.tsx'
+import { CENTRAL_NODES_PATH, CENTRAL_SWITCH_PATH, CENTRAL_TITLE_PATH, HostRow } from '../src/sidebar-fork/HostRow.tsx'
 import type { HostRowProps } from '../src/sidebar-fork/HostRow.tsx'
 import { SYNC_API } from '../src/sidebar-fork/sync-api.ts'
 import { zh } from '../src/locales.ts'
@@ -552,5 +552,165 @@ describe('门禁竞态：overview 未返回或节点状态未知时不得跳过�
       document.body.innerHTML = ''
       window.history.replaceState({}, '', '/')
     }
+  })
+})
+
+
+describe('本机占位行的同步按钮按同机节点（localTarget）计算', () => {
+  const OBSERVER_NODES = {
+    pageNodeId: 'desktop',
+    selfMachineId: 'm1',
+    webMode: 'port',
+    centralBaseUrl: 'https://center.example',
+    nodes: [
+      { nodeId: 'bridge1', title: 'good-m5', online: true, tunnelUp: true, lastHeartbeatAt: 1, machineId: 'm1', webPort: 8443 },
+      { nodeId: 'macmini', title: 'macmini', online: true, tunnelUp: true, lastHeartbeatAt: 2, machineId: 'm2', webPort: 8443 },
+    ],
+  }
+
+  function observerOverview(bridge: Record<string, unknown> = {}, macmini: Record<string, unknown> = {}) {
+    return {
+      machineId: 'm1',
+      enabled: true,
+      snapshotRoot: '/home/u/.dsh/threadharbor',
+      nodes: {
+        bridge1: nodeSync(bridge),
+        macmini: nodeSync(macmini),
+      },
+    }
+  }
+
+  function observerHandler(options: { overview?: () => unknown; queryNodes?: unknown } = {}): Handler {
+    let grant = 0
+    return (url, init) => {
+      if (url === CENTRAL_NODES_PATH) return reply(options.queryNodes ?? OBSERVER_NODES)
+      if (url === CENTRAL_TITLE_PATH) return reply({ title: 'good-m5' })
+      if (url === SYNC_API.overview) return reply(options.overview?.() ?? observerOverview())
+      if (url.startsWith(SYNC_API.workspaces)) return reply({ workspaces: [] })
+      if (url === CENTRAL_SWITCH_PATH) {
+        const { nodeId } = JSON.parse(String(init?.body)) as { nodeId: string }
+        return reply({ url: `https://center.example:8443/?switch=${nodeId}-${++grant}` })
+      }
+      throw new Error(`unexpected url ${url}`)
+    }
+  }
+
+  it('本机占位行有同机节点目标：按钮用 bridge1 的已同步状态，点行仍直接打开 bridge1，面板目标是 bridge1', async () => {
+    vi.useFakeTimers()
+    const { container, root, calls } = await mount({
+      handler: observerHandler({
+        overview: () => observerOverview({ frontend: { ...idleScope, state: 'ready', finishedAt: 1000 } }),
+      }),
+    })
+    await expand(container)
+    // 同机 bridge1 被去重隐藏，列表是本机占位行 + macmini。
+    expect(container.querySelectorAll('[data-host-row]')).toHaveLength(2)
+    expect(text(container.querySelector('[data-host-row="desktop"]'))).toContain('本机 · good-m5')
+    expect(container.querySelector('[data-host-row="bridge1"]')).toBeNull()
+
+    const localButton = syncButton(container, 'desktop')
+    expect(localButton.dataset['syncTarget']).toBe('bridge1')
+    expect(localButton.dataset['syncState']).toBe('synced')
+    expect(text(localButton)).toContain(t('sync.state.synced'))
+    expect(localButton.getAttribute('aria-label')).toBe(t('sync.state.aria', { state: t('sync.state.synced') }))
+
+    // 点本机行：仍打开同机节点 bridge1，已 ready 不弹门禁（门禁逻辑不变）。
+    click(container, '[data-host-row="desktop"]')
+    await flush()
+    expect(gate(container)).toBeNull()
+    expect(switches(calls)).toHaveLength(1)
+    expect(JSON.parse(String(switches(calls)[0]?.init?.body))).toEqual({ nodeId: 'bridge1' })
+    expect(document.querySelector('iframe')?.getAttribute('src')).toContain('switch=bridge1-1')
+    await unmount(root)
+    document.body.innerHTML = ''
+    window.history.replaceState({}, '', '/')
+
+    // 面板目标也是 bridge1（本机行点同步按钮不触发切换）。
+    const second = await mount({
+      handler: observerHandler({
+        overview: () => observerOverview({ frontend: { ...idleScope, state: 'ready', finishedAt: 1000 } }),
+      }),
+    })
+    await expand(second.container)
+    click(second.container, '[data-sync-button="desktop"]')
+    await flush()
+    expect(switches(second.calls)).toHaveLength(0)
+    const panel = second.container.querySelector<HTMLElement>('[data-sync-panel="bridge1"]')
+    expect(panel).not.toBeNull()
+    expect(text(panel)).toContain(t('sync.panel.title', { title: 'good-m5' }))
+    expect(second.calls.some(call => call.url.includes(`${SYNC_API.workspaces}?nodeId=bridge1`))).toBe(true)
+    expect(syncButton(second.container, 'desktop').getAttribute('aria-pressed')).toBe('true')
+    await unmount(second.root)
+  })
+
+  it('本机占位行目标未预热：按钮显示同步，点行仍弹目标节点的门禁；点同步按钮打开目标面板', async () => {
+    vi.useFakeTimers()
+    const { container, root, calls } = await mount({ handler: observerHandler() })
+    await expand(container)
+    const localButton = syncButton(container, 'desktop')
+    expect(localButton.dataset['syncTarget']).toBe('bridge1')
+    expect(localButton.dataset['syncState']).toBe('idle')
+    expect(text(localButton)).toContain(t('sync.state.idle'))
+
+    click(container, '[data-host-row="desktop"]')
+    await flush()
+    expect(switches(calls)).toHaveLength(0)
+    expect(gate(container)?.getAttribute('data-sync-gate')).toBe('bridge1')
+    expect(text(gate(container))).toContain(t('sync.gate.message', { title: 'good-m5' }))
+    expect(gateButton(container, t('sync.gate.start'))).toBeDefined()
+    expect(gateButton(container, t('sync.gate.stillOpen'))).toBeDefined()
+    act(() => { gateButton(container, t('sync.gate.cancel')).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
+
+    click(container, '[data-sync-button="desktop"]')
+    await flush()
+    expect(switches(calls)).toHaveLength(0)
+    expect(container.querySelector('[data-sync-panel="bridge1"]')).not.toBeNull()
+    await unmount(root)
+  })
+
+  it('本机占位行目标失败：按钮用目标节点的失败状态（可点开面板），不误报不适用', async () => {
+    vi.useFakeTimers()
+    const { container, root } = await mount({
+      handler: observerHandler({
+        overview: () => observerOverview({ frontend: { ...idleScope, state: 'failed', error: 'node offline' } }),
+      }),
+    })
+    await expand(container)
+    const localButton = syncButton(container, 'desktop')
+    expect(localButton.dataset['syncTarget']).toBe('bridge1')
+    expect(localButton.dataset['syncState']).toBe('failed')
+    expect(text(localButton)).toContain(t('sync.state.failed'))
+    await unmount(root)
+  })
+
+  it('本机占位行没有同机节点目标：才降级显示不适用', async () => {
+    vi.useFakeTimers()
+    const queryNodes = {
+      pageNodeId: 'desktop',
+      selfMachineId: 'no-such-machine',
+      webMode: 'port',
+      centralBaseUrl: 'https://center.example',
+      nodes: [
+        { nodeId: 'macmini', title: 'macmini', online: true, tunnelUp: true, lastHeartbeatAt: 2, machineId: 'm2', webPort: 8443 },
+      ],
+    }
+    const { container, root } = await mount({
+      handler: observerHandler({
+        queryNodes,
+        overview: () => ({
+          machineId: 'm1', enabled: true, snapshotRoot: '/snap',
+          nodes: { macmini: nodeSync({ frontend: { ...idleScope, state: 'ready', finishedAt: 1 } }) },
+        }),
+      }),
+    })
+    await expand(container)
+    const localButton = syncButton(container, 'desktop')
+    expect(localButton.dataset['syncTarget']).toBe('desktop')
+    expect(localButton.dataset['syncState']).toBe('unsupported')
+    expect(text(localButton)).toContain(t('sync.state.unsupported'))
+    // macmini 行仍是自己的已同步状态。
+    expect(syncButton(container, 'macmini').dataset['syncState']).toBe('synced')
+    await unmount(root)
   })
 })

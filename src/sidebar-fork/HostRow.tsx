@@ -342,6 +342,10 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
   const localTarget = localId !== undefined && !localListed
     ? (sameMachineNodes.find(node => node.online) ?? sameMachineNodes[0])
     : undefined
+  // 本机占位行（online === null 的那行）点行实际打开同机节点；同步按钮/面板
+  // 也按这个目标节点的状态算，没有同机目标才降级为不适用。
+  const syncTargetOf = (node: HostNode): HostNode =>
+    node.online === null && localTarget !== undefined ? localTarget : node
   const visibleNodes: readonly HostNode[] | undefined = nodes === undefined
     ? undefined
     : nodes.filter(node => !(
@@ -643,9 +647,10 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
             const isCurrent = node.nodeId === currentId
             const offline = node.online === false
             const tunnelDown = node.online === true && !node.tunnelUp
-            const nodeSync = overview?.nodes[node.nodeId]
-            const applicable = isLocal && node.online === true && node.tunnelUp
-              && p1Applicable(webMode, node.online, node.tunnelUp, overview, nodeSync)
+            const syncNode = syncTargetOf(node)
+            const nodeSync = overview?.nodes[syncNode.nodeId]
+            const applicable = isLocal && syncNode.online === true && syncNode.tunnelUp
+              && p1Applicable(webMode, syncNode.online, syncNode.tunnelUp, overview, nodeSync)
             const syncView = syncButtonView(applicable, nodeSync)
             const syncLabel = t(syncView.labelKey, { percent: syncView.percent })
             return (
@@ -683,6 +688,7 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
                     type="button"
                     className={css.syncButton}
                     data-sync-button={node.nodeId}
+                    data-sync-target={syncNode.nodeId}
                     data-sync-state={syncView.kind}
                     aria-label={t('sync.state.aria', { state: syncLabel })}
                     aria-pressed={panelNode === node.nodeId}
@@ -718,8 +724,9 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
       )}
 
       {panelNode !== undefined && (() => {
-        const node = nodes?.find(row => row.nodeId === panelNode) ?? rows.find(row => row.nodeId === panelNode)
-        if (node === undefined) return null
+        const rowNode = nodes?.find(row => row.nodeId === panelNode) ?? rows.find(row => row.nodeId === panelNode)
+        if (rowNode === undefined) return null
+        const node = syncTargetOf(rowNode)
         return (
           <SyncPanel
             key={panelNode}
