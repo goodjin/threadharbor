@@ -131,10 +131,13 @@ describe('registerForkSidebar（同名槽与七个洞）', () => {
 })
 
 describe('面板行与开关', () => {
-  it('sidebar.panellist 的条目按 order 排序、label 读 thunk，变更时刷新', () => {
+  it('移到右侧边栏的四个面板行不再进左栏，其余行按 order 排序照旧', () => {
     let entries: readonly ForkSlotEntry[] = [
       { options: { id: 'plugins', order: 20, label: '插件' } },
-      { options: { id: 'threadharbor-rollup', order: 100, label: () => '各主机' } },
+      { options: { id: 'other-panel', order: 50, label: () => '别的面板' } },
+      { options: { id: 'schedules', order: 10, label: '定时任务' } },
+      { options: { id: 'dsh-context', order: 30, label: '上下文洞察' } },
+      { options: { id: 'threadharbor-pairing', order: 40, label: '手机配对' } },
     ]
     const listeners = new Set<() => void>()
     const { slots, registrations } = makeSlots()
@@ -148,13 +151,14 @@ describe('面板行与开关', () => {
       hooks: { panels: { getSnapshot(): readonly { id: string; order: number; label: string }[] } }
     }) | undefined
     const hooks = inject?.()?.hooks
+    // 四个入口搬去了右侧边栏，左栏只剩没被搬走的那一行。
     expect(hooks?.panels.getSnapshot()).toEqual([
-      { id: 'plugins', order: 20, label: '插件' },
-      { id: 'threadharbor-rollup', order: 100, label: '各主机' },
+      { id: 'other-panel', order: 50, label: '别的面板' },
     ])
     entries = [{ options: { id: 'schedules', order: 10, label: '定时任务' } }]
     for (const listener of listeners) listener()
-    expect(hooks?.panels.getSnapshot()).toEqual([{ id: 'schedules', order: 10, label: '定时任务' }])
+    // 搬走的那一行即便排序最前也不进左栏：左栏不留空面板区。
+    expect(hooks?.panels.getSnapshot()).toEqual([])
   })
 
   it('开关默认开；只有显式 off 才不注册', () => {

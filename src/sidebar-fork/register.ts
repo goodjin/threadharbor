@@ -1,7 +1,7 @@
 /**
  * Puts the forked sidebar shell (`ForkSidebar`) and the window-chrome controls
  * (`ForkLeading`) into the slots the official `ui-sidebar` row claims, under the
- * same names — `sidebar` with its seven holes, and `shell.leading`.
+ * same names — `sidebar` with its nine holes, and `shell.leading`.
  *
  * Why registration lives here rather than inside the copied component: the
  * component must stay a copy (design doc §7.3/§14.5 — re-copy and re-apply the
@@ -15,10 +15,9 @@
  * back. Both steps are needed — leaving this registration in place while
  * re-enabling the official row is a duplicate `sidebar` and fails at boot.
  *
- * Everything the shell renders inside its holes stays the official occupants':
- * `brand.mark` / `brand.name` / `toggle.badge` / `panellist` / `workspaces` /
- * `settings` / `footer.action`. The fork declares the holes and hands them the
- * same owner props upstream hands them; it draws no stand-in of its own.
+ * The shell keeps the official hole declarations and render positions. The
+ * brand and New Session occupants are intentionally not rendered; the four
+ * full-page panel entries are filtered out and exposed from the right sidebar.
  */
 import { NAMESPACE } from '../locales.ts'
 import { ForkLeading } from './ForkLeading.tsx'
@@ -30,13 +29,6 @@ import { ForkSidebar } from './ForkSidebar.tsx'
  */
 export const SIDEBAR_FORK_STORAGE_KEY = 'threadharbor.sidebarFork'
 
-/**
- * The seven holes the official `sidebar` registration declares
- * (`ui-sidebar/src/client/index.ts:79-87`, v0.2.0-rc.2). Names AND kinds are
- * part of the contract: an occupant registering into a hole that is not
- * declared here lands nowhere, and a list declared `single` (or vice versa)
- * makes the shell's `renderSlot` calls dispatch the wrong way.
- */
 /**
  * Upstream's hook wiring for the section slots (`ui-sidebar` v0.2.2-rc.5).
  * The workspaces section asks for `sectionScroller`; with no `inject` it mounts
@@ -51,6 +43,11 @@ const SIDEBAR_SECTION_INJECT = {
   },
 } as const
 
+/**
+ * The nine holes the official `sidebar` registration declares. Names AND kinds
+ * are part of the contract: occupants registering into an undeclared hole land
+ * nowhere, and the wrong kind dispatches `renderSlot` incorrectly.
+ */
 export const SIDEBAR_FORK_CHILDREN = {
   'sidebar.brand.mark': { kind: 'single', scope: 'root' },
   'sidebar.brand.name': { kind: 'single', scope: 'root' },
@@ -62,6 +59,14 @@ export const SIDEBAR_FORK_CHILDREN = {
   'sidebar.footer.action': { kind: 'list', scope: 'root' },
   'sidebar.session.action': { kind: 'hoc', scope: 'root' },
 } as const
+
+/** Full-page panels moved from the left column to right-sidebar guide entries. */
+export const RIGHT_SIDEBAR_PANEL_IDS = new Set([
+  'plugins',
+  'schedules',
+  'dsh-context',
+  'threadharbor-pairing',
+])
 
 /** One global panel list entry as the slot core hands it back. */
 export type ForkSlotEntry = {
@@ -175,7 +180,7 @@ function resolveLabel(label: unknown): string | undefined {
 const registeredHosts = new WeakSet<ForkSlotHost>()
 
 /**
- * Register the fork's `sidebar` (with its seven holes) and `shell.leading`.
+ * Register the fork's `sidebar` (with its nine holes) and `shell.leading`.
  *
  * The inject callbacks are upstream's: New Session rides the workspace
  * service's shared action, the toggle goes through the layout service, panel
@@ -183,7 +188,7 @@ const registeredHosts = new WeakSet<ForkSlotHost>()
  * call), and the panel list/shortcut rows arrive as the framework's selector
  * hooks. The shell itself receives the wide flag and the expand request it
  * hands to `sidebar.workspaces`, so the official workspace browser keeps
- * working in the narrow rail.
+ * working while expanded.
  * @param slots - the page's slot registry face.
  * @param face - the services and slot reads the callbacks and hooks use.
  * @returns the registration outcome and a disposer that unregisters both seats.
@@ -195,8 +200,7 @@ export function registerForkSidebar(slots: ForkSlotHost, face: ForkSidebarFace):
 
   const panels = snapshotStore<readonly ForkPanelMetadata[]>([])
   // No shortcuts service means no key hints, not a broken column: the shell
-  // renders when `newShortcut` is undefined, so an empty catalog degrades
-  // exactly that far.
+  // renders without key hints, so an empty catalog degrades exactly that far.
   const noShortcuts = snapshotStore<readonly ForkShortcutRow[]>([])
   const shortcuts = face.shortcutCatalog ?? noShortcuts
 
@@ -204,7 +208,8 @@ export function registerForkSidebar(slots: ForkSlotHost, face: ForkSidebarFace):
     const next = face.panellist.entries().map(({ options }) => {
       const id = typeof options.id === 'string' ? options.id : ''
       return { id, order: options.order ?? 0, label: resolveLabel(options.label) ?? id }
-    }).filter(row => row.id !== '').sort((left, right) => left.order - right.order)
+    }).filter(row => row.id !== '' && !RIGHT_SIDEBAR_PANEL_IDS.has(row.id))
+      .sort((left, right) => left.order - right.order)
     const previous = panels.getSnapshot()
     if (previous.length === next.length && previous.every((panel, index) => {
       const candidate = next[index]!
@@ -254,7 +259,7 @@ export function registerForkSidebar(slots: ForkSlotHost, face: ForkSidebarFace):
   // the first paint already has the rows (upstream calls syncPanels last too).
   syncPanels()
 
-  face.log?.('sidebar fork: registered sidebar (7 holes) and shell.leading')
+  face.log?.('sidebar fork: registered sidebar (9 holes) and shell.leading')
   return {
     registered: true,
     dispose: () => { for (const dispose of disposers.reverse()) dispose() },

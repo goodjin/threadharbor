@@ -64,7 +64,9 @@ ThreadHarbor 是 DeepSeek Harness 的独立 Web 插件，把外部 agent 接进 
 - 切换过程看得见：面板整个换掉，所以切换一开始就在窗口顶部挂一条进度（准备 → 读新会话的历史 → 就绪），同时先把新会话的首屏读出来，读完才跳过去，跳过去时内容已经在屏幕上。首屏读不出来或迟迟不来都不卡住跳转，最多等 4 秒。历史长不长都只取首屏（DSH 自带的分页，约 50 条消息起），更早的用「加载更早」按页取。
 - 主机侧的 agent 探测（发一条真实小任务看是否回应）与重启已实现，但目前没有界面入口。
 - 云主机中转通道（核对时间 2026-10-16，2026-11-02 起独立出仓）：[goodjin/dsh-mobile-relay](https://github.com/goodjin/dsh-mobile-relay)（`@goodjin2/dsh-mobile-relay`）让手机只经公网 HTTPS 连一台云主机、不装 Tailscale，即可切换多台机器——数据面是 SSH 本地隧道，tailnet 只做在线发现。手机页（原 mobile-entry）随中转一并出仓。需要中转的 profile 单独安装挂载，本仓库不再分发。
-- 手机直连（核对时间 2026-10-22）：手机装 Tailscale，扫桌面端「手机配对」面板的二维码，打开的是该机的**完整 DSH 界面**（配对网址由 `/threadharbor/federation/pair-url` 生成，带进程令牌）。面板里的「手机访问地址」保存这台机器的对外源（`dsh.host.accessOrigin`），保存即生效；地址是 loopback 时面板会提示手机进不来。手机宽度下侧栏变抽屉、主机列表隐去 IP 列；从主机面板或远端页顶部的切换器可整页切到其余已登记主机。主机之间由 `threadharbor-federation-sync` 互推「自己 + 登记簿」与令牌入口，对端只补缺失、不改本机事实。可达性由 `tailscale serve --bg` 提供，dsh 启动须带 `--trusted-host`；`scripts/mobile-setup.sh <dsh端口>` 一键完成发布并打印步骤，详见 [docs/mobile-client.zh.md](docs/mobile-client.zh.md)。云主机中转那条精简手机页通道见上一条。
+- 手机直连（核对时间 2026-10-22）：手机装 Tailscale，扫桌面端右侧边栏「手机配对」面板的二维码，打开的是该机的**完整 DSH 界面**（配对网址由 `/threadharbor/federation/pair-url` 生成，带进程令牌）。面板里的「手机访问地址」保存这台机器的对外源（`dsh.host.accessOrigin`），保存即生效；地址是 loopback 时面板会提示手机进不来。手机宽度下侧栏变抽屉、主机列表隐去 IP 列；从主机面板或远端页顶部的切换器可整页切到其余已登记主机。主机之间由 `threadharbor-federation-sync` 互推「自己 + 登记簿」与令牌入口，对端只补缺失、不改本机事实。可达性由 `tailscale serve --bg` 提供，dsh 启动须带 `--trusted-host`；`scripts/mobile-setup.sh <dsh端口>` 一键完成发布并打印步骤，详见 [docs/mobile-client.zh.md](docs/mobile-client.zh.md)。云主机中转那条精简手机页通道见上一条。
+- 左侧整列只留主机与工作区（2026-12-18）：顶部品牌行（鱼标/品牌名/版本号）与「新会话」长条按钮、窄轨里的新会话图标都去掉了——展开态第一行是「多主机管理」，收起/展开按钮留着（macOS 在顶部条右侧，其它平台在主机行右侧），折叠成 56px 窄轨时只剩展开按钮。新建会话照旧走快捷键与工作区列表里的入口。左栏也不再列「手机配对」「插件」「自动化任务」「上下文洞察」这四行。
+- 上面那四个入口搬到了右侧边栏（2026-12-18）：会话右侧那条标签列的引导页里多了四个入口胶囊，与文件/浏览器/终端/上下文并列。「手机配对」点开后在右侧边栏里画出二维码面板；「上下文洞察」「插件」「自动化任务」点开后在右侧主内容区打开对应整页（各自由它自己的插件绘制，官方包与 dsh-context 包零改动）。
 - 同一窗口管理多台主机（核对时间 2026-10-18）：左侧树列出本机和其他已登记主机的项目与会话。点其他主机，主区通过本机网关打开那台机器自己的 DSH 界面，浏览器调的还是那套接口，只是地址换成了登记簿里的那台；审批、流式、模型选择和上传都在这个界面里。会话仍跑在那台主机上。登录 cookie 留在本机网关，不写进浏览器。
 - 原生 dsh preset 的行为不受影响：组合行只认得自己 presetId 下的会话，其余一律不接管。
 - 会话区 Markdown 里的 Mermaid 图（核对时间 2026-10-30）：助手回复与 `.md` 阅读卡片中的 mermaid 代码块会画成图，预览头可在「图表 / 源码」间切换（切到源码仍是原来的代码块，复制按钮照常复制源码）。Mermaid 运行时由本机 `/threadharbor/mermaid.js` 按需提供——第一次遇到图才加载，客户端包不内联 3.5 MB；同一登录准入，ETag/304 缓存；网关下的页面按 `<base href>` 从网关取。
@@ -155,7 +157,7 @@ cd ~/github/dsh-plugins/dsh-acp-agent && THREADHARBOR_LIVE_ACP=1 npx vitest run 
 
 ```text
 packages/dsh-host-federation/  跨主机汇总的库与宿主插件：主机身份、设置存储、Tailscale 桥、SSH 部署、同源网关
-src/client/                   浏览器联邦 UI（主机面板、跨机侧栏、手机配对、SSH 部署界面），由 dsh.client 角色构建
+src/client/                   浏览器联邦 UI（主机面板、跨机侧栏、右侧边栏的四个入口、手机配对、SSH 部署界面），由 dsh.client 角色构建
 tests-client/                 浏览器联邦 UI 的测试
 tests/wiring.spec.ts          「代码对」与「代码跑得到」分开检查；到不了的模块登记在 KNOWN_UNWIRED
 cordis.patch.yml              安装到 DSH Web profile 的标准 bundle patch（多主机宿主插件 + 浏览器 UI）

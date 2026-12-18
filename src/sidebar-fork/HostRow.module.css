@@ -8,11 +8,19 @@
   flex: none;
 }
 
+.triggerRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .trigger {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   height: 40px;
   margin: 0 0 2px;
   padding: 0 8px;

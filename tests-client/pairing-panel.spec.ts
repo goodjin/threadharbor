@@ -12,7 +12,8 @@ import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import {
-  PAIRING_PANEL_ID,
+  PAIRING_TAB_ID,
+  PAIRING_TAB_KIND,
   PAIR_URL_PATH,
   PairingPanel,
   createPairingStore,
@@ -21,6 +22,8 @@ import {
   startPairingSurface,
 } from '../src/pairing-panel.ts'
 import type { PairingAccessOrigin, PairingOriginPort, PairingSlotHost, PairingStore, PairUrlOutcome } from '../src/pairing-panel.ts'
+import type { SidebarRightTabDefinition } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type { RightSidebarTabRegistry } from '../src/right-sidebar-entries.tsx'
 import { zh } from '../src/locales.ts'
 import type { ClientLocaleKey } from '../src/locales.ts'
 
@@ -64,7 +67,7 @@ async function untilLanded(store: PairingStore): Promise<void> {
   expect(store.getSnapshot().kind).not.toBe('loading')
 }
 
-/** 宿主侧栏的槽位声明，照 panel-mount.spec 的次序种好。 */
+/** 宿主侧栏与右侧边栏的槽位声明，照 panel-mount.spec 的次序种好。 */
 function seedShell(core: SlotCore): void {
   core.register(
     {
@@ -72,6 +75,7 @@ function seedShell(core: SlotCore): void {
       children: {
         main: { kind: 'keyed', scope: 'root' },
         sidebar: { kind: 'single', scope: 'root' },
+        rightbar: { kind: 'single', scope: 'root' },
       },
       inject: () => null,
     },
@@ -81,6 +85,37 @@ function seedShell(core: SlotCore): void {
     { name: 'sidebar', children: { 'sidebar.panellist': { kind: 'list', scope: 'root' }, 'sidebar.workspaces': { kind: 'single', scope: 'root' }, 'settings.section': { kind: 'list', scope: 'root' } } },
     () => createElement('div'),
   )
+  // 右侧边栏的面板座位声明键控槽，面板体注册进它（键 = 标签类型的 id）。
+  core.register(
+    { name: 'rightbar', children: { 'rightbar.session': { kind: 'single', scope: 'session' } }, inject: () => null },
+    () => createElement('div'),
+  )
+  core.register(
+    { name: 'rightbar.session', children: { 'sidebar.right.pane.tab': { kind: 'keyed', scope: 'session' } }, inject: () => null },
+    () => createElement('div'),
+  )
+}
+
+/**
+ * 假的标签类型注册表：记下注册进来的定义，dispose 时把它抹掉。
+ */
+function fakeTabs(): {
+  tabs: RightSidebarTabRegistry
+  definitions: SidebarRightTabDefinition[]
+} {
+  const definitions: SidebarRightTabDefinition[] = []
+  return {
+    definitions,
+    tabs: {
+      register: (definition: SidebarRightTabDefinition) => {
+        definitions.push(definition)
+        return () => {
+          const at = definitions.indexOf(definition)
+          if (at >= 0) definitions.splice(at, 1)
+        }
+      },
+    },
+  }
 }
 
 /** 真核心上的注册面：声明齐了立即执行，登记的清理照槽位宿主的约定返回。 */
@@ -104,21 +139,24 @@ async function surfaceWith(
   qrCalls: string[]
   logs: string[]
   core: SlotCore
+  definitions: SidebarRightTabDefinition[]
 }> {
   const { fetchLike, paths } = fakeFetch(response)
   const qrCalls: string[] = []
   const logs: string[] = []
   const core = new SlotCore()
   seedShell(core)
+  const registry = fakeTabs()
   const surface = startPairingSurface({
     slots: slotHost(core),
+    tabs: registry.tabs,
     label: () => zhT('pairing.label'),
     requestPairUrl: () => requestPairUrl(fetchLike),
     ...(options.renderQr === undefined ? {} : { renderQr: async (text: string) => { qrCalls.push(text); return options.renderQr!(text) } }),
     log: message => { logs.push(message) },
   })
   await untilLanded(surface.store)
-  return { surface, paths, qrCalls, logs, core }
+  return { surface, paths, qrCalls, logs, core, definitions: registry.definitions }
 }
 
 describe('pair-url 的同源取回', () => {
@@ -294,6 +332,7 @@ describe('编辑区与重新取回', () => {
     const origin: PairingAccessOrigin = { load: async () => 'http://192.168.1.20:3080', save: async () => {} }
     const surface = startPairingSurface({
       slots: host,
+      tabs: fakeTabs().tabs,
       label: () => zhT('pairing.label'),
       requestPairUrl: async () => ({ ok: true, url: PAIR_URL }),
       renderQr: async () => FAKE_QR,
@@ -323,6 +362,7 @@ describe('编辑区与重新取回', () => {
     let calls = 0
     const surface = startPairingSurface({
       slots: slotHost(core),
+      tabs: fakeTabs().tabs,
       label: () => zhT('pairing.label'),
       requestPairUrl: async () => {
         const url = urls[Math.min(calls, urls.length - 1)]!
@@ -351,7 +391,7 @@ describe('默认装配走真件', () => {
     try {
       const core = new SlotCore()
       seedShell(core)
-      const surface = startPairingSurface({ slots: slotHost(core), label: () => zhT('pairing.label'), renderQr: async () => FAKE_QR })
+      const surface = startPairingSurface({ slots: slotHost(core), tabs: fakeTabs().tabs, label: () => zhT('pairing.label'), renderQr: async () => FAKE_QR })
       await untilLanded(surface.store)
       expect(calls).toEqual(['/threadharbor/federation/pair-url'])
       expect(surface.store.getSnapshot()).toMatchObject({ kind: 'ready', url: PAIR_URL })
@@ -390,20 +430,26 @@ describe('令牌不外泄', () => {
   })
 })
 
-describe('挂载在既有侧栏 section 注册面上', () => {
-  it('手机配对进 main（threadharbor-pairing），侧栏行进 sidebar.panellist', async () => {
+describe('挂载在右侧边栏的注册面上', () => {
+  it('面板体进键控槽 sidebar.right.pane.tab，键就是标签类型的 id', async () => {
     const { surface, core } = await surfaceWith({ status: 200, body: { url: PAIR_URL } })
-    expect(core.entriesOfSlot('main').some(entry => entry.options.key === PAIRING_PANEL_ID)).toBe(true)
-    expect(core.entriesOfSlot('sidebar.panellist').some(entry => entry.options.id === PAIRING_PANEL_ID)).toBe(true)
+    expect(core.entriesOfSlot('sidebar.right.pane.tab').some(entry => entry.options.key === PAIRING_TAB_ID)).toBe(true)
     surface.dispose()
   })
 
-  it('侧栏行的标签跟着词典走', async () => {
+  it('左栏行与 main 整页都不再注册', async () => {
     const { surface, core } = await surfaceWith({ status: 200, body: { url: PAIR_URL } })
-    const row = core.entriesOfSlot('sidebar.panellist').find(entry => entry.options.id === PAIRING_PANEL_ID)
-    const label = row?.options.label
-    expect(typeof label).toBe('function')
-    expect((label as () => string)()).toBe('手机配对')
+    expect(core.entriesOfSlot('main').some(entry => entry.options.key === PAIRING_TAB_ID)).toBe(false)
+    expect(core.entriesOfSlot('sidebar.panellist').some(entry => entry.options.id === PAIRING_TAB_ID)).toBe(false)
+    surface.dispose()
+  })
+
+  it('标签类型带一条引导页胶囊，标题跟着词典走', async () => {
+    const { surface, definitions } = await surfaceWith({ status: 200, body: { url: PAIR_URL } })
+    const definition = definitions.find(entry => entry.id === PAIRING_TAB_ID)
+    expect(definition?.kind).toBe(PAIRING_TAB_KIND)
+    const guide = definition?.guide?.[0]
+    expect(guide?.title()).toBe('手机配对')
     surface.dispose()
   })
 
@@ -424,6 +470,7 @@ describe('挂载在既有侧栏 section 注册面上', () => {
     }
     const surface = startPairingSurface({
       slots: host,
+      tabs: fakeTabs().tabs,
       label: () => zhT('pairing.label'),
       requestPairUrl: async (): Promise<PairUrlOutcome> => ({ ok: false, kind: 'unavailable', detail: 'HTTP 503' }),
     })
@@ -433,10 +480,10 @@ describe('挂载在既有侧栏 section 注册面上', () => {
   })
 
   it('dispose 撤掉两处注册', async () => {
-    const { surface, core } = await surfaceWith({ status: 200, body: { url: PAIR_URL } })
+    const { surface, core, definitions } = await surfaceWith({ status: 200, body: { url: PAIR_URL } })
     surface.dispose()
-    expect(core.entriesOfSlot('main').some(entry => entry.options.key === PAIRING_PANEL_ID)).toBe(false)
-    expect(core.entriesOfSlot('sidebar.panellist').some(entry => entry.options.id === PAIRING_PANEL_ID)).toBe(false)
+    expect(core.entriesOfSlot('sidebar.right.pane.tab').some(entry => entry.options.key === PAIRING_TAB_ID)).toBe(false)
+    expect(definitions.some(entry => entry.id === PAIRING_TAB_ID)).toBe(false)
   })
 
   it('dispose 后才落地的取回不再改状态', async () => {
@@ -445,6 +492,7 @@ describe('挂载在既有侧栏 section 注册面上', () => {
     let deliver: (outcome: PairUrlOutcome) => void = () => {}
     const surface = startPairingSurface({
       slots: slotHost(core),
+      tabs: fakeTabs().tabs,
       label: () => zhT('pairing.label'),
       requestPairUrl: () => new Promise<PairUrlOutcome>(resolve => { deliver = resolve }),
     })

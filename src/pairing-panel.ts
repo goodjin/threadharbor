@@ -1,5 +1,5 @@
 /**
- * 手机配对 section：桌面侧栏上取「手机配对网址」的那块面板。
+ * 手机配对 section：右侧边栏引导页里的「手机配对」入口与它画的那块面板。
  *
  * 数据面只有一条同源 GET（别的客户端端口也是同一个路数：路径字面量 + 裸
  * fetch，同源默认带上的会话 cookie 就是准入凭证）：宿主的 pair-url 接口
@@ -8,10 +8,11 @@
  * 为真说明地址只在本机有效，面板据此提示操作者去改「手机访问地址」。
  * 打不通、应答不成形都落成指引文案，而不是空着或者炸掉。
  *
- * 注册面就是主机面板在用的那一套（client/index.ts 的 registerPanelSlots）：
- * `sidebar.panellist` 出行、`main` 出面板体，一个 id 配一个 key。组件从
- * 注入的 store 读状态（照 switch-progress 的路子），测试里 renderToString
- * 就能断言画面，不需要浏览器。
+ * 注册面是宿主右侧边栏的两段式（2026-12-18 由左栏行改来）：标签类型注册进
+ * `sidebarRightTabs`（带一条引导页胶囊），面板体注册进键控槽
+ * `sidebar.right.pane.tab`，键就是那个类型的 id。组件从注入的 store 读状态
+ * （照 switch-progress 的路子），测试里 renderToString 就能断言画面，不需要
+ * 浏览器。
  */
 
 // qrcode 的包主入口按 Node 解析：它会带上写 PNG 文件的渲染器（require('fs')），
@@ -25,8 +26,15 @@ import { FULL_UI_PAIR_PATH, normalizeAccessOrigin } from '@goodjin2/dsh-host-fed
 // 槽位名拼错了在这里就是编译错误，而不是静默的白页。
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { PropsLocale, PropsRuntime, SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+// Type-only: the right Sidebar declares the seat its tab bodies register
+// into. The import also merges that package's slot map, so a wrong slot name
+// is a compile error rather than a blank column.
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type { PropsLocale, SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+// Type-only: the guide's icon props (square size and a class name).
+import type { IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
 import { NAMESPACE } from './locales.ts'
+import type { RightSidebarTabRegistry } from './right-sidebar-entries.tsx'
 
 /**
  * pair-url 的路径。取的是 federation 那份常量：旧 mobile-entry / 中转的
@@ -36,10 +44,15 @@ import { NAMESPACE } from './locales.ts'
  */
 export const PAIR_URL_PATH = FULL_UI_PAIR_PATH
 
-/** 侧栏行与主面板共用的 id；主机设置节是 threadharbor-hosts，这是第二条。 */
-export const PAIRING_PANEL_ID = 'threadharbor-pairing'
-/** 行序：100 是「各主机」，手机配对跟在它下面。 */
-export const PAIRING_PANEL_ORDER = 101
+/**
+ * 右侧边栏里这个标签类型的注册身份：类型 id、种类，以及面板体注册进
+ * `sidebar.right.pane.tab` 时用的键（两者同一个字符串）。
+ */
+export const PAIRING_TAB_ID = '@goodjin2/dsh-threadharbor/pairing'
+/** 标签种类：右侧边栏用它认「手机配对」这一类标签页。 */
+export const PAIRING_TAB_KIND = 'threadharborPairing'
+/** 引导页胶囊的次序：官方那几个入口在前，本插件的入口跟在其后。 */
+export const PAIRING_GUIDE_ORDER = 100
 
 /**
  * 面板的四个状态：取回中、就绪（二维码 + 网址）、两种指引。就绪态带上
@@ -212,7 +225,9 @@ export type PairingSurface = {
 /** startPairingSurface 的参数：注册面必给，其余都有真件默认。 */
 export type PairingSurfaceParams = {
   slots: PairingSlotHost
-  /** 侧栏行的标签，随活动语言走（entry 里传 `() => t('pairing.label')`）。 */
+  /** 右侧边栏的标签类型注册表：手机配对这一类标签页注册在这里。 */
+  tabs: RightSidebarTabRegistry
+  /** 引导页胶囊的标题，随活动语言走（entry 里传 `() => t('pairing.label')`）。 */
   label: () => string
   /** pair-url 取回；缺省用同源 fetch 打 {@link PAIR_URL_PATH}。 */
   requestPairUrl?: () => Promise<PairUrlOutcome>
@@ -261,19 +276,34 @@ export function startPairingSurface(params: PairingSurfaceParams): PairingSurfac
         reload,
       }
 
-  const disposeMain = params.slots.inject('main', () => params.slots.register(
+  // 面板体从注入面读到的两样东西：那条状态，和（有时才有的）访问地址读写面。
+  const pairingFace = (): PairingPanelFace => {
+    if (originPort === undefined) return { pairing: store }
+    return { pairing: store, accessOrigin: originPort }
+  }
+  // 右侧边栏的两段式：先注册标签类型（引导页胶囊由它而来），再把面板体
+  // 注册进键控槽，键就是那个类型的 id。左栏行与 main 整页都不再注册。
+  const disposeType = params.tabs.register({
+    id: PAIRING_TAB_ID,
+    kind: PAIRING_TAB_KIND,
+    priority: 'extension',
+    title: () => params.label(),
+    guide: [{
+      id: PAIRING_TAB_ID,
+      order: PAIRING_GUIDE_ORDER,
+      title: () => params.label(),
+      icon: PairingGuideIcon,
+    }],
+  })
+  const disposeBody = params.slots.inject('sidebar.right.pane.tab', () => params.slots.register(
     // locale 声明让框架给组件合成 t 座位；store 与访问地址读写面从 inject 递进去。
     {
-      name: 'main',
-      key: PAIRING_PANEL_ID,
+      name: 'sidebar.right.pane.tab',
+      key: PAIRING_TAB_ID,
       locale: NAMESPACE,
-      inject: () => ({ pairing: store, ...(originPort === undefined ? {} : { accessOrigin: originPort }) }),
+      inject: pairingFace,
     },
     PairingPanel,
-  ))
-  const disposeRow = params.slots.inject('sidebar.panellist', () => params.slots.register(
-    { name: 'sidebar.panellist', id: PAIRING_PANEL_ID, order: PAIRING_PANEL_ORDER, label: params.label },
-    PairingIcon,
   ))
 
   const load = async (): Promise<void> => {
@@ -313,17 +343,20 @@ export function startPairingSurface(params: PairingSurfaceParams): PairingSurfac
     reload,
     dispose: () => {
       disposed = true
-      disposeMain()
-      disposeRow()
+      disposeBody()
+      disposeType()
     },
   }
 }
 
-/** 组件的 props：注册注入的 store 与访问地址读写面，加框架合成的 t 座位。 */
-export type PairingPanelProps = {
+/** 面板体从注入面读到的两样东西：状态，和（有时才有的）访问地址读写面。 */
+export type PairingPanelFace = {
   readonly pairing: PairingStore
   readonly accessOrigin?: PairingOriginPort
-} & PropsLocale<typeof NAMESPACE>
+}
+
+/** 组件的 props：注册注入的 store 与访问地址读写面，加框架合成的 t 座位。 */
+export type PairingPanelProps = PairingPanelFace & PropsLocale<typeof NAMESPACE>
 
 const urlStyle: CSSProperties = { wordBreak: 'break-all', userSelect: 'all', margin: '8px 0' }
 const detailStyle: CSSProperties = { opacity: 0.75, fontSize: '0.9em' }
@@ -465,8 +498,8 @@ function PairingOriginEditor(
   )
 }
 
-/** 侧栏行的图形：一台手机，自绘不依赖图标集。 */
-export function PairingIcon(props: PropsRuntime<'sidebar.panellist'>): ReturnType<typeof createElement> {
+/** 引导页胶囊的图形：一台手机，自绘不依赖图标集。 */
+export function PairingGuideIcon(props: IconProps): ReturnType<typeof createElement> {
   return createElement(
     'svg',
     {
@@ -475,7 +508,7 @@ export function PairingIcon(props: PropsRuntime<'sidebar.panellist'>): ReturnTyp
       viewBox: '0 0 16 16',
       fill: 'none',
       'aria-hidden': 'true',
-      style: { opacity: props.active ? 1 : 0.75 },
+      className: props.className,
     },
     createElement('rect', { x: 4.5, y: 1.5, width: 7, height: 13, rx: 1.5, stroke: 'currentColor' }),
     createElement('line', { x1: 7, y1: 12.5, x2: 9, y2: 12.5, stroke: 'currentColor', strokeLinecap: 'round' }),

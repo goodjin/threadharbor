@@ -7,15 +7,16 @@
  * Copied so this plugin can own the `sidebar` column without forking the
  * package: the component name and the stylesheet moved to `ForkSidebar`, and
  * the prop/locale block below was retyped against this repo's own surfaces.
- * Local changes: host row and local/outer/embedded visibility. The
- * seven holes and the way they are rendered must stay identical, or the
- * official occupants (brand mark, badges, panel rows, workspace browser,
- * settings, footer actions) land somewhere else.
+ * Local changes: host row and local/outer/embedded visibility. The nine
+ * official holes stay declared and keep their render positions; the brand and
+ * New Session occupants are intentionally left unrendered, the collapsed rail
+ * renders only the expand toggle, and the remaining panel rows are filtered in
+ * `register.ts` before they reach this shell.
  *
  * Rules for edits in the fork directory (design doc §7.3 / §14.5):
  * - only `import type` from the sidecar package, never its runtime symbols;
  * - no host row or other product logic sewn into this file — that belongs in
- *   its own module, inserted between New Session and the panel rows;
+ *   its own module, inserted between the window controls and the panel rows;
  * - when DSH moves, re-copy from the path named above and re-apply the rename.
  *
  * Collapse is a slide plus crossfade:
@@ -38,7 +39,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createScrollHandoff } from './scroll-handoff.ts'
 import clsx from 'clsx'
 import {
-  FishLogo, IconNewChatOutlineMedium, IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, isDarwinDesktop, ShortcutKeys, Tooltip,
+  IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, isDarwinDesktop, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only, from the sidecar package (0.2.0-rc.2,
@@ -71,21 +72,6 @@ const COLLAPSE_SETTLE_MS = 150
  * edge — on the way to the conversation, or around a portalled menu.
  */
 const SCROLLBAR_LINGER_MS = 2000
-
-/** Format complete-build metadata for the local brand badge. */
-function localBuildVersion(): string | undefined {
-  // Upstream reads `process.env` directly; the browser bundle has no `process`
-  // unless the page defines one, so the whole read is behind a typeof guard
-  // (no build metadata simply falls back to the brand-name text, as upstream
-  // does when the variable is unset).
-  const env: Record<string, string | undefined> | undefined = typeof process === 'undefined' ? undefined : process.env
-  const version = env?.DSH_CLIENT_VERSION
-  if (version === undefined) return undefined
-  const commit = env?.DSH_CLIENT_COMMIT_HASH
-  return version
-    + (commit === undefined ? '' : `-${commit}`)
-    + (env?.DSH_CLIENT_GIT_DIRTY === 'true' ? '-dirty' : '')
-}
 
 type PanelRowProps =
   Pick<SidebarPanelMetadata, 'id' | 'label'>
@@ -140,13 +126,8 @@ export function ForkSidebar({
   const embedded = headerHeight !== undefined
   const [viewing, setViewing] = useState(false)
   const remoteSession = useRef<() => void>(null)
-  const newSession = (): void => {
-    if (viewing) remoteSession.current?.()
-    else startSession()
-  }
   const panels = usePanels(snapshot => snapshot)
   const shortcut = useShortcuts(rows => rows.find(row => row.id === 'sidebar.left.toggle'))
-  const newShortcut = useShortcuts(rows => rows.find(row => row.id === 'session.new'))
   const toggleLabel = collapsed ? t('toggle.open') : t('toggle.collapse')
   // Wide content stays mounted while the collapse animates (fading via
   // .collapsed .wide), unmounts at settle, and remounts right away on expand.
@@ -223,12 +204,8 @@ export function ForkSidebar({
     }
   }, [pointerInside])
 
-  const buildVersion = localBuildVersion()
-
   const darwinDesktop = isDarwinDesktop()
-  // Rail resting state is the whale mark; hovering swaps in the panel icon
-  // (the expand affordance, figma sidebar-hover flow). Expanded it is a plain
-  // panel icon.
+  // Both the macOS titlebar and the collapsed rail use the same expand action.
   const toggle = (
     <Tooltip label={toggleLabel} shortcutKeys={shortcut?.keys} delayMs={500} side={captionTooltipSide}>
       <button
@@ -238,11 +215,6 @@ export function ForkSidebar({
         aria-keyshortcuts={shortcut?.aria}
         onClick={() => { toggleSidebar() }}
       >
-        {!wide && !windowsTitlebar && (
-          <span className={css.railMark} aria-hidden="true">
-            {renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24} /> })}
-          </span>
-        )}
         {/* Rail icons render at 18 (figma rail spec); expanded keeps the glyph-native sizes. */}
         <IconPanelLeftOutlineRegular className={css.panelIcon} size={wide || windowsTitlebar ? 16 : 18} />
         {!wide && renderSlot('sidebar.toggle.badge', {})}
@@ -274,75 +246,33 @@ export function ForkSidebar({
       {/* macOS hiddenInset titlebar: the strip shares the row with the
           traffic lights and keeps the toggle at the sidebar's top-right. */}
       {darwinDesktop && <div className={css.topStrip} data-window-drag>{!viewing && toggle}</div>}
-      <div className={css.logoRow} data-threadharbor-header="" data-window-drag>
-        {/* Expanded, the brand doubles as a New Session shortcut — except on
-            macOS, where it stays part of the logo row's window-drag surface
-            (a button would subtract itself through the global no-drag rule);
-            the collapsed rail's logo is the expand toggle below instead. */}
-        {wide && (() => {
-          const identity = (
-            <span className={css.brandIdentity} aria-hidden="true">
-              <span className={css.brandMark}>
-                {renderSlot('sidebar.brand.mark', { size: 24 }, { fallback: <FishLogo size={24} /> })}
-              </span>
-              <span className={css.brandName}>
-                {renderSlot('sidebar.brand.name', {}, {
-                  fallback: buildVersion === undefined
-                    ? <span className={css.fallbackBrandName}>{t('brand.localBuild')}</span>
-                    : (
-                      <span className={css.localBuildBrand}>
-                        <span className={css.localBuildTitle}>{t('brand.localBuild')}</span>
-                        <span className={css.buildVersion}>{buildVersion}</span>
-                      </span>
-                    ),
-                })}
-              </span>
-            </span>
-          )
-          return darwinDesktop
-            ? <span className={clsx(css.brand, css.wide)}>{identity}</span>
-            : (
-              <button
-                type="button"
-                className={clsx(css.brand, css.wide)}
-                aria-label={t('session.new.label')}
-                aria-keyshortcuts={newShortcut?.aria}
-                onClick={newSession}
-              >
-                {identity}
-              </button>
-            )
-        })()}
-        {!darwinDesktop && !viewing && toggle}
-      </div>
-
-      {/* The label fades before the hover/focus shortcut, including on translucent backgrounds. */}
-      <Tooltip label={t('session.new.label')} shortcutKeys={newShortcut?.keys} delayMs={500} side={captionTooltipSide} disabled={wide}>
-        <button
-          type="button"
-          data-threadharbor-header=""
-          className={css.newSession}
-          aria-label={t('session.new.label')}
-          aria-keyshortcuts={newShortcut?.aria}
-          onClick={newSession}
-        >
-          <span className={css.newSessionLabelMask}><span className={css.newSessionContent}>
-            {wide
-              ? <IconNewChatOutlineMedium size={14} />
-              : <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />}
-            {wide && <span className={clsx(css.newSessionLabel, css.wide)}>{t('session.new')}</span>}
-          </span></span>
-          {wide && newShortcut !== undefined && newShortcut.keys.length > 0 && <span className={css.newSessionShortcut} aria-hidden="true">
-            <ShortcutKeys keys={newShortcut.keys} />
-          </span>}
-        </button>
-      </Tooltip>
+      {!darwinDesktop && !viewing && !wide && <div className={css.toggleRow} data-window-drag>{toggle}</div>}
 
       {/* Host selection stays with the outer page, never inside the frame. */}
-      <HostRow t={t} wide={wide} sessionRef={remoteSession} onViewingChange={setViewing} />
+      <HostRow
+        t={t}
+        wide={wide}
+        sessionRef={remoteSession}
+        onViewingChange={setViewing}
+        trailing={viewing
+          // 看别人的主机时，外层留一个小按钮：让那台机器开新会话。品牌行与
+          // 新会话长条按钮都已按用户要求去掉，这一处是远端新建会话仅剩的入口。
+          ? (
+            <button
+              type="button"
+              data-threadharbor-header=""
+              className={clsx(css.iconButton, css.toggle)}
+              aria-label={t('session.new.label')}
+              onClick={() => { remoteSession.current?.() }}
+            >
+              <IconNewChatOutlineRegular size={16} />
+            </button>
+          )
+          : (!darwinDesktop && wide ? toggle : undefined)}
+      />
       </>}
 
-      {!embedded && !viewing && panels.length > 0 && (
+      {!embedded && !viewing && wide && panels.length > 0 && (
         <nav className={css.panelList} aria-label={t('panels.label')}>
           {panels.map(({ id, label }) => (
             <PanelRow
@@ -358,7 +288,7 @@ export function ForkSidebar({
         </nav>
       )}
 
-      {!viewing && <>
+      {!viewing && wide && <>
       {/* The browsing region fills the column between the controls and the
           foot in both states; its rail icon column rides the same slot. */}
       <div className={css.regionArea}>
@@ -372,7 +302,7 @@ export function ForkSidebar({
         }, { hookContext: sectionHookContext })}
       </div>
 
-      {/* Footer actions stack above Settings in both sidebar widths. */}
+      {/* Footer actions stack above Settings in the expanded sidebar. */}
       <div className={css.footArea}>
         {!embedded && <div className={css.footerActions}>
           {renderSlot('sidebar.footer.action', { wide })}

@@ -14,11 +14,12 @@
  * workspace / session 投影也随之不再从这里读), this host's agent probes,
  * and the host registry whose settings source this panel is. One more
  * session-side surface rides here: a switched-away turn's neutral notice and
- * the automatic jump to the session that took over (handover-card.ts). Beside
- * the hosts panel sits a second sidebar section of the same registration face:
- * 手机配对 (pairing-panel.ts), which fetches the mobile pair-url over the
- * same origin and draws its QR — or the configuration guidance when the host
- * has no mobileOrigin. 配额胶囊已迁至 @goodjin2/dsh-acp-agent（2026-11-02）。
+ * the automatic jump to the session that took over (handover-card.ts).
+ * 手机配对 (pairing-panel.ts) 也从这里起：它 fetch 同源的 pair-url，画出
+ * 二维码——没有 mobileOrigin 时给配置指引。2026-12-18 起它不再占左侧栏的
+ * 行，而是右侧边栏引导页里的一条胶囊；同批还有三个整页入口（上下文洞察、
+ * 插件、自动化任务），都在 right-sidebar-entries.tsx 里注册。
+ * 配额胶囊已迁至 @goodjin2/dsh-acp-agent（2026-11-02）。
  *
  * There is no restart control here, and that is not an omission: a restart
  * ordered from this page must travel through the channel that is hung. The
@@ -66,6 +67,8 @@ import { NAMESPACE, en, fallbackT, zh } from '../locales.ts'
 import type { ClientLocaleKey, RuntimeT } from '../locales.ts'
 import { forkSidebarEnabled, registerForkSidebar } from '../sidebar-fork/register.ts'
 import type { ForkShortcutRow, ForkSidebarFace, ForkSlotEntry, ForkSlotHost, ForkSnapshot } from '../sidebar-fork/register.ts'
+import { registerRightSidebarEntries } from '../right-sidebar-entries.tsx'
+import type { RightSidebarEntrySlots, RightSidebarTabRegistry } from '../right-sidebar-entries.tsx'
 
 /** Required browser services. The remote namespace is the gateway's whole door
  *  to the host: without declaring it here, the context refuses every read of it
@@ -433,48 +436,82 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   // 会话头工具行：会话编号 + 复制按钮（会话作用域槽位，inject 首参即编号）。
   safeRegister('session id bar', () => registerSessionIdBar(seatHost), message => log.warn(message))
 
-  // 手机配对 section：和主机面板同一套侧栏注册面（sidebar.panellist + main），
-  // 数据只有一条同源 GET（pair-url）。带令牌的网址只进面板状态、只画在这台
-  // 已准入会话的屏幕上——log 只收失败原因，一个字都不提网址。
-  // 「手机访问地址」存进同一份机器文档：宿主铸配对网址时优先读它。没有
-  // 设置通道时不给这条编辑区——存了也落不到机器上，宁可不说。
+  // 右侧边栏的四个入口（2026-12-18）：手机配对画在右侧边栏里，另外三个
+  // （上下文洞察、插件、自动化任务）打开主内容区的整页。四个都靠宿主的
+  // 标签类型注册表，所以那一项必须在场才能注册；它不在场时这四个入口整块
+  // 缺席，界面其余部分照旧——这一项不进入口的 inject 名单，免得它缺席时
+  // 整个浏览器半边都起不来。
   const pairingChannel = hostStoreDepsResult.channel
-  let pairing: ReturnType<typeof startPairingSurface> | undefined
-  safeRegister('pairing surface', () => {
-    pairing = startPairingSurface({
-      slots: ctx.slots,
-      label: () => t('pairing.label'),
-      ...(pairingChannel === undefined
-        ? {}
-        : {
-            accessOrigin: {
-              async load() {
-                const doc = await pairingChannel.loadDocument()
-                return doc?.[HOST_ACCESS_ORIGIN_KEY]
+  const startRightSidebar = (tabs: RightSidebarTabRegistry): void => {
+    // 三个整页入口：引导页胶囊 → 右侧边栏里的一次性页面 → 主内容区的整页。
+    safeRegister('right sidebar entries', () => {
+      const layout = readService(ctx, 'layout') as { selectPanel?: (id: string) => void } | undefined
+      const dispose = registerRightSidebarEntries({
+        slots: ctx.slots as unknown as RightSidebarEntrySlots,
+        sidebarRightTabs: tabs,
+        selectPanel: id => { layout?.selectPanel?.(id) },
+        t,
+      })
+      ctx.effect(() => dispose, 'threadharbor: right sidebar entries')
+    }, message => log.warn(message))
+
+    // 手机配对：数据只有一条同源 GET（pair-url）。带令牌的网址只进面板状态、
+    // 只画在这台已准入会话的屏幕上——log 只收失败原因，一个字都不提网址。
+    // 「手机访问地址」存进同一份机器文档：宿主铸配对网址时优先读它。没有
+    // 设置通道时不给这条编辑区——存了也落不到机器上，宁可不说。
+    let pairing: ReturnType<typeof startPairingSurface> | undefined
+    safeRegister('pairing surface', () => {
+      pairing = startPairingSurface({
+        slots: ctx.slots,
+        tabs,
+        label: () => t('pairing.label'),
+        ...(pairingChannel === undefined
+          ? {}
+          : {
+              accessOrigin: {
+                async load() {
+                  const doc = await pairingChannel.loadDocument()
+                  return doc?.[HOST_ACCESS_ORIGIN_KEY]
+                },
+                async save(value: string | undefined) {
+                  const doc = await pairingChannel.loadDocument()
+                  const existing = doc?.[HOST_ACCESS_ORIGIN_KEY]
+                  // 值没变就不写：设置服务的 unset 打在不存在的数据上会报错，
+                  // 而用户这次什么也没改。
+                  if (value === undefined) {
+                    if (existing === undefined) return
+                    await pairingChannel.mutateDocument([{ kind: 'unset', key: HOST_ACCESS_ORIGIN_KEY }])
+                  } else {
+                    if (existing === value) return
+                    await pairingChannel.mutateDocument([{ kind: 'set', key: HOST_ACCESS_ORIGIN_KEY, value }])
+                  }
+                  // 宿主铸配对网址时读这份文档：立刻重读一次，新地址不必等
+                  // 下一轮慢轮询。
+                  hostStore.refresh()
+                },
               },
-              async save(value: string | undefined) {
-                const doc = await pairingChannel.loadDocument()
-                const existing = doc?.[HOST_ACCESS_ORIGIN_KEY]
-                // 值没变就不写：设置服务的 unset 打在不存在的数据上会报错，
-                // 而用户这次什么也没改。
-                if (value === undefined) {
-                  if (existing === undefined) return
-                  await pairingChannel.mutateDocument([{ kind: 'unset', key: HOST_ACCESS_ORIGIN_KEY }])
-                } else {
-                  if (existing === value) return
-                  await pairingChannel.mutateDocument([{ kind: 'set', key: HOST_ACCESS_ORIGIN_KEY, value }])
-                }
-                // 宿主铸配对网址时读这份文档：立刻重读一次，新地址不必等
-                // 下一轮慢轮询。
-                hostStore.refresh()
-              },
-            },
-          }),
-      log: message => { log.warn(message) },
+            }),
+        log: message => { log.warn(message) },
+      })
+    }, message => log.warn(message))
+    if (pairing !== undefined) {
+      ctx.effect(() => () => { pairing?.dispose() }, 'threadharbor: pairing surface')
+    }
+  }
+
+  const registry = rightSidebarTabsOf(ctx)
+  if (registry !== undefined) {
+    startRightSidebar(registry)
+  } else if (typeof ctx.inject === 'function') {
+    // 注册表还没到：等它，而不是让这四个入口永远缺席。
+    ctx.inject(['sidebarRightTabs'], child => {
+      const late = rightSidebarTabsOf(child as { get(name: string): unknown })
+      if (late === undefined) return
+      startRightSidebar(late)
     })
-  }, message => log.warn(message))
-  if (pairing !== undefined) {
-    ctx.effect(() => () => { pairing?.dispose() }, 'threadharbor: pairing surface')
+    log.info('right sidebar entries: the tab-type registry is not here yet — the four entries register when it arrives')
+  } else {
+    log.warn('right sidebar entries: no tab-type registry — the four guide entries stay absent')
   }
 
   // Self-report at mount. This panel is easy to mistake for a plugin that
@@ -545,6 +582,19 @@ function forkSidebarFace(ctx: ClientPanelContext, log: { info(message: string): 
     },
     log: message => { log.info(message) },
   }
+}
+
+/**
+ * The right Sidebar's tab-type registry, when the host's right Sidebar is
+ * mounted. Absent means this plugin cannot contribute guide entries.
+ * @param ctx - a context that can read services by name.
+ * @returns the registry face, or undefined when it is not there.
+ */
+function rightSidebarTabsOf(ctx: { get(name: string): unknown }): RightSidebarTabRegistry | undefined {
+  const service = readService(ctx, 'sidebarRightTabs')
+  if (!isRecord(service)) return undefined
+  const register = propertyOf(service, 'register')
+  return typeof register === 'function' ? service as unknown as RightSidebarTabRegistry : undefined
 }
 
 /** The locale service's revision notification, when the service offers one. */

@@ -645,7 +645,9 @@ describe('ForkSidebar', () => {
     for (const headerHeight of [NaN, -1, Infinity, '20px', null]) message(parent, origin, { ...layout, headerHeight })
     expect(parent.postMessage).not.toHaveBeenCalled()
     expect(startSession).not.toHaveBeenCalled()
-    expect(container.querySelector('button[data-threadharbor-header]')).not.toBeNull()
+    // 品牌行与新会话长条按钮已去掉（2026-12-18）：非嵌入态与嵌入态的区别
+    // 改看底部的设置座位——嵌入态只剩工作区与设置。
+    expect(container.querySelector('[data-slot="sidebar.footer.action"]')).not.toBeNull()
     message(parent, origin, layout)
     expect(container.querySelector('button, nav, [data-threadharbor-header]')).toBeNull()
     expect(container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')?.style.paddingTop).toBe('210px')
@@ -670,7 +672,9 @@ describe('ForkSidebar', () => {
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     await select(container, 2)
     expect(container.querySelectorAll(localSlots)).toHaveLength(0)
-    expect(container.querySelector('[data-slot="sidebar.brand.mark"]')).not.toBeNull()
+    // 品牌行整块去掉了：看别人的主机时，外层只剩主机行与那个新建会话小按钮。
+    expect(container.querySelector('[data-slot="sidebar.brand.mark"]')).toBeNull()
+    expect(container.querySelector('button[data-threadharbor-header]')).not.toBeNull()
     const frame = document.querySelector('iframe')!
     const remote = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
     const shell = container.querySelector<HTMLElement>('[data-threadharbor-shell]')!
@@ -685,8 +689,10 @@ describe('ForkSidebar', () => {
     expect(startSession).not.toHaveBeenCalled()
     await select(container, 1)
     expect(disconnect).toHaveBeenCalled()
-    click(container, 'button[data-threadharbor-header]')
-    expect(startSession).toHaveBeenCalledOnce()
+    // 回到本机：左栏恢复，但新会话按钮按用户要求整块去掉了（新建会话仍可走
+    // 快捷键与工作区列表里的新建入口）。
+    expect(container.querySelector('button[data-threadharbor-header]')).toBeNull()
+    expect(startSession).not.toHaveBeenCalled()
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     expect(document.querySelector('iframe')).toBeNull()
     await unmount(root)

@@ -3,7 +3,7 @@
  * 加载目标节点。返回原页面直接卸载 iframe，不重载本地会话。
  */
 import { useEffect, useRef, useState } from 'react'
-import type { ReactElement } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import clsx from 'clsx'
 import type { RuntimeT } from '../locales.ts'
 import { HostFrame, type SessionRef } from './HostFrame.tsx'
@@ -49,6 +49,8 @@ export type HostRowProps = {
   fetchImpl?: typeof fetch
   sessionRef?: SessionRef
   onViewingChange?: (viewing: boolean) => void
+  /** Trailing shell control (the non-macOS sidebar toggle), outside the trigger button. */
+  trailing?: ReactNode
   /** 是否本机页面（同步按钮只在机页面显示）；缺省按当前地址判定。测试注入。 */
   localPage?: boolean
 }
@@ -219,7 +221,7 @@ type OverviewLoad = {
   data?: SyncOverview
 }
 
-export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, localPage }: HostRowProps): ReactElement | null {
+export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, localPage, trailing }: HostRowProps): ReactElement | null {
   // Pinned for the component's lifetime: a fresh default fetch would change the
   // effect's dependency every render and refetch forever.
   const fetchFace = useRef<typeof fetch>(fetchImpl ?? ((input, init) => globalThis.fetch(input, init))).current
@@ -615,31 +617,34 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
 
   return (
     <div className={css.wrap}>
-      <button
-        type="button"
-        className={css.trigger}
-        aria-label={t('hostRow.label')}
-        aria-expanded={expanded}
-        aria-busy={switching}
-        data-phase={switching ? 'switching' : 'idle'}
-        onClick={() => {
-          titleRequest.current += 1
-          setEditingTitle(false)
-          setTitleError(undefined)
-          setTitleNotice(undefined)
-          if (!expanded) setRefreshSeq(seq => seq + 1)
-          setExpanded(open => !open)
-        }}
-      >
-        <span className={css.dot} data-online={triggerOnline === null ? 'unknown' : String(triggerOnline)} aria-hidden="true" />
-        <span className={css.name}>{triggerName}</span>
-        {switching && <span className={css.switchingText}>{t('hostRow.switching')}</span>}
-        <span className={css.chevron} data-open={String(expanded)} aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </span>
-      </button>
+      <div className={css.triggerRow}>
+        <button
+          type="button"
+          className={css.trigger}
+          aria-label={t('hostRow.label')}
+          aria-expanded={expanded}
+          aria-busy={switching}
+          data-phase={switching ? 'switching' : 'idle'}
+          onClick={() => {
+            titleRequest.current += 1
+            setEditingTitle(false)
+            setTitleError(undefined)
+            setTitleNotice(undefined)
+            if (!expanded) setRefreshSeq(seq => seq + 1)
+            setExpanded(open => !open)
+          }}
+        >
+          <span className={css.dot} data-online={triggerOnline === null ? 'unknown' : String(triggerOnline)} aria-hidden="true" />
+          <span className={css.name}>{triggerName}</span>
+          {switching && <span className={css.switchingText}>{t('hostRow.switching')}</span>}
+          <span className={css.chevron} data-open={String(expanded)} aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M6 4l4 4-4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        </button>
+        {trailing}
+      </div>
 
       {expanded && rows.length > 0 && (
         <div className={css.list} role="group" aria-label={t('hostRow.listLabel')}>
