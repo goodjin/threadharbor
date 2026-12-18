@@ -226,13 +226,15 @@
 }
 
 /* The expand control's row in the settled rail (non-macOS): the 56px rail
-   centres one 28px control, the macOS title bar owns its own strip. */
+   centres one control, the macOS title bar owns its own strip. The control
+   is 36px in the rail (.collapsed .iconButton), so the row is 36px too —
+   a shorter row would cut the button's top and bottom. */
 .toggleRow {
   flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
+  height: 36px;
   margin-bottom: 6px;
 }
 

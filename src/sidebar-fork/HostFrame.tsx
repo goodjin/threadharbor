@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { RuntimeT } from '../locales.ts'
 import css from './HostRow.module.css'
@@ -7,13 +7,10 @@ import { DEFAULT_HEADER_HEIGHT, EMBED } from './embed.ts'
 // A cold DSH page can spend 40-55s downloading the client bundles via the tunnel.
 export const FRAME_TIMEOUT_MS = 120_000
 
-export type SessionRef = Ref<() => void>
-
 type HostFrameProps = {
   t: RuntimeT
   src: string
   origin: string
-  sessionRef: SessionRef | undefined
   nodeId: string
   previous: string
   missingCenter: boolean
@@ -24,7 +21,7 @@ type HostFrameProps = {
 
 /** One mount per grant. A new host or a return home disposes the entire frame. */
 export function HostFrame({
-  t, src, origin, sessionRef, nodeId, previous, missingCenter, onBack, onReady, onFailed,
+  t, src, origin, nodeId, previous, missingCenter, onBack, onReady, onFailed,
 }: HostFrameProps) {
   const [readyOrigin, setReadyOrigin] = useState<string>()
   const [failed, setFailed] = useState(false)
@@ -37,10 +34,6 @@ export function HostFrame({
     const headerHeight = Math.ceil(shell?.getBoundingClientRect().bottom ?? 0) || DEFAULT_HEADER_HEIGHT
     frameRef.current?.contentWindow?.postMessage({ type: EMBED.layout, headerHeight }, origin)
   }, [origin])
-  useImperativeHandle(sessionRef, () => () => {
-    if (phase === 'ready') frameRef.current?.contentWindow?.postMessage({ type: EMBED.newSession }, origin)
-  }, [phase, origin])
-
   useEffect(() => {
     if (phase === 'failed') return
     const receive = (event: MessageEvent): void => {

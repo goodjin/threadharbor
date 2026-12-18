@@ -113,7 +113,6 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
 export function ForkSidebar({
   collapsed,
   width,
-  startSession,
   toggleSidebar,
   selectPanel,
   usePanels,
@@ -122,10 +121,9 @@ export function ForkSidebar({
   t,
   renderSlot,
 }: ForkSidebarProps) {
-  const headerHeight = useEmbeddedSidebar(startSession)
+  const headerHeight = useEmbeddedSidebar()
   const embedded = headerHeight !== undefined
   const [viewing, setViewing] = useState(false)
-  const remoteSession = useRef<() => void>(null)
   const panels = usePanels(snapshot => snapshot)
   const shortcut = useShortcuts(rows => rows.find(row => row.id === 'sidebar.left.toggle'))
   const toggleLabel = collapsed ? t('toggle.open') : t('toggle.collapse')
@@ -254,7 +252,6 @@ export function ForkSidebar({
       {wide && <HostRow
         t={t}
         wide={wide}
-        sessionRef={remoteSession}
         onViewingChange={setViewing}
         // 非 macOS 的展开态：收起/展开按钮在主机行右侧（用户要求保留）。
         // 新建会话的按钮整块去掉了——看远端时也没有例外。

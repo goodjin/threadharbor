@@ -81,7 +81,8 @@ describe('左栏外壳的渲染', () => {
     expect(buttonLabels(container)).toEqual([t('hostRow.label'), t('toggle.collapse')])
     // 面板行过滤后为空，就不渲染面板区（不留空壳）。
     expect(column.querySelector('nav')).toBeNull()
-    // 外壳不再碰新建会话：那条路只走快捷键与工作区列表里的入口。
+    // 外壳不再碰新建会话：它手里没有开新会话的动作（槽位契约里还有这个
+    // 属性，但外壳不再用它），新建只走快捷键与工作区列表里的入口。
     expect(startSession).not.toHaveBeenCalled()
     await act(async () => { root.unmount() })
   })

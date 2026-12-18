@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react'
 /** Only protocol tags and geometry cross the frame boundary, never the switch URL. */
 export const EMBED = {
   layout: 'threadharbor:embed',
-  newSession: 'threadharbor:new-session',
   ready: 'threadharbor:embed-ready',
   error: 'threadharbor:embed-error',
 } as const
@@ -34,8 +33,13 @@ function parentOrigin(): string | undefined {
   try { return new URL(document.referrer).origin } catch { return undefined }
 }
 
-/** An undefined inset is the local sidebar. URL mode can render before the first message. */
-export function useEmbeddedSidebar(startSession: () => void): number | undefined {
+/**
+ * An undefined inset is the local sidebar. URL mode can render before the
+ * first message. Only geometry crosses here: the parent sizes the column and
+ * the page answers with its ready signal.
+ * @returns the inset height in pixels, or undefined when this is the local shell.
+ */
+export function useEmbeddedSidebar(): number | undefined {
   const [height, setHeight] = useState(() => new URLSearchParams(window.location.search).get('embed') === '1'
     ? DEFAULT_HEADER_HEIGHT : undefined)
   const [origin, setOrigin] = useState(parentOrigin)
@@ -51,13 +55,11 @@ export function useEmbeddedSidebar(startSession: () => void): number | undefined
         // Referrer policies can suppress the parent URL. Pin the actual sender instead.
         setOrigin(event.origin)
         setHeight(Math.min(data.headerHeight, window.innerHeight))
-      } else if (data?.type === EMBED.newSession && announced.current && event.origin === origin) {
-        startSession()
       }
     }
     window.addEventListener('message', receive)
     return () => { window.removeEventListener('message', receive) }
-  }, [origin, startSession])
+  }, [origin])
 
   // Acknowledge after the reduced sidebar commits and the listener is installed.
   useEffect(() => {

@@ -598,14 +598,12 @@ async function mountSidebar(centralBaseUrl?: string) {
 describe('ForkSidebar', () => {
   it('embed=1 只有工作区与设置，不重复渲染品牌、新会话、主机或面板行', async () => {
     window.history.replaceState({}, '', '/h/beta/?embed=1')
-    const { container, root, calls, startSession } = await mountSidebar()
+    const { container, root, calls } = await mountSidebar()
     expect(container.querySelector('[data-threadharbor-header], button, nav')).toBeNull()
     expect(Array.from(container.querySelectorAll('[data-slot]'), el => el.getAttribute('data-slot')))
       .toEqual(['sidebar.workspaces', 'sidebar.settings'])
     expect(calls).toHaveLength(0)
     expect(container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')?.style.paddingTop).toBe('168px')
-    message(window, window.location.origin, { type: 'threadharbor:new-session' })
-    expect(startSession).not.toHaveBeenCalled()
     await unmount(root)
   })
 
@@ -614,7 +612,7 @@ describe('ForkSidebar', () => {
     const parent = { postMessage: vi.fn() } as unknown as Window
     vi.spyOn(window, 'parent', 'get').mockReturnValue(parent)
     vi.spyOn(document, 'referrer', 'get').mockReturnValue(`${origin}/`)
-    const { container, root, startSession } = await mountSidebar()
+    const { container, root } = await mountSidebar()
     expect(parent.postMessage).toHaveBeenCalledWith({ type: 'threadharbor:embed-ready' }, origin)
     const sidebar = container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')!
     message(parent, origin, { type: 'threadharbor:embed', headerHeight: 281 })
@@ -622,29 +620,20 @@ describe('ForkSidebar', () => {
     message(parent, origin, { type: 'threadharbor:embed', headerHeight: 168 })
     expect(sidebar.style.paddingTop).toBe('168px')
     expect(parent.postMessage).toHaveBeenCalledOnce()
-    message(window, origin, { type: 'threadharbor:new-session' })
-    message(parent, 'http://127.0.0.1:4000', { type: 'threadharbor:new-session' })
-    expect(startSession).not.toHaveBeenCalled()
-    message(parent, origin, { type: 'threadharbor:new-session' })
-    expect(startSession).toHaveBeenCalledOnce()
     await unmount(root)
-    message(parent, origin, { type: 'threadharbor:new-session' })
-    expect(startSession).toHaveBeenCalledOnce()
   })
 
   it('URL 参数和 referrer 缺失时只能由可信父窗口发送有效高度进入嵌入模式', async () => {
     const origin = 'http://127.0.0.1:3091'
     const parent = { postMessage: vi.fn() } as unknown as Window
     vi.spyOn(window, 'parent', 'get').mockReturnValue(parent)
-    const { container, root, startSession } = await mountSidebar()
+    const { container, root } = await mountSidebar()
     const layout = { type: 'threadharbor:embed', headerHeight: 210 }
     message(window, origin, layout)
     message(parent, 'https://127.0.0.1.invalid', layout)
     message(parent, 'null', layout)
-    message(parent, origin, { type: 'threadharbor:new-session' })
     for (const headerHeight of [NaN, -1, Infinity, '20px', null]) message(parent, origin, { ...layout, headerHeight })
     expect(parent.postMessage).not.toHaveBeenCalled()
-    expect(startSession).not.toHaveBeenCalled()
     // 品牌行与新会话长条按钮已去掉（2026-12-18）：非嵌入态与嵌入态的区别
     // 改看底部的设置座位——嵌入态只剩工作区与设置。
     expect(container.querySelector('[data-slot="sidebar.footer.action"]')).not.toBeNull()
@@ -667,7 +656,7 @@ describe('ForkSidebar', () => {
       observe() {}
       disconnect = disconnect
     })
-    const { container, root, startSession } = await mountSidebar(origin)
+    const { container, root } = await mountSidebar(origin)
     const localSlots = 'nav, [data-slot="sidebar.workspaces"], [data-slot="sidebar.settings"], [data-slot="sidebar.footer.action"]'
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     await select(container, 2)
@@ -685,13 +674,11 @@ describe('ForkSidebar', () => {
     rect.mockReturnValue({ bottom: 281 } as DOMRect)
     resize!()
     expect(remote).toHaveBeenLastCalledWith({ type: 'threadharbor:embed', headerHeight: 281 }, origin)
-    expect(startSession).not.toHaveBeenCalled()
     await select(container, 1)
     expect(disconnect).toHaveBeenCalled()
     // 回到本机：左栏恢复，但新会话按钮按用户要求整块去掉了（新建会话仍可走
     // 快捷键与工作区列表里的新建入口）。
     expect(container.querySelector('button[data-threadharbor-header]')).toBeNull()
-    expect(startSession).not.toHaveBeenCalled()
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     expect(document.querySelector('iframe')).toBeNull()
     await unmount(root)

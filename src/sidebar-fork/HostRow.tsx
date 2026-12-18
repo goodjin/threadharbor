@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import clsx from 'clsx'
 import type { RuntimeT } from '../locales.ts'
-import { HostFrame, type SessionRef } from './HostFrame.tsx'
+import { HostFrame } from './HostFrame.tsx'
 import { SyncPanel } from './SyncPanel.tsx'
 import { SnapshotViewer, type ViewerRequest } from './SnapshotViewer.tsx'
 import { createSyncApi } from './sync-api.ts'
@@ -47,7 +47,6 @@ export type HostRowProps = {
   wide: boolean
   /** 发请求的面，默认 `globalThis.fetch`；测试注入假实现。 */
   fetchImpl?: typeof fetch
-  sessionRef?: SessionRef
   onViewingChange?: (viewing: boolean) => void
   /** Trailing shell control (the non-macOS sidebar toggle), outside the trigger button. */
   trailing?: ReactNode
@@ -221,7 +220,7 @@ type OverviewLoad = {
   data?: SyncOverview
 }
 
-export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, localPage, trailing }: HostRowProps): ReactElement | null {
+export function HostRow({ t, wide, fetchImpl, onViewingChange, localPage, trailing }: HostRowProps): ReactElement | null {
   // Pinned for the component's lifetime: a fresh default fetch would change the
   // effect's dependency every render and refetch forever.
   const fetchFace = useRef<typeof fetch>(fetchImpl ?? ((input, init) => globalThis.fetch(input, init))).current
@@ -863,7 +862,6 @@ export function HostRow({ t, wide, fetchImpl, sessionRef, onViewingChange, local
           t={t}
           {...frame}
           origin={frame.origin ?? centralBaseUrl ?? window.location.origin}
-          sessionRef={sessionRef}
           previous={previous || t('hostRow.selfPlaceholder')}
           onBack={() => { void switchTo(previous ?? '') }}
           onReady={() => { readyHost.current = frame.nodeId }}
