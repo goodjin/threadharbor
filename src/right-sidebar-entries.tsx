@@ -51,6 +51,8 @@ export type RightSidebarEntriesFace = {
   sidebarRightTabs: RightSidebarTabRegistry
   /** Selects a main-area panel; the host's layout service owns it. */
   selectPanel(id: string): void
+  /** Says why an entry did not open. */
+  log?: (message: string) => void
   t: RuntimeT
 }
 
@@ -101,6 +103,8 @@ const GUIDE_ENTRIES: readonly GuideEntry[] = [
 export type MainPanelRedirectProps = PropsRuntime<'sidebar.right.pane.tab'> & {
   readonly panelId: string
   readonly selectPanel: (id: string) => void
+  /** Says why the entry did not open, when it could not. */
+  readonly log?: (message: string) => void
 }
 
 /**
@@ -110,25 +114,38 @@ export type MainPanelRedirectProps = PropsRuntime<'sidebar.right.pane.tab'> & {
  * guide tab with the page it opens. This page exists only to name the main
  * panel, so it selects it and reopens the guide in its own place. The ref
  * keeps React's effect replay from opening the panel twice.
- * @param props - the seat's share plus the panel key and the panel selector.
+ *
+ * Both steps can fail: `layout.selectPanel` throws when the main key is not
+ * registered (the plugin is missing, disabled, or registered later), and the
+ * guide type may be absent. An exception inside the effect would freeze the
+ * page, so either failure closes this tab and says why; nothing escapes.
+ * @param props - the seat's share plus the panel key, the panel selector and a log.
  * @returns nothing; the page draws no content of its own.
  */
-export function MainPanelRedirect({ panelId, selectPanel, useTabInfo }: MainPanelRedirectProps): null {
+export function MainPanelRedirect({ panelId, selectPanel, useTabInfo, log }: MainPanelRedirectProps): null {
   const { tab } = useTabInfo()
   const opened = useRef(false)
   useEffect(() => {
     if (opened.current) return
     opened.current = true
-    selectPanel(panelId)
     try {
+      selectPanel(panelId)
       tab.actions.openTab(GUIDE_TAB_KIND, { replaceTab: true })
-    } catch {
-      // No guide type in force (a host without the guide): leave the page up
-      // rather than tearing the column down.
-      tab.actions.close()
+    } catch (error) {
+      log?.(`right sidebar entry "${panelId}": ${messageOf(error)}`)
+      try {
+        tab.actions.close()
+      } catch {
+        // Even closing fails: leave the tab as it is rather than throw again.
+      }
     }
-  }, [panelId, selectPanel, tab])
+  }, [log, panelId, selectPanel, tab])
   return null
+}
+
+/** The failure text for the log; an error without a message still says something. */
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 /**
@@ -155,7 +172,7 @@ export function registerRightSidebarEntries(face: RightSidebarEntriesFace): () =
       {
         name: 'sidebar.right.pane.tab',
         key: entry.id,
-        inject: () => ({ panelId: entry.panelId, selectPanel: face.selectPanel }),
+        inject: () => ({ panelId: entry.panelId, selectPanel: face.selectPanel, log: face.log }),
       },
       MainPanelRedirect,
     ))

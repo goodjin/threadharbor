@@ -53,6 +53,10 @@ function shellWith(core: SlotCore): void {
         // The turn-tail list: the interrupted-turn recovery row rides here
         // (declared by ui-chat's turn-tail renderer).
         'conversation.chat.turnTail': { kind: 'list', scope: 'session' },
+        // The right Sidebar's keyed seat for tab bodies. The host declares it
+        // per session; the shell here only needs the seat to exist so the
+        // bodies can land.
+        'sidebar.right.pane.tab': { kind: 'keyed', scope: 'root' },
       },
       inject: () => null,
     },
@@ -140,6 +144,8 @@ function fakeCtx(options: { services?: Namespaces; slots?: PanelSlotHost } = {})
       callback({
         modelDirectories: services['modelDirectories'],
         effect: (dispose: () => void) => { dispose(); return () => {} },
+        // The child context reads services the same way the parent does.
+        get: (name: string) => services[name],
       })
       return () => {}
     },
@@ -183,6 +189,31 @@ describe('面板挂载', () => {
     expect(ctx.core.entriesOfSlot('main').some(entry => entry.options.key === 'threadharbor-hosts')).toBe(false)
     expect(ctx.core.entriesOfSlot('sidebar.panellist').some(entry => entry.options.id === 'threadharbor-hosts')).toBe(false)
     expect(ctx.core.entriesOfSlot('main').some(entry => entry.options.key === 'threadharbor-remote-session')).toBe(false)
+  })
+
+  it('右侧边栏的注册表在场时，四个入口的标签类型都注册进引导页', () => {
+    const kinds: string[] = []
+    const registry = {
+      register: (definition: { kind: string }) => {
+        kinds.push(definition.kind)
+        return () => {}
+      },
+    }
+    const ctx = fakeCtx({ services: { ...remoteNamespaces(), sidebarRightTabs: registry } })
+    apply(ctx)
+    expect(kinds).toEqual([
+      'threadharborContextOverview',
+      'threadharborPlugins',
+      'threadharborSchedules',
+      'threadharborPairing',
+    ])
+  })
+
+  it('注册表缺席时，四个入口整块缺席，界面其余部分照旧', () => {
+    // 没有右侧边栏的宿主（老版本桌面端）：入口不注册，也不该把入口挂崩。
+    const ctx = fakeCtx({ services: remoteNamespaces() })
+    expect(() => { apply(ctx) }).not.toThrow()
+    expect(ctx.core.entriesOfSlot('settings.section').some(entry => entry.options.id === 'threadharbor-hosts')).toBe(true)
   })
 
   it('官方侧栏关闭且可选服务未提供时，入口仍实际挂载侧栏与工作区槽', () => {

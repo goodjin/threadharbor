@@ -39,7 +39,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createScrollHandoff } from './scroll-handoff.ts'
 import clsx from 'clsx'
 import {
-  IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, isDarwinDesktop, Tooltip,
+  IconPanelLeftOutlineRegular, isDarwinDesktop, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only, from the sidecar package (0.2.0-rc.2,
@@ -248,28 +248,18 @@ export function ForkSidebar({
       {darwinDesktop && <div className={css.topStrip} data-window-drag>{!viewing && toggle}</div>}
       {!darwinDesktop && !viewing && !wide && <div className={css.toggleRow} data-window-drag>{toggle}</div>}
 
-      {/* Host selection stays with the outer page, never inside the frame. */}
-      <HostRow
+      {/* Host selection stays with the outer page, never inside the frame.
+          The settled rail keeps only the expand control, so the host row
+          belongs to the expanded state as well. */}
+      {wide && <HostRow
         t={t}
         wide={wide}
         sessionRef={remoteSession}
         onViewingChange={setViewing}
-        trailing={viewing
-          // 看别人的主机时，外层留一个小按钮：让那台机器开新会话。品牌行与
-          // 新会话长条按钮都已按用户要求去掉，这一处是远端新建会话仅剩的入口。
-          ? (
-            <button
-              type="button"
-              data-threadharbor-header=""
-              className={clsx(css.iconButton, css.toggle)}
-              aria-label={t('session.new.label')}
-              onClick={() => { remoteSession.current?.() }}
-            >
-              <IconNewChatOutlineRegular size={16} />
-            </button>
-          )
-          : (!darwinDesktop && wide ? toggle : undefined)}
-      />
+        // 非 macOS 的展开态：收起/展开按钮在主机行右侧（用户要求保留）。
+        // 新建会话的按钮整块去掉了——看远端时也没有例外。
+        trailing={!darwinDesktop && !viewing ? toggle : undefined}
+      />}
       </>}
 
       {!embedded && !viewing && wide && panels.length > 0 && (
@@ -290,7 +280,8 @@ export function ForkSidebar({
 
       {!viewing && wide && <>
       {/* The browsing region fills the column between the controls and the
-          foot in both states; its rail icon column rides the same slot. */}
+          foot. It renders in the expanded state only: the settled rail keeps
+          just the expand control. */}
       <div className={css.regionArea}>
         {(renderSlot as unknown as (
           name: string,

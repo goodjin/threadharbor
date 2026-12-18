@@ -43,10 +43,14 @@ function fakeFace(): {
   definitions: SidebarRightTabDefinition[]
   bodies: RegisteredBody[]
   selected: string[]
+  typeDisposes: Array<ReturnType<typeof vi.fn>>
+  bodyDisposes: Array<ReturnType<typeof vi.fn>>
 } {
   const definitions: SidebarRightTabDefinition[] = []
   const bodies: RegisteredBody[] = []
   const selected: string[] = []
+  const typeDisposes: Array<ReturnType<typeof vi.fn>> = []
+  const bodyDisposes: Array<ReturnType<typeof vi.fn>> = []
   const slots: RightSidebarEntrySlots = {
     inject: (_key, callback) => {
       const handle = callback()
@@ -54,13 +58,17 @@ function fakeFace(): {
     },
     register: (options, component) => {
       bodies.push({ options, component })
-      return () => {}
+      const dispose = vi.fn()
+      bodyDisposes.push(dispose)
+      return dispose
     },
   }
   const sidebarRightTabs: RightSidebarTabRegistry = {
     register: (definition) => {
       definitions.push(definition)
-      return () => {}
+      const dispose = vi.fn()
+      typeDisposes.push(dispose)
+      return dispose
     },
   }
   return {
@@ -73,6 +81,8 @@ function fakeFace(): {
     definitions,
     bodies,
     selected,
+    typeDisposes,
+    bodyDisposes,
   }
 }
 
@@ -118,14 +128,14 @@ describe('右侧边栏的三个整页入口', () => {
     expect(injected.map(entry => entry.panelId)).toEqual(['dsh-context', 'plugins', 'schedules'])
   })
 
-  it('dispose 撤掉全部注册', () => {
-    const { face, definitions } = fakeFace()
+  it('dispose 撤掉全部注册：注册表三条与槽里的正文三条都撤销了', () => {
+    const { face, typeDisposes, bodyDisposes } = fakeFace()
     const dispose = registerRightSidebarEntries(face)
+    expect(typeDisposes).toHaveLength(3)
+    expect(bodyDisposes).toHaveLength(3)
     dispose()
-    // 注册表与槽位的撤销由各自的 disposer 负责；这里只断言注册表那条路
-    // 确实拿到了一个撤销函数（缺一个就撤不干净）。
-    expect(typeof dispose).toBe('function')
-    expect(definitions.length).toBe(3)
+    for (const undo of typeDisposes) expect(undo).toHaveBeenCalledTimes(1)
+    for (const undo of bodyDisposes) expect(undo).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -159,6 +169,49 @@ describe('整页入口的正文', () => {
     expect(selectPanel).toHaveBeenCalledWith('plugins')
     expect(openTab).toHaveBeenCalledWith(GUIDE_TAB_KIND, { replaceTab: true })
     expect(close).not.toHaveBeenCalled()
+  })
+
+  it('目标面板没注册时，异常不冒泡：关掉这一页并记下原因', async () => {
+    const close = vi.fn()
+    const openTab = vi.fn()
+    const log = vi.fn()
+    const selectPanel = vi.fn(() => { throw new Error('main panel "dsh-context" is not registered') })
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(MainPanelRedirect, {
+        panelId: 'dsh-context',
+        selectPanel,
+        log,
+        useTabInfo: () => ({ tab: { actions: { openTab, close } } }),
+      } as never))
+    })
+    expect(selectPanel).toHaveBeenCalledWith('dsh-context')
+    // 面板没打开，页面也不该继续往下走。
+    expect(openTab).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledTimes(1)
+  })
+
+  it('回到引导页那一步失败时，同样关掉这一页', async () => {
+    const close = vi.fn()
+    const openTab = vi.fn(() => { throw new Error('no guide type in force') })
+    const log = vi.fn()
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(MainPanelRedirect, {
+        panelId: 'plugins',
+        selectPanel: vi.fn(),
+        log,
+        useTabInfo: () => ({ tab: { actions: { openTab, close } } }),
+      } as never))
+    })
+    expect(openTab).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledTimes(1)
   })
 
   it('只开一次：重画不会重复切面板', async () => {

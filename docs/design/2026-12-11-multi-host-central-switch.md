@@ -438,6 +438,8 @@ dsh --profile <profile> --port 3080 --no-open \
 
 ## 7. 侧栏整列替换
 
+> 现状（2026-12-18，用户决定）：这一节写的是设计当时的形态。后来左栏又收窄了——顶部品牌行与「新会话」长条按钮、窄轨里的新会话图标都去掉了（新建会话走快捷键与工作区列表里的入口），左栏的全局面板列表也空了出来：手机配对、插件、自动化任务、上下文洞察四个入口搬到了会话右侧的边栏引导页。以下文字保留当时的设计与取舍，不按现状改写。
+
 ### 7.1 为什么必须停掉官方那一行
 
 `sidebar` 是 `ui-layout` 声明的单槽（`reference/deepseek-harness/packages/client/ui-layout/src/client/index.ts:58-68`）。官方 `SidebarRoot` 占着它，并在同一次注册里声明 7 个子洞（`packages/client/ui-sidebar/src/client/index.ts:76-89`）：

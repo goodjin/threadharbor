@@ -2,7 +2,10 @@
    border painted by the layout column. Collapse is a slide plus crossfade,
    not a morph: the content holds its frozen expanded layout and fades in
    place while the sliding column clips it. The rail layout only applies
-   after the fade settles, so nothing reflows mid-slide. */
+   after the fade settles, so nothing reflows mid-slide.
+   The settled rail keeps only the expand control: the host row, the panel
+   rows, the workspace list and the settings are expanded-state content and
+   unmount with it. */
 
 .root {
   --dsh-sidebar-inline-padding: 12px;
@@ -220,6 +223,17 @@
   flex: none;
   display: flex;
   flex-direction: column;
+}
+
+/* The expand control's row in the settled rail (non-macOS): the 56px rail
+   centres one 28px control, the macOS title bar owns its own strip. */
+.toggleRow {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  margin-bottom: 6px;
 }
 
 @media (prefers-reduced-motion: reduce) {

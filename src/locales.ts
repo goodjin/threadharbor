@@ -27,8 +27,6 @@ export const NAMESPACE = 'threadharborClient'
 export const zh = {
   // 侧栏外壳（src/sidebar-fork/）：官方 ui-sidebar 的同名键拷进本词典，
   // 外壳注册时用本插件命名空间，文案跟着本仓走（设计文档 §7.3）。
-  /** 看别人的主机时，外层那个「让远端开新会话」按钮的可访问名。 */
-  'session.new.label': '新建会话',
   /** 收起/展开按钮的提示与可访问名。 */
   'toggle.open': '打开侧边栏',
   'toggle.collapse': '收起侧边栏',
@@ -68,7 +66,6 @@ export const zh = {
   'hostRow.rename.savedPending': '已保存到本机；尚未同步到多主机列表（节点未向中心登记或中心暂不可达）。',
   /** 侧栏行名：主机列表面板。 */
   'panel.label': '各主机',
-  /** 手机配对 section：侧栏行名与面板三种状态。 */
   // 右侧边栏引导页里的四个入口（2026-12-18 由左栏移来）。
   'rightSidebar.context': '上下文洞察',
   'rightSidebar.context.description': '跨会话的上下文总览',
@@ -76,6 +73,7 @@ export const zh = {
   'rightSidebar.plugins.description': '管理已安装的插件',
   'rightSidebar.schedules': '自动化任务',
   'rightSidebar.schedules.description': '管理自动化任务',
+  /** 手机配对 section：引导页胶囊的标题与面板三种状态。 */
   'pairing.label': '手机配对',
   'pairing.loading': '正在获取配对网址…',
   'pairing.ready.title': '用手机扫码打开',
@@ -450,7 +448,6 @@ export const fallbackT: RuntimeT = (key, params) => {
 
 /** 英文词典，键域与 zh 完全一致。 */
 export const en = {
-  'session.new.label': 'New session',
   'toggle.open': 'Open sidebar',
   'toggle.collapse': 'Collapse sidebar',
   'panels.label': 'Global panels',

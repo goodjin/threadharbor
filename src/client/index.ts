@@ -450,6 +450,7 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
         slots: ctx.slots as unknown as RightSidebarEntrySlots,
         sidebarRightTabs: tabs,
         selectPanel: id => { layout?.selectPanel?.(id) },
+        log: message => { log.warn(message) },
         t,
       })
       ctx.effect(() => dispose, 'threadharbor: right sidebar entries')

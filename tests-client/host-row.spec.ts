@@ -659,7 +659,7 @@ describe('ForkSidebar', () => {
     await unmount(root)
   })
 
-  it.each([window.location.origin, 'https://center.example:8443'])('外层只保留顶部，向 %s 同步高度与新会话，返回本机恢复原槽位', async origin => {
+  it.each([window.location.origin, 'https://center.example:8443'])('外层只保留主机行，向 %s 同步高度，返回本机恢复原槽位', async origin => {
     const disconnect = vi.fn()
     let resize: () => void
     vi.stubGlobal('ResizeObserver', class {
@@ -672,9 +672,10 @@ describe('ForkSidebar', () => {
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     await select(container, 2)
     expect(container.querySelectorAll(localSlots)).toHaveLength(0)
-    // 品牌行整块去掉了：看别人的主机时，外层只剩主机行与那个新建会话小按钮。
+    // 品牌行整块去掉了：看别人的主机时，外层只剩主机行。
     expect(container.querySelector('[data-slot="sidebar.brand.mark"]')).toBeNull()
-    expect(container.querySelector('button[data-threadharbor-header]')).not.toBeNull()
+    // 新建会话的按钮整块去掉了，没有远端例外。
+    expect(container.querySelector('button[data-threadharbor-header]')).toBeNull()
     const frame = document.querySelector('iframe')!
     const remote = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
     const shell = container.querySelector<HTMLElement>('[data-threadharbor-shell]')!
@@ -684,8 +685,6 @@ describe('ForkSidebar', () => {
     rect.mockReturnValue({ bottom: 281 } as DOMRect)
     resize!()
     expect(remote).toHaveBeenLastCalledWith({ type: 'threadharbor:embed', headerHeight: 281 }, origin)
-    click(container, 'button[data-threadharbor-header]')
-    expect(remote).toHaveBeenLastCalledWith({ type: 'threadharbor:new-session' }, origin)
     expect(startSession).not.toHaveBeenCalled()
     await select(container, 1)
     expect(disconnect).toHaveBeenCalled()
