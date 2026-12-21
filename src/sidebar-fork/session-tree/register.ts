@@ -433,7 +433,7 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
  * repeated registration does not double-wrap, and the forward is tagged so a
  * later wrapper is not clobbered.
  */
-function wrapViewOrderForward(
+export function wrapViewOrderForward(
   official: WorkspaceViewStoreActions,
   copy: WorkspaceViewStoreActions,
 ): void {

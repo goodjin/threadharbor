@@ -6,7 +6,9 @@
  * C5); the row-action toast's "show archived" writes both stores directly.
  * The pin/fork forward mirrors the official view actions onto the copy's
  * store so the persisted order stays in lockstep (§4.3 C2). Both are pure
- * logic — no rendering needed.
+ * logic — no rendering needed. The C2 block exercises the production wrapper
+ * from register.ts (wrapped in a function declaration so the mock above is
+ * already in place when the module body evaluates).
  *
  * @vitest-environment jsdom
  */
@@ -21,7 +23,10 @@ import {
   createWorkspaceViewStore,
   type WorkspaceViewStoreActions,
 } from '../src/sidebar-fork/session-tree/browser/stores.ts'
-import { installArchivedFilterMirror } from '../src/sidebar-fork/session-tree/register.ts'
+import {
+  installArchivedFilterMirror,
+  wrapViewOrderForward,
+} from '../src/sidebar-fork/session-tree/register.ts'
 import { pinOrderSource } from '../src/sidebar-fork/session-tree/browser/pin-order.ts'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -30,6 +35,7 @@ import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/cl
 /** Both persisted keys the two stores write under (register.ts constants). */
 const COPY_KEY = 'dsh.workspace.view.v5.threadharbor'
 const OFFICIAL_KEY = 'dsh.workspace.view.v5'
+
 
 /**
  * Read the archived-filter field of a persisted blob. The engine writes the
@@ -148,28 +154,6 @@ describe('归档过滤双向镜像（C5）', () => {
 // ---------------------------------------------------------------------------
 
 describe('pin/分叉落位转发（C2）', () => {
-  // The wrapper register.ts installs (inlined verbatim so the test does not
-  // import the registration layer's runtime side effects).
-  interface Forwarded { __threadharborForward?: true }
-  function wrap(
-    official: WorkspaceViewStoreActions,
-    copy: WorkspaceViewStoreActions,
-  ): void {
-    const priorPin = official.pinSessionOrder as ((...a: never[]) => void) & Forwarded
-    const priorFork = official.placeForkOrder as ((...a: never[]) => void) & Forwarded
-    if (priorPin.__threadharborForward && priorFork.__threadharborForward) return
-    official.pinSessionOrder = (...args: never[]) => {
-      priorPin(...args)
-      ;(copy.pinSessionOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
-    }
-    official.placeForkOrder = (...args: never[]) => {
-      priorFork(...args)
-      ;(copy.placeForkOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
-    }
-    ;(official.pinSessionOrder as Forwarded).__threadharborForward = true
-    ;(official.placeForkOrder as Forwarded).__threadharborForward = true
-  }
-
   it('官方 pinSessionOrder 转发到复制件且保留官方行为', () => {
     const list = sessionList(['s1', 's2', 's3'])
     const workspaces = [workspace('ws-1', ['s1', 's2', 's3'])]
@@ -178,7 +162,7 @@ describe('pin/分叉落位转发（C2）', () => {
     const copyStore = createWorkspaceViewStore('test.copy').create()
     const official = officialStore.actions
     const copy = copyStore.actions
-    wrap(official, copy)
+    wrapViewOrderForward(official, copy)
     // Seed the official account first so its reconcile produces an order.
     official.setOrderBy('manual', { 'ws-1': ['s1', 's2', 's3'] })
     copy.setOrderBy('manual', { 'ws-1': ['s1', 's2', 's3'] })
@@ -192,8 +176,8 @@ describe('pin/分叉落位转发（C2）', () => {
   it('wrapViewOrderForward 幂等：重复包装不叠加转发', () => {
     const official = createWorkspaceViewStore('test.official2').create().actions as unknown as WorkspaceViewStoreActions
     const copy = createWorkspaceViewStore('test.copy2').create().actions as unknown as WorkspaceViewStoreActions
-    wrap(official, copy)
-    wrap(official, copy)
+    wrapViewOrderForward(official, copy)
+    wrapViewOrderForward(official, copy)
     const tagged = official.pinSessionOrder as ((...a: never[]) => void) & { __threadharborForward?: true }
     expect(tagged.__threadharborForward).toBe(true)
   })
