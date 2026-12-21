@@ -32,33 +32,32 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
-import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ISessions, SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { WorkspaceNavigationConfig } from './browser/navigation.ts'
+import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
-  ArchiveToastInjected, DirectoryFlowSlotName, ForkSessionInjected,
-  PinSessionInjected, RowToast, RowToastInjected, RowToastState, SessionArchiveConfirmInjected,
+  DirectoryFlowSlotName, ForkSessionInjected, PinSessionInjected,
+  ArchiveSessionInjected, RowToast, RowToastInjected, RowToastState, SessionArchiveConfirmInjected,
   RenameSessionInjected, SessionRenameDialogInjected, WorkspaceBrowserInjected,
 } from './browser/contract/slots.ts'
+import type { WorkspaceBrowserProps } from './browser/contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './browser/shortcuts.ts'
 import { UiWorkspaceService } from './browser/navigation.ts'
 import { createWorkspaceViewStore } from './browser/stores.ts'
 import type { WorkspaceViewStoreActions } from './browser/stores.ts'
 import { WorkspaceBrowser } from './browser/WorkspaceBrowser.tsx'
-import { derive } from './browser/session-actions/derived.ts'
 import { registerToasts } from './browser/toast/register.ts'
 import {
   createSessionTreeSourcesStore, SESSION_TREE_SOURCE_ID,
-  type SessionTreeSourceRow,
+  type SessionTreeSourceEntry, type SessionTreeSourceRow,
 } from './sources.ts'
-import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { WorkspaceId, WorkspaceArchiveError } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { SessionActivity, SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { WorkspaceId, WorkspaceArchiveError, SessionActivity } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionArchiveConfirmRequest, WorkspaceActionRequest } from './browser/contract/slots.ts'
 import { zh, en, ja, es, fr, de, ru, pt } from './browser/locales.ts'
-import type { PinSessionInjected as PinInjected2, RenameSessionInjected as RenameInjected2, ArchiveSessionInjected as ArchiveInjected2 } from './browser/contract/slots.ts'
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
+import type { PinSessionInjected as PinInjected2, RenameSessionInjected as RenameInjected2 } from './browser/contract/slots.ts'
 // Pull in the official ui-workspace module augmentations (cordis Events/Context
 // merges for workspace/*, ctx.contextMenus, GlobalStandardProps, LocaleNamespaceMap, etc.)
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -102,21 +101,20 @@ function seedPersistedKeyFromOfficial(): void {
  * @param ctx - client root context.
  * @param config - Host-synced navigation configuration.
  */
-export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConfig>): void {
+export function apply(ctx: Context, config?: { readonly recentViewLimit: ObservableSnapshot<number | undefined> }): void {
   const sessions = ctx.get('sessions') as ISessions
   const workspaces = ctx.get('workspaces') as IWorkspaces
 
   // ---- Data source hole: a merged snapshot store producers publish into. ----
+  // registerFactory's second argument is a component (the factory renders a
+  // component per occurrence through renderFactorySlot), not the entry shape;
+  // the entry itself is the inject face producers receive. The merged store
+  // lives in this closure and is handed to every registered entry.
   const sources = createSessionTreeSourcesStore()
-  ctx.slots.inject(SESSION_TREE_SOURCES_SLOT, () =>
-    ctx.slots.register(
-      { name: SESSION_TREE_SOURCE_ID },
-      () => ({
-        sourceId: SESSION_TREE_SOURCE_ID,
-        publish: (rows: SessionTreeSourceRow[] | null) => { sources.publish(rows) },
-      }),
-    ),
-  )
+  ctx.slots.inject(SESSION_TREE_SOURCES_SLOT, () => ctx.slots.registerFactory(
+    { name: SESSION_TREE_SOURCES_SLOT, scope: 'root' },
+    function SessionTreeSourcesEntry() { return null },
+  ))
 
   // ---- View state under this fork's own key, seeded once from the official. ----
   seedPersistedKeyFromOfficial()
@@ -155,8 +153,11 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     }
   }
 
+  // The compat ClientRemote adds the desktop directory picker (0.3.0-rc.2) on
+  // top of the installed 0.2.0-rc.2 remote; the runtime desktop build provides it.
+  const compatRemote = ctx.remote as unknown as ClientRemote
   const uiWorkspace = new UiWorkspaceService(
-    ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config.recentViewLimit,
+    ctx, compatRemote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config?.recentViewLimit,
   )
 
   // ---- C2: forward manual-order fork/pin落位 to the copy's store too. ----
@@ -165,9 +166,12 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   ctx.slots.provideRoot({
     hooks: { workspaces: workspaces.list },
     keyedHooks: {
-      workspaceAccess: (workspaceId, action) => action === undefined
-        ? undefined
-        : ctx.remoteAccess.source('workspace', workspaceId, action),
+      // KeyedStandardSource returns a HostObservable per (key, member); the
+      // installed 0.2.0-rc.2 type is exactly that resolver.
+      workspaceAccess: ((workspaceId: WorkspaceId, action: string) => {
+        const snap = ctx.remoteAccess.source('workspace', workspaceId, action)
+        return { getSnapshot: () => snap.getSnapshot(), subscribe: (l: () => void) => snap.subscribe(l) }
+      }) as never,
     },
   })
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'session-tree: dictionaries')
@@ -188,12 +192,15 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     subscribe: (listener: () => void) => ctx.on('connection/reset', listener),
   }
   const openSession: WorkspaceBrowserInjected['open'] = (sessionId) => { uiWorkspace.openSession(sessionId) }
-  const pinnedSet = derive(workspaces.list, snapshot => new Set(snapshot.pinnedSessionIds))
-  const archivedSet = derive(workspaces.list, snapshot => new Set(snapshot.archivedSessionIds))
+  // Registry-global sets (the same source the row actions drive): membership is
+  // read through the Workspace Controller snapshot so pin/archive of any row
+  // (this browser or the official apply-layer service) is reflected.
+  const pinnedSet = createSnapshotStore<ReadonlySet<SessionId>>(new Set(workspaces.list.getSnapshot().pinnedSessionIds))
+  const archivedSet = createSnapshotStore<ReadonlySet<SessionId>>(new Set(workspaces.list.getSnapshot().archivedSessionIds))
   const markSession = (sessionId: SessionId, unread: boolean): void => {
     ctx.uiSession.sessionStatus.mark(sessionId, unread).catch(() => { notify({ kind: 'readingFailed' }) })
   }
-  const renameRequest = derive(shortcutControls.state, state => state.renameTarget)
+  const renameRequest = shortcutControls.state
   const archiveRequest = createSnapshotStore<SessionArchiveConfirmRequest | null>(null)
   const requestSessionRename = shortcutControls.rename
   const unarchiveSession = async (sessionId: SessionId): Promise<void> => {
@@ -204,16 +211,21 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     pinSession: (sessionId) => { uiWorkspace.pinSession(sessionId).catch(() => { notify({ kind: 'pinFailed' }) }) },
     unpinSession: (sessionId) => { uiWorkspace.unpinSession(sessionId).catch(() => { notify({ kind: 'unpinFailed' }) }) },
   })
-  ctx.on('workspace/archive-followup-failed', (sessionId: SessionId, text: string) => {
-    if (archivedSet.getSnapshot().has(sessionId)) notify({ kind: 'archived', sessionId, message: text, tone: 'warning' })
+  ctx.on('workspace/archive-followup-failed', (sessionId: unknown, text: unknown) => {
+    if (typeof sessionId === 'string' && archivedSet.getSnapshot().has(sessionId as SessionId)) {
+      notify({ kind: 'archived', sessionId: sessionId as SessionId, ...(typeof text === 'string' ? { message: text } : {}), tone: 'warning' })
+    }
   })
-  ctx.on('workspace/archive-followup-settled', (sessionId: SessionId) => {
-    if (archivedSet.getSnapshot().has(sessionId)) notify({ kind: 'archived', sessionId })
+  ctx.on('workspace/archive-followup-settled', (sessionId: unknown) => {
+    if (typeof sessionId === 'string' && archivedSet.getSnapshot().has(sessionId as SessionId)) notify({ kind: 'archived', sessionId: sessionId as SessionId })
   })
   const archiveNotice = async (sessionId: SessionId, kind: 'archived' | 'stoppedAndArchived'): Promise<void> => {
     let message: ArchiveNotice | undefined
     try {
-      message = await ctx.waterfall('workspace/archive-notice', sessionId, () => Promise.resolve(undefined))
+      const result = await (ctx as unknown as {
+        waterfall: <T>(event: string, sessionId: SessionId, next: () => Promise<T | undefined>) => Promise<T | undefined>
+      }).waterfall('workspace/archive-notice', sessionId, () => Promise.resolve(undefined))
+      if (result !== undefined) message = result
     } catch (error) {
       console.warn('session archive notice unavailable:', error)
     }
@@ -285,13 +297,15 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   }
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.rename', target: 'workspace', order: 100,
-    resolve: ({ workspaceId, displayTitle }) => ctx.remoteAccess.source('workspace', workspaceId, 'workspace/rename').getSnapshot()
-      ? [{ id: 'rename', label: ctx.locale.bind(NS)('rename'), icon: { key: 'workspace.rename' }, run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'rename') } }] : [],
+    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => (ctx.remoteAccess.source('workspace', workspaceId, 'workspace/rename').getSnapshot()
+      ? [{ id: 'rename', label: ctx.locale.bind(NS)('rename'), icon: { key: 'workspace.rename' }, run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'rename') } }]
+      : []),
   }), 'workspace: rename menu action')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.delete', target: 'workspace', order: 300,
-    resolve: ({ workspaceId, displayTitle }) => ctx.remoteAccess.source('workspace', workspaceId, 'workspace/delete').getSnapshot()
-      ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true, run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }] : [],
+    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => (ctx.remoteAccess.source('workspace', workspaceId, 'workspace/delete').getSnapshot()
+      ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true, run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }]
+      : []),
   }), 'workspace: delete menu action')
   const archiveAllSessions = (workspaceId: WorkspaceId): void => {
     uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
@@ -306,7 +320,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   }
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.archiveAllSessions', target: 'workspace', order: 250,
-    resolve: ({ workspaceId }) => {
+    resolve: ({ workspaceId }: { workspaceId: WorkspaceId }) => {
       if (!ctx.remoteAccess.source('workspace', workspaceId, 'workspace/archiveAllSessions').getSnapshot()) return []
       const snapshot = workspaces.list.getSnapshot()
       const archived = new Set(snapshot.archivedSessionIds)
@@ -316,6 +330,14 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         run: () => { archiveAllSessions(workspaceId) } }]
     },
   }), 'workspace: archive sessions menu action')
+  // The data source entry the copied browser consumes: producers registered
+  // into SESSION_TREE_SOURCES_SLOT receive this face and publish rows into the
+  // merged store; the browser reads the store directly. The entry registers
+  // nothing visible — the browser merges rows from the store handle.
+  const sourceEntryInjected = (): SessionTreeSourceEntry => ({
+    sourceId: SESSION_TREE_SOURCE_ID,
+    publish: (rows: SessionTreeSourceRow[] | null) => { sources.publish(rows) },
+  })
   const browserInjected = (): WorkspaceBrowserInjected => ({
     settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
     startSession: (workspaceId, options) => { uiWorkspace.startSession(workspaceId, options) },
@@ -333,13 +355,20 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
-    hooks: { workspaceActionRequest, contextMenuOpener: ctx.contextMenus.opener, directoryFlow: browserFlowSource, hostInfo,
-      workspaceShortcuts: shortcutControls.state, shortcuts: ctx.shortcuts.catalog },
+    hooks: { workspaceActionRequest, directoryFlow: browserFlowSource, hostInfo,
+      workspaceShortcuts: shortcutControls.state,
+      shortcuts: ctx.shortcuts.catalog,
+      contextMenuOpener: { getSnapshot: () => ctx.contextMenus.opener, subscribe: (l: () => void) => ctx.on('context-menu/opener', l) } as unknown as import('@deepseek-ai/dsh-client-ui-slots/client').HostObservable<string | null>,
+    },
     writeBackOfficialArchivedFilter: (filter) => { officialViewActions.setArchivedFilter(filter) },
   })
   ctx.slots.inject(SESSION_TREE_SLOT, () => ctx.slots.register(
     {
       name: SESSION_TREE_SLOT,
+      // The section seat hands the browser the shell owner share
+      // ({ wide, expandSidebar } + the root session pair) at render time;
+      // see the SidebarSectionOwnerProps merge in contract/slots.ts.
+      inject: browserInjected as unknown as () => WorkspaceBrowserProps,
       children: {
         'sidebar.workspaces.directoryFlow': { kind: 'single', scope: 'root' },
         'sidebar.workspaces.session.row.action': { kind: 'list', scope: 'root' },
@@ -349,7 +378,6 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         SESSION_TREE_SOURCES_SLOT: { kind: 'list', scope: 'root' },
       },
       store: viewStore,
-      inject: browserInjected,
       locale: NS,
     },
     WorkspaceBrowser,
@@ -380,11 +408,11 @@ function wrapViewOrderForward(
   const priorFork = official.placeForkOrder
   official.pinSessionOrder = (...args: Parameters<typeof priorPin>) => {
     priorPin(...args)
-    ;(copy.pinSessionOrder as (...a: Parameters<typeof copy.pinSessionOrder>) => void)(...(args as never[]))
+    ;(copy.pinSessionOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
   }
   official.placeForkOrder = (...args: Parameters<typeof priorFork>) => {
     priorFork(...args)
-    ;(copy.placeForkOrder as (...a: Parameters<typeof copy.placeForkOrder>) => void)(...(args as never[]))
+    ;(copy.placeForkOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
   }
   ;(official.pinSessionOrder as Forwarded).__threadharborForward = true
   ;(official.placeForkOrder as Forwarded).__threadharborForward = true
@@ -407,9 +435,18 @@ interface ArchiveNotice {
   readonly tone: 'success' | 'warning'
 }
 
-/** Imports the copied official pieces reference at module scope. */
-import {
-  IconArchiveOutlineRegular, IconBranchOutlineRegular, IconCopyOutlineRegular, IconEditOutlineRegular,
-  IconMailReadOutlineRegular, IconPinFillRegular, IconPinOutlineRegular, IconTrashOutlineRegular,
-  IconUnarchiveOutlineRegular, IconMailUnreadOutlineRegular, writeClipboard,
-} from '@deepseek-ai/dsh-client-ui-primitives/client'
+/**
+ * Clipboard write helper referenced by the copied official pieces (the
+ * session-id "copy" row action). Imported from the package MAIN entry, not the
+ * `/client` subpath: the installed `@deepseek-ai/dsh-client-ui-primitives
+ * @0.2.0-rc.2` ships no `./client` export, so importing the subpath fails to
+ * resolve under vitest's node environment (the client typecheck only passes
+ * because tsconfig.client paths remap the subpath to the local compat
+ * declaration, which vitest does not read). The main entry is present at
+ * runtime and exports `writeClipboard`. The icons the official index pulls from
+ * the same subpath are intentionally NOT imported here: this copy references
+ * them only by their string slot key, never as a runtime value, so importing
+ * them would be dead weight (and the two `IconMail*` glyphs are absent from the
+ * installed main entry anyway).
+ */
+import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'

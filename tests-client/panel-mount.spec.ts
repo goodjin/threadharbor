@@ -20,6 +20,11 @@ import { describe, expect, it, vi } from 'vitest'
 // renders over ui-primitives' styled components — CSS modules Node cannot load.
 // Nothing in this spec renders them.
 vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => await import('./stubs/ui-primitives.ts'))
+// The `/client` subpath is a rolldown bundle that self-bootstraps through
+// `window.__ModuleLoader__.load` on evaluation, which throws before jsdom is
+// usable. The session-tree browser copy imports it via `src/client/index.ts`;
+// mock it away here — this spec renders none of its components.
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => await import('./stubs/ui-primitives-client.ts'))
 
 import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
 import { createElement } from 'react'

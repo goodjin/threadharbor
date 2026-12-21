@@ -1,14 +1,19 @@
 /**
  * 编译期兼容声明：@deepseek-ai/dsh-client-shortcuts@0.3.0-rc.2 的 `/client` 入口。
- * 0.2.0-rc.2 的 node_modules 里没有这个包。
- * 来源：src/client/types.ts、src/binding.ts、src/client/index.ts。
+ * 0.2.0-rc.2 的 node_modules 里没有这个包（桌面版宿主包，通过 dsh-web-app bundle 提供）。
+ * 来源：src/client/index.ts、src/binding.ts、src/client/index.ts。
  * 升级 threadharbor 的 @deepseek-ai/* 依赖到 0.3.0-rc.2 后删除本文件。
  */
 declare module '@deepseek-ai/dsh-client-shortcuts/client' {
   import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 
-  /** Stable command identity owned by the registering feature (real 0.3.0 type: Branded<'ShortcutCommandId'>). */
-  export type ShortcutCommandId = string
+  /**
+   * Branded command id. The real 0.3.0-rc.2 type is Branded<'ShortcutCommandId'>
+   * (an opaque branded string); it is declared here as a branded string shape
+   * so the copy's literal-id registrations (`'session.toggleRead' as
+   * ShortcutCommandId`) stay type-safe and the catalog entry `id` fields match.
+   */
+  export type ShortcutCommandId = string & { readonly __shortcutCommandId: true }
   export type ShortcutPlatform = 'macos' | 'windows' | 'linux'
   export type ShortcutRuntime = 'desktop' | 'web'
   export type ShortcutProfile = `${ShortcutRuntime}:${ShortcutPlatform}`

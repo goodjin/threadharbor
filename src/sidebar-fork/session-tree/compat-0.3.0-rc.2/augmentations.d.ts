@@ -12,6 +12,8 @@ export {}
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
+    /** Window-local locale dictionaries and binding (0.3.0-rc.2 dsh-client-locale/client). */
+    locale: import('@deepseek-ai/dsh-client-locale/client').Locale
     /** Workspace Controller's Client service face (0.3.0-rc.2 dsh-api-workspace-controller/client). */
     workspaces: import('@deepseek-ai/dsh-api-workspace-controller/client').IWorkspaces
     /** Window-local application commands and effective keycap catalog (0.3.0-rc.2 dsh-client-shortcuts/client). */
@@ -22,11 +24,33 @@ declare module '@deepseek-ai/cordis' {
     uiSession: {
       readonly sessionStatus: import('@deepseek-ai/dsh-client-ui-session-status/client').UiSessionStatus
     }
-    /** Locale runtime (0.3.0-rc.2 dsh-client-locale/client); the copy only calls bind(). */
-    locale: {
-      bind<N extends string>(namespace: N): (key: string, params?: Record<string, unknown>) => string
-      subscribe(listener: () => void): () => void
+    /** Shared ellipsis menu host (0.3.0-rc.2 dsh-client-ui-context-menu/client). */
+    contextMenus: {
+      register(options: import('@deepseek-ai/dsh-client-ui-context-menu/client').ContextMenuRegistration): () => void
+      readonly opener: import('@deepseek-ai/dsh-client-ui-context-menu/client').ContextMenuOpener
     }
+    /** Cross-client event bus (0.3.0-rc.2 cordis Events augmentation). */
+    on<N extends string>(name: N, listener: (...args: never[]) => void): () => void
+    emit<N extends string>(name: N, ...args: never[]): void
+  }
+
+  /** Events emitted on the Context bus that the copy listens to or fires (0.3.0-rc.2 ui-workspace). */
+  interface Events {
+    'workspace/sessions-archived': (sessionIds: readonly import('@deepseek-ai/dsh-session/types').SessionId[]) => void
+    /** 0.3.0-rc.2 dsh-client-ui-workspace/client Toast: archive follow-up failed. */
+    'workspace/archive-followup-failed': (opts: { readonly sessionId: import('@deepseek-ai/dsh-session/types').SessionId; readonly error: unknown }) => void
+    /** 0.3.0-rc.2 dsh-client-ui-workspace/client Toast: archive follow-up settled. */
+    'workspace/archive-followup-settled': (opts: { readonly sessionId: import('@deepseek-ai/dsh-session/types').SessionId; readonly archived: boolean }) => void
+    /** 0.3.0-rc.2 dsh-client-ui-workspace/client Toast: archive notice. */
+    'workspace/archive-notice': (message: string) => void
+  }
+}
+
+declare module '@deepseek-ai/dsh-client-locale/client' {
+  /** Window-local locale dictionaries and binding (0.3.0-rc.2 dsh-client-locale/client). */
+  export interface Locale {
+    register<NS extends string>(ns: NS, dict: Record<string, unknown>): void
+    bind<NS extends string>(ns: NS): (key: string) => string
   }
 }
 

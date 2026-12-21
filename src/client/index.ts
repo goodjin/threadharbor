@@ -66,6 +66,8 @@ import type { AgentListPort, AgentPanelBusinessProps, ProbeStarter } from '../pa
 import { NAMESPACE, en, fallbackT, zh } from '../locales.ts'
 import type { ClientLocaleKey, RuntimeT } from '../locales.ts'
 import { forkSidebarEnabled, registerForkSidebar } from '../sidebar-fork/register.ts'
+import { apply as applySessionTree } from '../sidebar-fork/session-tree/register.ts'
+import type { Context as SessionTreeContext } from '@deepseek-ai/cordis'
 import type { ForkShortcutRow, ForkSidebarFace, ForkSlotEntry, ForkSlotHost, ForkSnapshot } from '../sidebar-fork/register.ts'
 import { registerRightSidebarEntries } from '../right-sidebar-entries.tsx'
 import type { RightSidebarEntrySlots, RightSidebarTabRegistry } from '../right-sidebar-entries.tsx'
@@ -97,8 +99,17 @@ import type { RightSidebarEntrySlots, RightSidebarTabRegistry } from '../right-s
  * 不声明的话，这一读会抛 cannot get property。
  * `layout`：侧栏外壳 fork 要经它收起/展开列、切主面板（官方 ui-sidebar 同样
  * 声明）。ui-layout 是框架自身那一列的主人，一定在图上。
+ * 会话树浏览器（复制改造的官方 ui-workspace）另需这几项，缺一项运行时会
+ * 在浏览器注册处抛错（safeRegister 会接住并只记一行日志，列表就空了）：
+ * - `workspaces`：工作区/会话对象层，浏览器的目录流、置顶归档、打开会话全
+ *   走它（官方 ui-workspace 声明了它）；
+ * - `shortcuts`：浏览器读 `ctx.shortcuts.catalog` 渲染 ⌘K/⌘O 等按键提示；
+ * - `contextMenus`：工作区菜单与会话菜单的贡献注册（target 为 'workspace'
+ *   等官方目标种类，官方 ui-workspace 声明了它）；
+ * - `remoteAccess`：按工作区 id 探测 `workspace/rename` 等能力，决定菜单项
+ *   画不画（官方 ui-workspace 声明了它）。
  */
-export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'uiConversation', 'uiWorkspace', 'sessions', 'locale']
+export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'uiConversation', 'uiWorkspace', 'sessions', 'workspaces', 'shortcuts', 'contextMenus', 'remoteAccess', 'locale']
 
 // The panel's pieces are one published surface: the verify-build step reads
 // every export under src/client and requires it in the built artifact, and a
@@ -417,6 +428,11 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
       const fork = registerForkSidebar(ctx.slots as unknown as ForkSlotHost, forkSidebarFace(ctx, log))
       ctx.effect(() => () => { fork.dispose() }, 'threadharbor: sidebar fork')
     }, message => log.warn(message))
+    // 会话树浏览器（设计文档 §2.1）：外壳声明自有孔 `threadharbor
+    // .sidebar.sessionTree`（在 SIDEBAR_FORK_CHILDREN 里），官方列表条目
+    // 因此永不注册；这里把复制改造的官方浏览器挂进那个孔。开关 off 时外壳、
+    // 孔、复制件一起不注册（§7.4）。
+    safeRegister('session tree browser', () => { applySessionTree(ctx as unknown as SessionTreeContext) }, message => log.warn(message))
   } else {
     log.info('sidebar fork: off — the official ui-sidebar keeps the column')
   }

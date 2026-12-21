@@ -203,10 +203,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     private readonly sessions: ISessions,
     private readonly view: Pick<WorkspaceViewStoreActions, 'pinSessionOrder' | 'placeForkOrder'>,
     private readonly notify: (toast: RowToast) => void,
-    recentViewLimit: ObservableSnapshot<number | undefined>,
+    recentViewLimit?: ObservableSnapshot<number | undefined>,
   ) {
     super(ctx, 'uiWorkspace')
-    this.recentViews = new RecentSessionViews(sessions, workspaces, ctx.uiSession.sessionStatus, recentViewLimit)
+    this.recentViews = new RecentSessionViews(sessions, workspaces, ctx.uiSession.sessionStatus, recentViewLimit ?? createSnapshotStore<number | undefined>(undefined))
     ctx.effect(() => {
       const stop = this.watchNavigation()
       const stopRecentViews = this.recentViews.start()

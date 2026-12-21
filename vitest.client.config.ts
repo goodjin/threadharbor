@@ -1,5 +1,16 @@
 import { defineConfig } from 'vitest/config'
 
+// Two `@deepseek-ai` packages the session-tree browser copy imports are not
+// installed in this worktree's node_modules (`dsh-util-text-search` for
+// TextSearchIndex, `dsh-util-values` for assertNever, `dsh-util-workspace-path`
+// for workspaceTitleOf), so vitest's node resolver cannot find them. All three
+// are provided by the host at 0.3.0-rc.2; for the test run we point the bare
+// specifiers at that host package's ESM entry. This is test-only — it does not
+// touch dependencies, the lockfile, or the shipped bundle (which resolves the
+// packages from the installed node_modules at build/runtime). Remove the
+// aliases once the devDependencies are installed.
+const HOST_PKGS = '/tmp/dsh-asar/dsh/node_modules/@deepseek-ai'
+
 export default defineConfig({
   esbuild: {
     // The client half is jsx: react-jsx (automatic runtime) per tsconfig.base.
@@ -8,6 +19,15 @@ export default defineConfig({
     // — without it the classic transform emits bare `React.createElement` and the
     // renderer dies with "React is not defined".
     jsx: 'automatic',
+  },
+  resolve: {
+    alias: [
+      { find: /^@deepseek-ai\/dsh-client-ui-primitives\/client$/, replacement: `${HOST_PKGS}/dsh-client-ui-primitives/lib/client.js` },
+      { find: /^@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$/, replacement: `${HOST_PKGS}/dsh-api-workspace-controller/lib/types/default-workspace.js` },
+      { find: /^@deepseek-ai\/dsh-util-text-search$/, replacement: `${HOST_PKGS}/dsh-util-text-search/lib/index.js` },
+      { find: /^@deepseek-ai\/dsh-util-values$/, replacement: `${HOST_PKGS}/dsh-util-values/lib/index.js` },
+      { find: /^@deepseek-ai\/dsh-util-workspace-path$/, replacement: `${HOST_PKGS}/dsh-util-workspace-path/lib/index.js` },
+    ],
   },
   test: {
     include: ['tests-client/**/*.spec.ts'],

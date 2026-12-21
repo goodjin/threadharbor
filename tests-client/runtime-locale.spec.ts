@@ -11,6 +11,12 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
+// The client entry reaches the session-tree browser copy's chain, which imports
+// `@deepseek-ai/dsh-client-ui-primitives/client` — a rolldown bundle that
+// self-bootstraps through `window.__ModuleLoader__.load` on evaluation and
+// throws in a node environment. This spec only tests runtime locale strings,
+// not that package, so mock the subpath away.
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => await import('./stubs/ui-primitives-client.ts'))
 import { agentListPort, panelProbe } from '../src/client/index.ts'
 import { openSessionGateway } from '../src/gateway.ts'
 import { startHostStore } from '../src/host-store.ts'

@@ -1,0 +1,67 @@
+/**
+ * A stand-in for `@deepseek-ai/dsh-client-ui-primitives/client` for specs that
+ * pull the client entry in (via the session-tree browser copy's chain) only to
+ * reach this repo's own surfaces, never to render the styled primitives.
+ *
+ * The real `/client` entry is a rolldown bundle that self-bootstraps through
+ * `window.__ModuleLoader__.load` the moment it is evaluated — which throws in a
+ * node environment (`runtime-locale.spec.ts`) and before jsdom can help in
+ * `panel-mount.spec.ts`. The session-tree browser copy imports Button / Modal /
+ * Menu / Tooltip / StateDot / icons / hooks from it, so any spec that touches
+ * `src/client/index.ts` would die on that bootstrap though it renders none of
+ * them. Mocking the subpath away through this file lets imports resolve; every
+ * export is a component returning null (or a harmless constant), so nothing the
+ * copy actually renders shows up.
+ *
+ * A Proxy would be shorter and wrong — it would answer `then` with a function,
+ * turning the module namespace into a thenable that never settles — so each name
+ * the copy imports is listed explicitly.
+ */
+
+import type * as React from 'react'
+
+/** A styled primitive standing in for any of the package's components. */
+const nothing = (): null => null
+
+export const Button = nothing
+export const Modal = nothing
+export const Menu = nothing
+export const Tooltip = nothing
+export const StateDot = nothing
+export const HoverCard = nothing
+export const HoverCardGroup = nothing
+export const AnimatedRows = nothing
+export const MarqueeText = nothing
+
+export const IconArchiveOutlineRegular = nothing
+export const IconArchiveCheckOutlineRegular = nothing
+export const IconArchiveOffOutlineRegular = nothing
+export const IconChevronsUpDownOutlineRegular = nothing
+export const IconClockOutlineRegular = nothing
+export const IconCloseFillRegular = nothing
+export const IconFlatListOutlineRegular = nothing
+export const IconFolderCloseRegular = nothing
+export const IconFolderOpenRegular = nothing
+export const IconNewChatOutlineRegular = nothing
+export const IconPinFillRegular = nothing
+export const IconPlusOutlineRegular = nothing
+export const IconProjectAddOutlineRegular = nothing
+export const IconQueueOutlineRegular = nothing
+export const IconSearchOutlineRegular = nothing
+export const IconSlidersTwoOutlineRegular = nothing
+export const IconTriangleRightFillRegular = nothing
+export const IconUnarchiveOutlineRegular = nothing
+export const IconWorkspaceTreeOutlineRegular = nothing
+
+export type StateDotState = 'done' | 'warning' | 'ongoing' | 'error' | 'idle'
+
+export type MenuEntry = never
+
+/** A pass-through for the hover-marquee hook; the copy never invokes it here. */
+export const useHoverMarquee = (): unknown => null
+
+/** Row drag preview is unused in these specs; a no-op pair is enough. */
+export const useRowDragPreview = (): unknown => null
+
+/** Relative time text: these specs render no rows, so the identity is enough. */
+export const relativeTime = (value: unknown): unknown => value

@@ -30,6 +30,7 @@ import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/d
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { ArchivedFilter } from '../tree.ts'
+import type { SessionTreeSourceEntry } from '../../sources.ts'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
 import type { StartSessionOptions } from '../navigation.ts'
 import type {} from './toast.ts'
@@ -217,7 +218,33 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
     'threadharbor.sessionTree.sources': { kind: 'list'; scope: 'root' }
   }
 
+  /**
+   * Local merge of the shell's section-seat owner share (declared by
+   * dsh-client-ui-sidebar's contract): the shell's renderSlot call passes
+   * { wide, expandSidebar } in addition to the { sessionId, displayTitle }
+   * pair the copied browser's rows consume. Compile-only merge; at runtime
+   * the shell passes the union object. Remove once threadharbor's
+   * @deepseek-ai client deps reach 0.3.0-rc.2 and the copy declares the
+   * hole with the shell's own owner type.
+   */
+
+  interface SidebarSectionOwnerProps extends SessionRowOwnerProps {
+    /** Shell fold-state output: wide renders the full browser, rail the icon column. */
+    wide: boolean
+    /** Ensure the sidebar is visible; safe to call while already expanded. */
+    expandSidebar: () => void
+  }
+
   interface SlotFactoryMap {
+    /**
+     * Fork-owned data source hole: the Router child-session source registers
+     * here; each entry provides `{ sourceId, publish(rows) }` (the copy's
+     * browser subscribes and merges the published rows).
+     */
+    'threadharbor.sessionTree.sources': {
+      scope: 'root'
+      props: SessionTreeSourceEntry
+    }
     /**
      * The blank-session hero's Workspace picker for another plugin's surface:
      * a menu of the existing Workspaces plus "Add workspace…", which runs the
@@ -254,6 +281,7 @@ export type DirectoryPickingInjected = {
     directoryFlow: HostObservable<boolean>
   }
 }
+
 
 /** Component-side view of the picking share: the bound occupancy selector hook. */
 export type DirectoryPickingHooks = PropsHooks<DirectoryPickingInjected['hooks']>

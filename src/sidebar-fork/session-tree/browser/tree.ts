@@ -6,7 +6,13 @@
 import {
   type SessionListState, type SessionSearchResultItem, type SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
-import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
+// Local copy of the official `selectSessionDirectory` (0.3.0-rc.2
+// `@deepseek-ai/dsh-api-session-controller/client/directories`). The installed
+// 0.2.0-rc.2 package does not publish that subpath, so vitest's node resolver
+// (which, unlike tsc, ignores tsconfig paths) cannot load it; the function is a
+// pure, dependency-free snapshot read, so inlining it here keeps the tree
+// copy self-contained. Upgrade threadharbor's dependency to 0.3.0-rc.2 and
+// switch back to importing it when the subpath resolves.
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
   SessionStatusSnapshot,
@@ -403,6 +409,24 @@ function runningChildCount(list: SessionListState, parentId: SessionId, statuses
     (count, child) => count + ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true ? 1 : 0),
     0,
   ) ?? 0
+}
+
+/** A projected string value by key, from a values object whose keys the Client compilation does not declare. */
+function projectedString(values: object | undefined, key: string): string | undefined {
+  if (values === undefined) return undefined
+  const value: unknown = Reflect.get(values, key)
+  return typeof value === 'string' ? value : undefined
+}
+
+/**
+ * The directory one Session works in, as the Client knows it: the projected
+ * `workingDirectory`. Local copy of the official selector — see the import note
+ * above for why it is inlined instead of imported.
+ */
+function selectSessionDirectory(state: SessionListState, sessionId: SessionId): string | undefined {
+  return projectedString(state.projectionsBySession[sessionId]?.values, 'workingDirectory')
+    ?? projectedString(state.byId[sessionId]?.projectionValues, 'workingDirectory')
+    ?? state.byId[sessionId]?.cwd
 }
 
 function sessionNode(
