@@ -63,5 +63,11 @@ export const useHoverMarquee = (): unknown => null
 /** Row drag preview is unused in these specs; a no-op pair is enough. */
 export const useRowDragPreview = (): unknown => null
 
-/** Relative time text: these specs render no rows, so the identity is enough. */
-export const relativeTime = (value: unknown): unknown => value
+/** Relative time: mirror the official shape `{ unit, n }` for timeLabel. */
+export const relativeTime = (at: number, now: number): { unit: string; n: number } => {
+  const diff = Math.max(0, now - at)
+  if (diff < 60_000) return { unit: 'now', n: 0 }
+  if (diff < 3_600_000) return { unit: 'minutes', n: Math.floor(diff / 60_000) }
+  if (diff < 86_400_000) return { unit: 'hours', n: Math.floor(diff / 3_600_000) }
+  return { unit: 'days', n: Math.floor(diff / 86_400_000) }
+}
