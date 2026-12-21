@@ -8,9 +8,9 @@ import type { ArchiveToastEntryProps, ToastEntryProps, WorkspaceToastProps } fro
  * @param props - Keyed payload, injected display mapping, locale, and Factory renderer.
  * @returns The shared Toast occurrence.
  */
-export function ToastEntry<P extends PropsRuntime<'workspace.toast'>>(props: ToastEntryProps<P>) {
+export function ToastEntry<P extends PropsRuntime<'threadharbor.sessionTree.toast'>>(props: ToastEntryProps<P>) {
   const { dismissToast, display, t, renderFactorySlot, seq } = props
-  return renderFactorySlot('workspace.toast.content', { ...display(props, t, dismissToast), seq, onDone: dismissToast })
+  return renderFactorySlot('threadharbor.sessionTree.toast.content', { ...display(props, t, dismissToast), seq, onDone: dismissToast })
 }
 
 /**
@@ -22,7 +22,7 @@ export function ArchiveToastEntry(props: ArchiveToastEntryProps) {
   const { dismissToast, display, filterAction, useStore, t, renderFactorySlot, seq } = props
   const archivedVisible = useStore(state => (state.archivedFilter ?? 'default') !== 'default')
   const fields = display(props, t, dismissToast)
-  return renderFactorySlot('workspace.toast.content', {
+  return renderFactorySlot('threadharbor.sessionTree.toast.content', {
     ...fields,
     actions: [...fields.actions ?? [], ...archivedVisible ? [] : [filterAction(props, t, dismissToast)]],
     seq,

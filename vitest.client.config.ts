@@ -29,6 +29,34 @@ export default defineConfig({
       { find: /^@deepseek-ai\/dsh-util-workspace-path$/, replacement: `${HOST_PKGS}/dsh-util-workspace-path/lib/index.js` },
     ],
   },
+  plugins: [
+    // The session-tree browser copy (verbatim from the official ui-workspace)
+    // imports local `.module.css` stylesheets (e.g.
+    // `../rows/WorkspaceBrowser.module.css`). Node's ESM loader refuses the
+    // unknown `.css` extension when a spec imports a source module that in turn
+    // imports one, so the import fails at collection. Serve an empty module for
+    // the stylesheets pulled in by the copied *dialog* files (session-actions
+    // and RenameSession), whose specs assert on text/call-backs, never styling.
+    // Scoped by importer so the row/child-row specs — which DO assert on real
+    // CSS-module class names (css.roleTag, css.selected, …) — keep the real
+    // stylesheet. Test-only — build/runtime resolve the real stylesheets.
+    {
+      name: 'session-tree-empty-css',
+      enforce: 'pre',
+      resolveId(source, importer) {
+        if (!source.includes('.module.css')) return null
+        if (!importer) return null
+        if (importer.includes('session-actions/') || importer.endsWith('RenameSession.tsx')) {
+          return '\0session-tree-empty.css'
+        }
+        return null
+      },
+      load(id) {
+        if (id === '\0session-tree-empty.css') return 'export default {}'
+        return null
+      },
+    },
+  ],
   test: {
     include: ['tests-client/**/*.spec.ts'],
     // The browser half now imports `@deepseek-ai/dsh-client-ui-primitives` (the

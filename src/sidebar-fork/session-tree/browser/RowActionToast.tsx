@@ -10,5 +10,5 @@ import type {} from './contract/toast.ts'
 export function RowActionToast({ useToast, dismissToast, renderSlot }: RowToastProps) {
   const notice = useToast(current => current)
   if (notice === null) return null
-  return renderSlot('workspace.toast', { ...notice, dismissToast }, { entryKey: notice.kind })
+  return renderSlot('threadharbor.sessionTree.toast', { ...notice, dismissToast }, { entryKey: notice.kind })
 }

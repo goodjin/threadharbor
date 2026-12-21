@@ -553,7 +553,7 @@ export type SessionArchiveConfirmProps =
 /** Props of the existing overlay's keyed notice dispatcher. */
 export type RowToastProps =
   PropsRuntime<'shell.overlay'>
-  & PropsRenderSlots<'workspace.toast'>
+  & PropsRenderSlots<'threadharbor.sessionTree.toast'>
   & Pick<RowToastInjected, 'dismissToast'>
   & PropsHooks<RowToastInjected['hooks']>
 

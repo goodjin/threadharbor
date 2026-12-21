@@ -47,6 +47,8 @@ import { createWorkspaceViewStore } from './browser/stores.ts'
 import type { WorkspaceViewStoreActions } from './browser/stores.ts'
 import { WorkspaceBrowser } from './browser/WorkspaceBrowser.tsx'
 import { registerToasts } from './browser/toast/register.ts'
+import { SessionRenameDialog } from './browser/RenameSession.tsx'
+import { SessionArchiveConfirmDialog } from './browser/session-actions/ArchiveSession.tsx'
 import {
   createSessionTreeSourcesStore, SESSION_TREE_SOURCE_ID,
   type SessionTreeSourceEntry, type SessionTreeSourceRow,
@@ -228,9 +230,18 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   const markSession = (sessionId: SessionId, unread: boolean): void => {
     ctx.uiSession.sessionStatus.mark(sessionId, unread).catch(() => { notify({ kind: 'readingFailed' }) })
   }
-  const renameRequest = shortcutControls.state
+  const renameRequest = shortcutControls.renameRequest
   const archiveRequest = createSnapshotStore<SessionArchiveConfirmRequest | null>(null)
   const requestSessionRename = shortcutControls.rename
+  // The row's double-click rename writes the copy's own request store
+  // (shortcutControls.state.renameTarget), so the copy's rename dialog — not
+  // the official overlay's — opens; the dialog confirms through the copy's
+  // UiWorkspaceService.renameSession hop.
+  const renameDialogInjected = (): SessionRenameDialogInjected => ({
+    hooks: { renameRequest },
+    settleSessionRename: () => { shortcutControls.closeRename() },
+    renameSession: (sessionId, title) => uiWorkspace.renameSession(sessionId, title),
+  })
   const unarchiveSession = async (sessionId: SessionId): Promise<void> => {
     try { await uiWorkspace.unarchiveSession(sessionId) } catch (reason: unknown) { console.warn('session unarchive rejected:', reason) }
   }
@@ -289,6 +300,22 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
       await uiWorkspace.archiveSession(sessionId, { stopActivity: true })
       await archiveNotice(sessionId, 'stoppedAndArchived')
     },
+  })
+  // The surfaces the copy's row actions raise live in the frame-wide shell
+  // overlay: they must outlive the row menu the action sat in. Each entry is
+  // namespaced `threadharbor.*` so it never collides with the official
+  // ui-workspace apply's `workspace.*` overlay entries, which stay in charge of
+  // the official (unloaded) list. Registering them here is safe precisely
+  // because the fork's slot never renders: the official registrations' keyed
+  // hole (`workspace.toast`) goes unwired, so the copy dispatches its own
+  // notices through `threadharbor.sessionTree.toast` instead.
+  ctx.slots.inject('shell.overlay', function* () {
+    yield ctx.slots.register({
+      name: 'shell.overlay', id: 'threadharbor.session-rename', locale: NS, inject: renameDialogInjected,
+    }, SessionRenameDialog)
+    yield ctx.slots.register({
+      name: 'shell.overlay', id: 'threadharbor.session-archive', locale: NS, inject: archiveConfirmInjected,
+    }, SessionArchiveConfirmDialog)
   })
   const forkInjected = (): ForkSessionInjected => ({
     forkSession: (sessionId) => {

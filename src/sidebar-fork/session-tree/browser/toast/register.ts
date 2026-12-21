@@ -43,81 +43,81 @@ export function registerToasts(
       onClick: () => { dismiss(); actions.showArchived() },
     }),
   })
-  ctx.slots.registerFactory({ name: 'workspace.toast.content', scope: 'root' }, WorkspaceToast)
-  ctx.slots.inject('workspace.toast', function* () {
+  ctx.slots.registerFactory({ name: 'threadharbor.sessionTree.toast.content', scope: 'root' }, WorkspaceToast)
+  ctx.slots.inject('threadharbor.sessionTree.toast', function* () {
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'readingFailed', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'readingFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'readingFailed'> => ({
         display: (_notice, t) => ({ text: t('toast.readingFailed'), tone: 'warning' }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'readingFailed'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'readingFailed'>>)
 
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'sessionIdCopied', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'sessionIdCopied', locale: 'workspace',
       inject: (): ToastDisplayInjected<'sessionIdCopied'> => ({
         display: (_notice, t) => ({ text: t('toast.sessionIdCopied'), tone: 'success' }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'sessionIdCopied'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'sessionIdCopied'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'sessionIdCopyFailed', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'sessionIdCopyFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'sessionIdCopyFailed'> => ({
         display: (_notice, t) => ({ text: t('toast.sessionIdCopyFailed'), tone: 'warning' }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'sessionIdCopyFailed'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'sessionIdCopyFailed'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'pinFailed', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'pinFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'pinFailed'> => ({
         display: (_notice, t) => ({ text: t('toast.pinFailed'), tone: 'warning' }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'pinFailed'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'pinFailed'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'unpinFailed', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'unpinFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'unpinFailed'> => ({
         display: (_notice, t) => ({ text: t('toast.unpinFailed'), tone: 'warning' }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'unpinFailed'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'unpinFailed'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'archivedNotOpenable', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'archivedNotOpenable', locale: 'workspace',
       inject: (): ToastDisplayInjected<'archivedNotOpenable'> => ({
         display: (_notice, t) => ({ text: t('toast.archivedNotOpenable'), tone: 'warning' }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'archivedNotOpenable'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'archivedNotOpenable'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'defaultWorkspaceFailed', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'defaultWorkspaceFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'defaultWorkspaceFailed'> => ({
         display: (_notice, t) => ({ text: t('defaultWorkspace.failed'), tone: 'warning' }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'defaultWorkspaceFailed'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'defaultWorkspaceFailed'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'shortcutForkFailed', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'shortcutForkFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'shortcutForkFailed'> => ({
         display: (notice, t) => ({
           text: t(notice.reason === 'unavailable' ? 'shortcut.noCompletedTurn' : 'shortcut.forkFailed'), tone: 'plain',
         }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'shortcutForkFailed'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'shortcutForkFailed'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'createFailed', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'createFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'createFailed'> => ({
         display: (notice, t) => ({ text: t('toast.createFailed', { message: notice.message }), tone: 'warning', holdMs: 6000 }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'createFailed'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'createFailed'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'forkRequiresOpen', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'forkRequiresOpen', locale: 'workspace',
       inject: (): ToastDisplayInjected<'forkRequiresOpen'> => ({
         display: (notice, t, dismiss) => ({
           text: t('toast.forkRequiresOpen'), tone: 'warning', holdMs: 6000,
           actions: [{ label: t('toast.openForkSource'), onClick: () => { dismiss(); actions.openForkSource(notice.sessionId) } }],
         }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'forkRequiresOpen'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'forkRequiresOpen'>>)
     for (const key of ['archived', 'stoppedAndArchived', 'workspaceSessionsArchived'] as const) {
       yield ctx.slots.register({
-        name: 'workspace.toast', key, locale: 'workspace', store: viewStore, inject: archiveInjected,
+        name: 'threadharbor.sessionTree.toast', key, locale: 'workspace', store: viewStore, inject: archiveInjected,
       }, ArchiveToastEntry)
     }
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'workspaceSessionsActive', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'workspaceSessionsActive', locale: 'workspace',
       inject: (): ToastDisplayInjected<'workspaceSessionsActive'> => ({
         display: (notice, t) => ({
           text: t(notice.count === 1 ? 'toast.workspaceSessionsActive.one' : 'toast.workspaceSessionsActive.other',
@@ -125,12 +125,12 @@ export function registerToasts(
           tone: 'warning', holdMs: 6000,
         }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'workspaceSessionsActive'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'workspaceSessionsActive'>>)
     yield ctx.slots.register({
-      name: 'workspace.toast', key: 'workspaceSessionsArchiveFailed', locale: 'workspace',
+      name: 'threadharbor.sessionTree.toast', key: 'workspaceSessionsArchiveFailed', locale: 'workspace',
       inject: (): ToastDisplayInjected<'workspaceSessionsArchiveFailed'> => ({
         display: (_notice, t) => ({ text: t('toast.workspaceSessionsArchiveFailed'), tone: 'warning' }),
       }),
-    }, ToastEntry<PropsRuntime<'workspace.toast', 'workspaceSessionsArchiveFailed'>>)
+    }, ToastEntry<PropsRuntime<'threadharbor.sessionTree.toast', 'workspaceSessionsArchiveFailed'>>)
   })
 }

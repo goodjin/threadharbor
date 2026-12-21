@@ -25,7 +25,7 @@ export interface ToastDisplayInjected<K extends ToastKind> {
   display: (notice: ToastNotice<K>, t: PropsLocale<'workspace'>['t'], dismiss: () => void) => ToastDisplay
 }
 /** Shared adapter props; each registration narrows its notice payload. */
-export type ToastEntryProps<P extends PropsRuntime<'workspace.toast'>> =
+export type ToastEntryProps<P extends PropsRuntime<'threadharbor.sessionTree.toast'>> =
   P & PropsLocale<'workspace'> & PropsRenderFactories & InjectFace<{
     display: (notice: P, t: PropsLocale<'workspace'>['t'], dismiss: () => void) => ToastDisplay
   }>
@@ -39,11 +39,11 @@ export interface ArchiveToastInjected extends ToastDisplayInjected<ArchiveToastK
 }
 /** Archive adapter props with its injected action and viewing-state seats. */
 export type ArchiveToastEntryProps =
-  PropsRuntime<'workspace.toast', ArchiveToastKind> & PropsLocale<'workspace'> & PropsRenderFactories
+  PropsRuntime<'threadharbor.sessionTree.toast', ArchiveToastKind> & PropsLocale<'workspace'> & PropsRenderFactories
   & PropsStore<WorkspaceViewStoreHandle> & InjectFace<ArchiveToastInjected>
 
 /** Complete props of the shared Workspace Toast Factory. */
-export type WorkspaceToastProps = FactoryComponentPropsOf<'workspace.toast.content'>
+export type WorkspaceToastProps = FactoryComponentPropsOf<'threadharbor.sessionTree.toast.content'>
 
 /** Owner operations available to every keyed Workspace notice. */
 export interface WorkspaceToastOwnerProps {
@@ -54,7 +54,7 @@ export interface WorkspaceToastOwnerProps {
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     /** Workspace notices selected by their existing business discriminator. */
-    'workspace.toast': {
+    'threadharbor.sessionTree.toast': {
       kind: 'keyed'
       scope: 'root'
       owner: WorkspaceToastOwnerProps
@@ -63,6 +63,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   }
   interface SlotFactoryMap {
     /** Shared Toast presentation; business registrations supply only display data and callbacks. */
-    'workspace.toast.content': { scope: 'root'; props: ToastOccurrence }
+    'threadharbor.sessionTree.toast.content': { scope: 'root'; props: ToastOccurrence }
   }
 }
