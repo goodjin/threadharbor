@@ -58,7 +58,7 @@ export default defineConfig({
     },
   ],
   test: {
-    include: ['tests-client/**/*.spec.ts'],
+    include: ['tests-client/**/*.spec.ts', 'tests-client/**/*.spec.tsx'],
     // The browser half now imports `@deepseek-ai/dsh-client-ui-primitives` (the
     // sidebar fork renders the official shell, Tooltip and icons included), and
     // that package's built files import their own `.module.css`. Node's ESM
@@ -75,6 +75,7 @@ export default defineConfig({
       ['tests-client/panel-mount.spec.ts', 'jsdom'],
       ['tests-client/panel-interact.spec.ts', 'jsdom'],
       ['tests-client/rollup-section.spec.ts', 'jsdom'],
+      ['tests-client/session-tree-row.spec.tsx', 'jsdom'],
     ],
   },
 })

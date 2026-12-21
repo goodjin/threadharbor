@@ -84,13 +84,16 @@ const NS = 'workspace'
  * arranged their list does not see a reset on the first launch after the
  * switch. Later runs keep this fork's own state untouched.
  */
-function seedPersistedKeyFromOfficial(): void {
+export function seedPersistedKeyFromOfficial(
+  copyKey: string = THREADHARBOR_VIEW_PERSIST_KEY,
+  officialKey: string = OFFICIAL_VIEW_PERSIST_KEY,
+): void {
   try {
     const storage = window.localStorage
-    if (storage.getItem(THREADHARBOR_VIEW_PERSIST_KEY)) return
-    const raw = storage.getItem(OFFICIAL_VIEW_PERSIST_KEY)
+    if (storage.getItem(copyKey)) return
+    const raw = storage.getItem(officialKey)
     if (!raw) return
-    storage.setItem(THREADHARBOR_VIEW_PERSIST_KEY, raw)
+    storage.setItem(copyKey, raw)
   } catch {
     // Private mode / storage disabled: fall back to the in-memory store.
   }

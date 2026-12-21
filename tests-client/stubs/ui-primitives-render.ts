@@ -22,17 +22,17 @@ export const Modal = nothing
 export const Menu = nothing
 export const Tooltip = nothing
 export const StateDot = nothing
-export const HoverCard = nothing
+
 export const HoverCardGroup = nothing
 export const AnimatedRows = nothing
 
 /**
- * `HoverCard` renders `children` (the anchor) when closed and the content
- * portal when hovered; the row specs assert on the anchor's DOM, so the stub
- * passes `children` through and ignores the hover card.
+ * `HoverCard` renders `anchor` when closed and the content portal when
+ * hovered; the row specs assert on the anchor's DOM, so the stub passes
+ * `anchor` through and ignores the hover card.
  */
-export function HoverCard({ children }: { children?: React.ReactNode } & Record<string, unknown>) {
-  return React.createElement(React.Fragment, null, children as React.ReactNode)
+export function HoverCard({ anchor }: { anchor?: React.ReactNode } & Record<string, unknown>) {
+  return React.createElement(React.Fragment, null, anchor as React.ReactNode)
 }
 
 /** The icon set the copy imports — presence-only. */

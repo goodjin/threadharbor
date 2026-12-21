@@ -8,8 +8,16 @@
  * @vitest-environment jsdom
  */
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createWorkspaceViewStore } from '../src/sidebar-fork/session-tree/browser/stores.ts'
+import { seedPersistedKeyFromOfficial } from '../src/sidebar-fork/session-tree/register.ts'
+// register.ts reaches the copied browser chain (primitives `/client` self-bootstraps
+// through window.__ModuleLoader__); mock it away so the import resolves.
+// Use the SAME render stub as session-tree-row.spec.tsx: vitest isolates mocks
+// per file but shares the module registry within a worker run, so two specs
+// mocking the same specifier with different factories would clobber each other
+// when run together — one stub keeps them consistent.
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => await import('./stubs/ui-primitives-render.ts'))
 import { pinOrderAccounts, pinOrderSource } from '../src/sidebar-fork/session-tree/browser/pin-order.ts'
 import { UNGROUPED_KEY } from '../src/sidebar-fork/session-tree/browser/tree.ts'
 import { FLAT_SESSION_ORDER_KEY } from '../src/sidebar-fork/session-tree/browser/stores.ts'
@@ -48,6 +56,34 @@ describe('createWorkspaceViewStore — 独立键与首次种子', () => {
     const b = createWorkspaceViewStore(freshKey()).create()
     a.actions.setGroupBy('flat')
     expect(b.getSnapshot().groupBy).toBe('workspace')
+  })
+
+  it('首次种子：复制件键为空时从官方键整份复制（§4.4 C1）', () => {
+    const officialKey = freshKey()
+    const copyKey = freshKey()
+    localStorage.setItem(officialKey, JSON.stringify({ groupBy: 'flat', orderBy: 'updated', archivedFilter: 'show' }))
+    // 模拟首次启动：复制件键还没有值，从官方键种子后建 store。
+    seedPersistedKeyFromOfficial(copyKey, officialKey)
+    const store = createWorkspaceViewStore(copyKey).create()
+    const state = store.getSnapshot()
+    expect(state.groupBy).toBe('flat')
+    expect(state.archivedFilter).toBe('show')
+  })
+
+  it('首次种子：复制件键已有值时不被官方键覆盖', () => {
+    const officialKey = freshKey()
+    const copyKey = freshKey()
+    localStorage.setItem(officialKey, JSON.stringify({ groupBy: 'flat' }))
+    localStorage.setItem(copyKey, JSON.stringify({ groupBy: 'workspace' }))
+    seedPersistedKeyFromOfficial(copyKey, officialKey)
+    const store = createWorkspaceViewStore(copyKey).create()
+    expect(store.getSnapshot().groupBy).toBe('workspace')
+  })
+
+  it('首次种子：官方键不存在时不凭空造复制件键', () => {
+    const copyKey = freshKey()
+    seedPersistedKeyFromOfficial(copyKey, 'dsh.workspace.view.v5.does-not-exist')
+    expect(localStorage.getItem(copyKey)).toBeNull()
   })
 
   it('setGroupBy 写入分组模式', () => {
