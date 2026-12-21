@@ -1,6 +1,6 @@
 /** Workspace archive and directory UI capability. */
 
-import { Service, type Context } from '@deepseek-ai/cordis'
+import type { Context } from '@deepseek-ai/cordis'
 import type { AccessEffect, RemoteEndpoint } from '@deepseek-ai/dsh-api-remote-access/client'
 import type { ClientRemote, DirectoryListing, RemoteFailure } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
@@ -180,7 +180,10 @@ export class DirectoryBrowseError extends Error {
 }
 
 /** Implements Workspace archive and directory UI operations. */
-class UiWorkspaceService extends Service implements UiWorkspace {
+// 本地复制件：不继承 Service 基类（避免模块求值期依赖宿主包导出、以及与官方同名服务撞注册）。
+// 构造时自行保存 ctx；类内 this.ctx 用法与继承版一致，行为不变。
+class UiWorkspaceService implements UiWorkspace {
+  ctx: Context
   /** The latest in-flight connection per Workspace; a request joins it only when both name the same preset. */
   private readonly connecting = new Map<WorkspaceId, {
     readonly agentPreset: string | undefined
@@ -213,7 +216,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     private readonly notify: (toast: RowToast) => void,
     recentViewLimit?: ObservableSnapshot<number | undefined>,
   ) {
-    super(ctx, 'uiWorkspace')
+    this.ctx = ctx
     this.recentViews = new RecentSessionViews(sessions, workspaces, ctx.uiSession.sessionStatus, recentViewLimit ?? createSnapshotStore<number | undefined>(undefined))
     ctx.effect(() => {
       const stop = this.watchNavigation()
