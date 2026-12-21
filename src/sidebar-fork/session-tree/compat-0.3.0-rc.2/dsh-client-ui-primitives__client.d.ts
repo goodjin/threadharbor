@@ -61,6 +61,14 @@ export function useRowDragPreview(
   clear: () => boolean
 }
 
+/**
+ * 0.3.0-rc.2 dsh-client-ui-primitives/client exports. Source:
+ * src/client/useModalLayer.ts. The shortcut compensation (§4.4 C3) reads the last
+ * open modal/menu node off this selector to decide region/modal gating on the
+ * web/Linux bubbling path, exactly as the host's `installKeyboard` does.
+ */
+export const modalSelector: string
+
 /** Source: @deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.2 src/client/icons.ts */
 export const IconMailReadOutlineRegular: React.FC<React.SVGProps<SVGSVGElement>>
 export const IconMailUnreadOutlineRegular: React.FC<React.SVGProps<SVGSVGElement>>

@@ -1,11 +1,8 @@
-/** Workspace command registration and browser-owned opening requests. */
-import type { Context } from '@deepseek-ai/cordis'
-import type { SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
+/** Browser-owned opening requests plus the ⌘K / ⌘O key-compensation listener (design §4.4 C3). */
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { ShortcutCommand, ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { UiWorkspace } from './navigation.ts'
+import { modalSelector } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 /** Transient requests consumed by the existing workspace browser. */
 export interface WorkspaceShortcutState {
@@ -47,100 +44,184 @@ export function createWorkspaceShortcutControls(): WorkspaceShortcutControls {
 }
 
 /**
- * Register navigation commands against the existing workspace owner.
- * Rename requires a nonblank main Conversation with no modal other than the navigation drawer obscuring it.
- * @param ctx - plugin context with the shortcut, locale, and model services.
- * @param navigation - session creation and forking from the pointer controls' navigation service.
- * @param controls - browser-owned opening requests.
- * @param archiveSession - shared archive action, including running-work confirmation and notices.
- * @param reportForkFailure - publish a classified failure through the frame-wide notice channel.
- * @param markSession - shared reading action; only failed writes raise a notice.
+ * Effective-key comparison per the host registry: a gesture matches a binding when
+ * the code and all four modifier flags agree; `repeat` is ignored and IME-composing
+ * keys are dropped. `primary` means meta on macOS and control elsewhere, exactly as
+ * the registry normalizes it. Kept local so the copy owns its key handling without
+ * re-registering (which would throw `Duplicate shortcut command` under the fork).
  */
-export function installWorkspaceShortcuts(
-  ctx: Context,
-  navigation: Pick<UiWorkspace, 'startSession' | 'forkSession'>,
-  controls: ReturnType<typeof createWorkspaceShortcutControls>,
-  archiveSession: (sessionId: SessionId) => void,
-  reportForkFailure: (reason: 'unavailable' | 'failed') => void,
-  markSession: (sessionId: SessionId, unread: boolean) => void,
-): void {
-  const t = ctx.locale.bind('workspace')
-  const current = () => Object.values(ctx.sessions.list.getSnapshot().byId)
-    .find(row => (row.retainedBy.mainView ?? 0) > 0)
-  const addReason = () => ctx.slots.entries('sidebar.workspaces.directoryFlow').length === 0
-    ? t('shortcut.noPicker')
-    : controls.state.getSnapshot().directoryBusy ? t('shortcut.directoryBusy') : null
-  const register = (id: string, label: () => string, aliases: string[], code: string,
-    modifiers: ('primary' | 'alt' | 'shift')[], webModifiers: ('primary' | 'alt' | 'shift')[], resolve: ShortcutCommand['resolve']): void => {
-    ctx.effect(() => ctx.shortcuts.register({
-      id: id as ShortcutCommandId, label, aliases, defaults: {
-        'desktop:macos': { code, modifiers }, 'desktop:windows': { code, modifiers }, 'desktop:linux': { code, modifiers },
-        'web:macos': { code, modifiers: webModifiers }, 'web:windows': { code, modifiers: webModifiers },
-      },
-      regions: ['page', 'editable'], modals: ['sidebar'], resolve,
-    }), `ui-workspace: ${id}`)
+interface EffectiveGesture {
+  readonly code: string
+  readonly control: boolean
+  readonly alt: boolean
+  readonly shift: boolean
+  readonly meta: boolean
+}
+
+/** Resolve one catalog row's binding into a platform-effective gesture, or null. */
+function effectiveGesture(
+  entry: { binding: { code: string; modifiers: readonly string[] } | null | undefined },
+  platform: 'macos' | 'windows' | 'linux',
+): EffectiveGesture | null {
+  const binding = entry.binding
+  if (binding === null || binding === undefined) return null
+  const mods = binding.modifiers
+  const primaryIsMeta = platform === 'macos'
+  return {
+    code: binding.code,
+    control: mods.includes('control') || (mods.includes('primary') && !primaryIsMeta),
+    alt: mods.includes('alt'),
+    shift: mods.includes('shift'),
+    meta: mods.includes('meta') || (mods.includes('primary') && primaryIsMeta),
   }
-  register('session.new', () => t('session.new'), ['new session', 'new chat'], 'KeyN', ['primary'], ['primary', 'alt'],
-    () => ({ status: 'handled', run: () => { navigation.startSession() } }))
-  register('session.search', () => t('search.sessions.aria'), ['search sessions'], 'KeyK', ['primary'], ['primary', 'alt'],
-    () => ({ status: 'handled', run: controls.search }))
-  register('workspace.add', () => t('workspace.add'), ['add workspace', 'open folder'], 'KeyO', ['primary'], ['primary', 'alt'],
-    () => {
-      const reason = addReason()
-      return reason === null ? { status: 'handled', run: controls.add } : { status: 'blocked', reason }
-    })
-  register('session.rename', () => t('rename.session.title'), ['rename session'], 'KeyG', ['primary', 'alt'], ['primary', 'alt'], (context) => {
-    const target = current()
-    return target === undefined || target.blank || (context.modal !== null && context.modal !== 'sidebar') || ctx.layout.panelInfo.getSnapshot().activePanelId !== null
-      ? { status: 'blocked', reason: t('shortcut.noSession') }
-      : { status: 'handled', run: () => { controls.rename(target.id, target.title?.trim() ?? '') } }
-  })
-  register('session.fork', () => t('menu.fork'), ['fork session'], 'KeyF', ['primary', 'alt'], ['primary', 'shift'], () => {
-    const target = current()
-    if (target === undefined) return { status: 'blocked', reason: t('shortcut.noSession') }
-    if (target.blank) return { status: 'blocked', reason: t('shortcut.noCompletedTurn') }
-    return { status: 'handled', run: () => {
-      // The main view owns history opening for this target.
-      void navigation.forkSession(target.id).catch((error: unknown) => {
-        // Client plugin bundles do not share error-class identity.
-        const unavailable = error instanceof Error && error.name === 'SessionForkError'
-          && (error as SessionForkError).rpcError.code === 'session/fork-unavailable'
-        reportForkFailure(unavailable ? 'unavailable' : 'failed')
-        if (!unavailable) console.warn('session fork rejected:', error)
-      })
-    } }
-  })
-  register('session.archive', () => t('menu.archiveSession'), ['archive session'], 'KeyA', ['primary', 'shift'], ['primary', 'alt'], () => {
-    const target = current()
-    return target === undefined ? { status: 'blocked', reason: t('shortcut.noSession') }
-      : { status: 'handled', run: () => {
-        archiveSession(target.id)
-      } }
-  })
-  ctx.effect(() => ctx.shortcuts.register({
-    id: 'session.toggleRead' as ShortcutCommandId,
-    label: () => t('shortcut.toggleRead'), aliases: ['mark as read', 'mark as unread', 'toggle unread'],
-    defaults: {
-      'desktop:macos': { code: 'KeyU', modifiers: ['primary', 'shift'] },
-      'desktop:windows': { code: 'KeyU', modifiers: ['primary', 'shift'] },
-      'web:macos': { code: 'KeyU', modifiers: ['primary', 'shift'] },
-      'web:windows': { code: 'KeyU', modifiers: ['primary', 'shift'] },
-    },
-    regions: ['page', 'editable'], modals: [],
-    resolve: (context) => {
-      const target = current()
-      if (target === undefined || target.blank) return { status: 'blocked', reason: t('shortcut.noSession') }
-      // Like the row menu, a Peer that may not mark reading has no reading command.
-      if (!ctx.remoteAccess.source('session', target.id, 'sessionStatus/mark').getSnapshot()) return { status: 'pass' }
-      if (context.modal !== null) return { status: 'blocked', reason: t('shortcut.closeDialog') }
-      if (ctx.layout.panelInfo.getSnapshot().activePanelId !== null) return { status: 'blocked', reason: t('shortcut.closePanel') }
-      if (ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(target.id)) {
-        return { status: 'blocked', reason: t('shortcut.archivedReading') }
+}
+
+function gestureMatches(gesture: EffectiveGesture, other: {
+  readonly code: string
+  readonly control: boolean
+  readonly alt: boolean
+  readonly shift: boolean
+  readonly meta: boolean
+}): boolean {
+  return gesture.code === other.code
+    && gesture.control === other.control
+    && gesture.alt === other.alt
+    && gesture.shift === other.shift
+    && gesture.meta === other.meta
+}
+
+/**
+ * Focus region of an event, mirroring the registry's `region` resolution: terminal
+ * (xterm), editable (input/textarea/select/contenteditable), or page. The two
+ * compensated commands own the page + editable regions, so both are actionable here.
+ */
+function focusRegion(event: KeyboardEvent): 'terminal' | 'editable' | 'page' {
+  // Walk composedPath / shadowRoot the way the host does so a focused element inside
+  // a shadow tree still classifies correctly.
+  let node: Element | null = event.target instanceof Element ? event.target : null
+  const active = document.activeElement
+  const probe = node ?? active
+  while (probe !== null) {
+    if (probe.classList?.contains('xterm')) return 'terminal'
+    node = probe.parentElement ?? (probe.shadowRoot?.host as Element | null) ?? null
+  }
+  const focus = probe ?? active
+  if (focus instanceof HTMLElement) {
+    const tag = focus.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      || focus.isContentEditable) return 'editable'
+  }
+  return 'page'
+}
+
+/** The top-most open modal/menu node, or null — the registry reads `data-shortcutModal`. */
+function topModal(): Element | null {
+  const nodes = document.querySelectorAll(modalSelector)
+  return nodes.length > 0 ? nodes[nodes.length - 1] as Element : null
+}
+
+/** One catalog row, narrowed to the fields the compensation reads. */
+type CatalogRow = {
+  readonly id: string
+  readonly binding: { readonly code: string; readonly modifiers: readonly string[] } | null
+  readonly issue: unknown
+  readonly conflicts: readonly string[]
+}
+
+interface WorkspaceShortcutKeyHandlers {
+  readonly search: () => void
+  readonly add: () => void
+  /** True when a directory-flow entry exists (picker available). */
+  readonly hasDirectoryFlow: () => boolean
+  /** True while the picker is mid-add (mirrors the official block). */
+  readonly directoryBusy: () => boolean
+  /** Live effective keycap catalog, read lazily so rebinds/load-state are honored. */
+  readonly catalog: () => readonly CatalogRow[]
+}
+
+/** A normalized key gesture from either a DOM KeyboardEvent or the desktop bridge. */
+interface KeyGesture {
+  readonly code: string
+  readonly control: boolean
+  readonly alt: boolean
+  readonly shift: boolean
+  readonly meta: boolean
+}
+
+/**
+ * Install the ⌘K (session search) / ⌘O (add workspace) compensation the fork needs
+ * because the official list no longer renders and its private counter-pokes go unread.
+ *
+ * Per design §4.4 C3: the copy does NOT re-register the commands (the official
+ * `ui-workspace` apply layer still owns those ids and re-registering throws). Instead
+ * it matches the *effective* catalog bindings for `session.search` and `workspace.add`
+ * and drives its own search / add-workspace controls. Desktop macOS/Windows routes
+ * through the native keyboard bridge (`window.dshDesktop.keyboard`, revision-checked);
+ * web and Linux desktop use a bubbling `keydown` listener that yields to any earlier
+ * local handling, matching the registry's own dispatch conditions.
+ *
+ * @param handlers - the copy's own search / add-workspace triggers and gate reads.
+ * @returns a dispose that removes the active listener / subscription.
+ */
+export function installWorkspaceShortcutKeys(handlers: WorkspaceShortcutKeyHandlers): () => void {
+  const bridge = typeof window !== 'undefined'
+    ? (window as { dshDesktop?: { keyboard?: { subscribe: (l: (m: unknown) => void) => () => void } } }).dshDesktop?.keyboard
+    : undefined
+  const runtime: 'desktop' | 'web' = bridge !== undefined ? 'desktop' : 'web'
+  // On web the platform token is still one of the three (used only to resolve the
+  // `primary` modifier, which for our two commands never differs by platform).
+  const platform: 'macos' | 'windows' | 'linux' = runtime === 'desktop'
+    ? (/mac|iphone|ipad/i.test(navigator.platform) ? 'macos' : /win/i.test(navigator.platform) ? 'windows' : 'linux')
+    : 'linux'
+
+  // Resolve one command's effective gesture from the live catalog, honoring the
+  // registry's own "not usable" gates: no binding, an issue, or a conflict.
+  const gestureFor = (id: string): EffectiveGesture | null => {
+    const catalog = handlers.catalog()
+    const row = catalog.find(entry => entry.id === id)
+    if (row === undefined || row.binding === null || row.issue !== null || row.conflicts.length > 0) return null
+    return effectiveGesture(row, platform)
+  }
+
+  const run = (which: 'search' | 'add'): void => {
+    if (which === 'search') { handlers.search(); return }
+    if (!handlers.hasDirectoryFlow() || handlers.directoryBusy()) return
+    handlers.add()
+  }
+
+  if (runtime === 'desktop' && bridge !== undefined) {
+    const off = bridge.subscribe((message: unknown) => {
+      const msg = message as Partial<KeyGesture> & { kind?: string; repeat?: boolean }
+      if (msg.kind !== 'keyboard' || typeof msg.code !== 'string') return
+      if (msg.repeat) return
+      const gesture: KeyGesture = {
+        code: msg.code, control: msg.control === true, alt: msg.alt === true,
+        shift: msg.shift === true, meta: msg.meta === true,
       }
-      const status = ctx.uiSession.sessionStatus
-      if (!status.readingReady.getSnapshot()) return { status: 'blocked', reason: t('shortcut.readingUnavailable') }
-      const unread = status.getSnapshot().get(target.id)?.completionUnread === true
-      return { status: 'handled', run: () => { markSession(target.id, !unread) } }
-    },
-  }), 'ui-workspace: session.toggleRead')
+      const search = gestureFor('session.search')
+      if (search !== null && gestureMatches(search, gesture)) { run('search'); return }
+      const add = gestureFor('workspace.add')
+      if (add !== null && gestureMatches(add, gesture)) run('add')
+    })
+    return off
+  }
+
+  if (typeof window === 'undefined') return () => { }
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.repeat || event.defaultPrevented || event.isComposing) return
+    if (focusRegion(event) === 'terminal') return
+    const modal = topModal()
+    if (modal !== null && (modal as HTMLElement).dataset.shortcutModal !== 'sidebar') return
+    const gesture: KeyGesture = {
+      code: event.code, control: event.ctrlKey, alt: event.altKey,
+      shift: event.shiftKey, meta: event.metaKey,
+    }
+    const search = gestureFor('session.search')
+    if (search !== null && gestureMatches(search, gesture)) { event.preventDefault(); run('search'); return }
+    const add = gestureFor('workspace.add')
+    if (add !== null && gestureMatches(add, gesture)) { event.preventDefault(); run('add') }
+  }
+  // Bubbling phase, same as the registry: never pre-empts other shortcuts.
+  window.addEventListener('keydown', onKey)
+  return () => { window.removeEventListener('keydown', onKey) }
 }

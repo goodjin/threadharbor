@@ -19,6 +19,16 @@ const externals = new Set([
   // react-dom out of this set inlined the CJS build into the page bundle, where
   // its `process.env.NODE_ENV` read has no `process` to answer it.
   'react-dom',
+  // dsh-client-store's engine imports immer + zustand at module scope; leaving
+  // them inlined embeds `process.env.NODE_ENV` reads that have no `process` to
+  // answer them in the browser module-table sandbox (verified boot crash).
+  // The host seeds both into its client module table alongside the store
+  // package, so they must stay as require()s rather than be inlined.
+  'immer',
+  'zustand',
+  'zustand/vanilla',
+  'zustand/middleware',
+  'zustand/shallow',
   '@deepseek-ai/dsh-client-runtime/client',
   '@deepseek-ai/dsh-client-ui-layout/client',
   '@deepseek-ai/dsh-client-ui-primitives',

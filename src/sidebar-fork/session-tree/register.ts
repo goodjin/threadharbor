@@ -41,7 +41,7 @@ import type {
   RenameSessionInjected, SessionRenameDialogInjected, WorkspaceBrowserInjected,
 } from './browser/contract/slots.ts'
 import type { WorkspaceBrowserProps } from './browser/contract/slots.ts'
-import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './browser/shortcuts.ts'
+import { createWorkspaceShortcutControls, installWorkspaceShortcutKeys } from './browser/shortcuts.ts'
 import { UiWorkspaceService } from './browser/navigation.ts'
 import { createWorkspaceViewStore } from './browser/stores.ts'
 import type { WorkspaceViewStoreActions } from './browser/stores.ts'
@@ -243,8 +243,17 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     },
     unarchiveSession,
   })
-  installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession,
-    (reason) => { notify({ kind: 'shortcutForkFailed', reason }) }, markSession)
+  // C3 compensation: the fork no longer renders the official list, so the official
+  // `session.search` / `workspace.add` registrations' counter-pokes go unread. Drive the
+  // copy's own search / add-workspace controls from the effective catalog bindings
+  // instead of re-registering (which would throw `Duplicate shortcut command`).
+  ctx.effect(() => installWorkspaceShortcutKeys({
+    search: shortcutControls.search,
+    add: shortcutControls.add,
+    hasDirectoryFlow: () => ctx.slots.entries('sidebar.workspaces.directoryFlow').length > 0,
+    directoryBusy: () => shortcutControls.state.getSnapshot().directoryBusy,
+    catalog: () => ctx.shortcuts.catalog.getSnapshot(),
+  }), 'session-tree: shortcut keys')
   const archiveConfirmInjected = (): SessionArchiveConfirmInjected => ({
     hooks: { archiveRequest },
     settleSessionArchive: () => { archiveRequest.set(null) },
