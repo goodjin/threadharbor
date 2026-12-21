@@ -65,7 +65,7 @@ function shellWith(core: SlotCore): void {
   core.register(
     {
       name: 'sidebar',
-      children: { 'sidebar.panellist': { kind: 'list', scope: 'root' }, 'sidebar.workspaces': { kind: 'single', scope: 'root' }, 'settings.section': { kind: 'list', scope: 'root' } },
+      children: { 'sidebar.panellist': { kind: 'list', scope: 'root' }, 'threadharbor.sidebar.sessionTree': { kind: 'single', scope: 'root' }, 'settings.section': { kind: 'list', scope: 'root' } },
     },
     () => createElement('div'),
   )
@@ -232,7 +232,7 @@ describe('面板挂载', () => {
     expect(ctx.warnings.filter(message => message.includes('sidebar fork unavailable'))).toEqual([])
     expect(core.entriesOfSlot('sidebar')).toHaveLength(1)
     expect(core.entriesOfSlot('shell.leading')).toHaveLength(1)
-    expect(core.spec('sidebar.workspaces')?.kind).toBe('single')
+    expect(core.spec('threadharbor.sidebar.sessionTree')?.kind).toBe('single')
   })
 
   it('入口声明了模型座位那条路要读的服务', () => {

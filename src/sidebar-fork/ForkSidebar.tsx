@@ -284,7 +284,7 @@ export function ForkSidebar({
           name: string,
           props: unknown,
           options?: unknown,
-        ) => React.ReactNode)('sidebar.workspaces', {
+        ) => React.ReactNode)('threadharbor.sidebar.sessionTree', {
           wide,
           expandSidebar: () => { if (collapsed) toggleSidebar() },
         }, { hookContext: sectionHookContext })}

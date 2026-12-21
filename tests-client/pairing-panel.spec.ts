@@ -82,7 +82,7 @@ function seedShell(core: SlotCore): void {
     () => createElement('div'),
   )
   core.register(
-    { name: 'sidebar', children: { 'sidebar.panellist': { kind: 'list', scope: 'root' }, 'sidebar.workspaces': { kind: 'single', scope: 'root' }, 'settings.section': { kind: 'list', scope: 'root' } } },
+    { name: 'sidebar', children: { 'sidebar.panellist': { kind: 'list', scope: 'root' }, 'threadharbor.sidebar.sessionTree': { kind: 'single', scope: 'root' }, 'settings.section': { kind: 'list', scope: 'root' } } },
     () => createElement('div'),
   )
   // 右侧边栏的面板座位声明键控槽，面板体注册进它（键 = 标签类型的 id）。

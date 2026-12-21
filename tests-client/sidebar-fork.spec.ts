@@ -37,7 +37,7 @@ const OFFICIAL_HOLES: ReadonlyArray<readonly [string, string]> = [
   ['sidebar.toggle.badge', 'single'],
   ['sidebar.panellist.actions', 'list'],
   ['sidebar.panellist', 'list'],
-  ['sidebar.workspaces', 'single'],
+  ['threadharbor.sidebar.sessionTree', 'single'],
   ['sidebar.settings', 'single'],
   ['sidebar.footer.action', 'list'],
   ['sidebar.session.action', 'hoc'],
@@ -96,13 +96,13 @@ describe('registerForkSidebar（同名槽与七个洞）', () => {
     const children = sidebar?.children ?? {}
     expect(Object.keys(children)).toEqual(OFFICIAL_HOLES.map(([name]) => name))
     for (const [name, kind] of OFFICIAL_HOLES) {
-      const expected = name === 'sidebar.workspaces'
+      const expected = name === 'threadharbor.sidebar.sessionTree'
         ? { kind, scope: 'root', inject: expect.anything() }
         : { kind, scope: 'root' }
       expect(children[name]).toEqual(expected)
     }
     // The workspaces section mounts nothing without this hook wiring.
-    expect(children['sidebar.workspaces']?.inject).toEqual({
+    expect(children['threadharbor.sidebar.sessionTree']?.inject).toEqual({
       hooks: { sectionScroller: expect.any(Function) },
     })
     // The module's own table is the same table (no second source of truth).

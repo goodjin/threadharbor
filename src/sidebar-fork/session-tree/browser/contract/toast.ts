@@ -1,13 +1,3 @@
-/**
- * Local copy of the official ui-workspace keyed-notice contract.
- *
- * Source: `@deepseek-ai/dsh-client-ui-workspace` 0.3.0-rc.2,
- * `src/client/contract/toast.ts` (copied 2026-12-21). Not modified — the
- * copy exists because the official package's build output is not present in
- * this repo's pinned dependencies (0.2.0-rc.2), so the contract is vendored
- * alongside the browser copy. Upgrade note: diff against the installed
- * `dsh-client-ui-workspace` version when DSH moves.
- * */
 /** Keyed Workspace notices and the shared Toast Factory's display data. */
 import type {
   FactoryComponentPropsOf, InjectFace, PropsLocale, PropsRenderFactories, PropsRuntime, PropsStore,
@@ -36,9 +26,9 @@ export interface ToastDisplayInjected<K extends ToastKind> {
 }
 /** Shared adapter props; each registration narrows its notice payload. */
 export type ToastEntryProps<P extends PropsRuntime<'workspace.toast'>> =
-P & PropsLocale<'workspace'> & PropsRenderFactories & InjectFace<{
-  display: (notice: P, t: PropsLocale<'workspace'>['t'], dismiss: () => void) => ToastDisplay
-}>
+  P & PropsLocale<'workspace'> & PropsRenderFactories & InjectFace<{
+    display: (notice: P, t: PropsLocale<'workspace'>['t'], dismiss: () => void) => ToastDisplay
+  }>
 /** Notices that report a successful archive: one Session's, or every Session of one Workspace. */
 export type ArchiveToastKind = 'archived' | 'stoppedAndArchived' | 'workspaceSessionsArchived'
 /** Archive adapters additionally read the existing viewing store; both mappings branch on the notice kind. */
@@ -49,8 +39,8 @@ export interface ArchiveToastInjected extends ToastDisplayInjected<ArchiveToastK
 }
 /** Archive adapter props with its injected action and viewing-state seats. */
 export type ArchiveToastEntryProps =
-PropsRuntime<'workspace.toast', ArchiveToastKind> & PropsLocale<'workspace'> & PropsRenderFactories
-& PropsStore<WorkspaceViewStoreHandle> & InjectFace<ArchiveToastInjected>
+  PropsRuntime<'workspace.toast', ArchiveToastKind> & PropsLocale<'workspace'> & PropsRenderFactories
+  & PropsStore<WorkspaceViewStoreHandle> & InjectFace<ArchiveToastInjected>
 
 /** Complete props of the shared Workspace Toast Factory. */
 export type WorkspaceToastProps = FactoryComponentPropsOf<'workspace.toast.content'>

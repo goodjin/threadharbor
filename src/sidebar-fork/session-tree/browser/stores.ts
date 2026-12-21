@@ -73,6 +73,13 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
+  /**
+   * Local half of the two-way archived-filter sync (design §4.4 C5): write the
+   * filter without touching the official store. The registration layer wraps
+   * the official action so official writes mirror into this store; the wrapper
+   * calls this, never the wrapped action, so no cycle forms.
+   */
+  applyArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
 }
 
 /** Copy read-only projections into the persisted mutable store representation. */
@@ -86,7 +93,9 @@ function copySessionOrders(
  * Create the workspace browser viewing store handle.
  * @returns the store handle (spec + type + identity + factory in one).
  */
-export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState, WorkspaceViewActions> {
+export function createWorkspaceViewStore(
+  persistKey = 'dsh.workspace.view.v5',
+): EngineStoreHandle<WorkspaceViewState, WorkspaceViewActions> {
   return defineStore({
     init: (): WorkspaceViewState => ({
       groupBy: 'workspace',
@@ -95,7 +104,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
       sessionOrderByAccount: {},
       archivedFilter: 'default',
     }),
-    persist: 'dsh.workspace.view.v5',
+    persist: persistKey,
     actions: {
       setGroupBy: (d, mode: SessionGroupBy) => { d.groupBy = mode },
       setOrderBy: (d, mode: SessionOrderBy, initialOrders) => {
@@ -144,6 +153,13 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         }
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
+      /**
+       * Write only the copy's own filter. The registration layer routes every
+       * write through `applyArchivedFilter` (which then mirrors to the official
+       * store) so the two-way sync never recurses; the browser keeps calling
+       * `setArchivedFilter` and never touches the official store directly.
+       */
+      applyArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
     },
   })
 }

@@ -601,7 +601,7 @@ describe('ForkSidebar', () => {
     const { container, root, calls } = await mountSidebar()
     expect(container.querySelector('[data-threadharbor-header], button, nav')).toBeNull()
     expect(Array.from(container.querySelectorAll('[data-slot]'), el => el.getAttribute('data-slot')))
-      .toEqual(['sidebar.workspaces', 'sidebar.settings'])
+      .toEqual(['threadharbor.sidebar.sessionTree', 'sidebar.settings'])
     expect(calls).toHaveLength(0)
     expect(container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')?.style.paddingTop).toBe('168px')
     await unmount(root)
@@ -641,7 +641,7 @@ describe('ForkSidebar', () => {
     expect(container.querySelector('button, nav, [data-threadharbor-header]')).toBeNull()
     expect(container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')?.style.paddingTop).toBe('210px')
     expect(Array.from(container.querySelectorAll('[data-slot]'), el => el.getAttribute('data-slot')))
-      .toEqual(['sidebar.workspaces', 'sidebar.settings'])
+      .toEqual(['threadharbor.sidebar.sessionTree', 'sidebar.settings'])
     expect(parent.postMessage).toHaveBeenCalledWith({ type: 'threadharbor:embed-ready' }, origin)
     message(parent, 'http://127.0.0.1:3001', { ...layout, headerHeight: 10 })
     expect(container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')?.style.paddingTop).toBe('210px')
@@ -657,7 +657,7 @@ describe('ForkSidebar', () => {
       disconnect = disconnect
     })
     const { container, root } = await mountSidebar(origin)
-    const localSlots = 'nav, [data-slot="sidebar.workspaces"], [data-slot="sidebar.settings"], [data-slot="sidebar.footer.action"]'
+    const localSlots = 'nav, [data-slot="threadharbor.sidebar.sessionTree"], [data-slot="sidebar.settings"], [data-slot="sidebar.footer.action"]'
     expect(container.querySelectorAll(localSlots)).toHaveLength(4)
     await select(container, 2)
     expect(container.querySelectorAll(localSlots)).toHaveLength(0)

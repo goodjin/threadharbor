@@ -54,7 +54,12 @@ export const SIDEBAR_FORK_CHILDREN = {
   'sidebar.toggle.badge': { kind: 'single', scope: 'root' },
   'sidebar.panellist.actions': { kind: 'list', scope: 'root' },
   'sidebar.panellist': { kind: 'list', scope: 'root' },
-  'sidebar.workspaces': { kind: 'single', scope: 'root', inject: SIDEBAR_SECTION_INJECT },
+  // The session-tree browser (the copied official ui-workspace) renders here
+  // instead of the official `sidebar.workspaces` hole: by no longer declaring
+  // the official hole, the official workspace browser never registers and
+  // waits silently. The section scroller hook rides the same inject the
+  // official workspaces section used.
+  'threadharbor.sidebar.sessionTree': { kind: 'single', scope: 'root', inject: SIDEBAR_SECTION_INJECT },
   'sidebar.settings': { kind: 'single', scope: 'root' },
   'sidebar.footer.action': { kind: 'list', scope: 'root' },
   'sidebar.session.action': { kind: 'hoc', scope: 'root' },

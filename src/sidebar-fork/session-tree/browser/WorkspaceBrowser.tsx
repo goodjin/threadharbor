@@ -140,6 +140,21 @@ function useNativeDragAcceptance(active: boolean): void {
   }, [active])
 }
 
+/**
+ * One archived-filter write through the copy's store, mirrored to the official
+ * view store (design §4.4 C5). The registration layer wraps the official
+ * action in the opposite direction (official → copy), so calling the wrapper
+ * here would recurse; both copy-side write entries go through this function.
+ */
+function useArchivedFilterWriter(actions: WorkspaceBrowserProps['actions']) {
+  return useCallback((filter: ArchivedFilter): void => {
+    // The registration layer wraps `applyArchivedFilter` so this one write also
+    // lands on the official persisted key (design §4.4 C5); no separate
+    // official write here, which would recurse.
+    actions.applyArchivedFilter(filter)
+  }, [actions])
+}
+
 /** Grouping, ordering, and archived-filter menu; own open state so it resets with the wide chrome. */
 function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }: {
   groupBy: SessionGroupBy
@@ -1004,7 +1019,12 @@ export function WorkspaceBrowser({
     }
     open(sessionId)
   }, [archivedSessionIds, notifyArchivedNotOpenable, open])
-  const leaveArchivedOnly = useCallback((): void => { actions.setArchivedFilter('default') }, [actions])
+  // One archived-filter write through the copy's store, mirrored to the official
+  // view store (design §4.4 C5, both write entries). The registration layer
+  // wraps `applyArchivedFilter` so this one write also lands on the official
+  // key; no separate official write here, which would recurse.
+  const writeArchivedFilter = useArchivedFilterWriter(actions)
+  const leaveArchivedOnly = useCallback((): void => { writeArchivedFilter('default') }, [writeArchivedFilter])
   const workspaceReady = workspacePhase === 'ready' && workspaceStreamState !== 'loading'
   const currentRowId = currentRowSessionId(list)
   const currentBlank = currentRowId !== undefined && list.byId[currentRowId]?.blank === true ? currentRowId : undefined
@@ -1336,7 +1356,7 @@ export function WorkspaceBrowser({
               archivedFilter={archivedFilter}
               onGroupPick={actions.setGroupBy}
               onOrderPick={pickOrder}
-              onArchivedFilterPick={actions.setArchivedFilter}
+              onArchivedFilterPick={writeArchivedFilter}
               t={t}
             />
           )}

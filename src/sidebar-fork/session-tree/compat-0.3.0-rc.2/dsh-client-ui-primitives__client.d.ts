@@ -61,6 +61,10 @@ export function useRowDragPreview(
   clear: () => boolean
 }
 
+/** Source: @deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.2 src/client/icons.ts */
+export const IconMailReadOutlineRegular: React.FC<React.SVGProps<SVGSVGElement>>
+export const IconMailUnreadOutlineRegular: React.FC<React.SVGProps<SVGSVGElement>>
+
 /** 0.3.0-rc.2 HoverCard adds `grouped`, `fitContent`, `side`, `gap`, and `surface`. */
 export const HoverCard: (
   props: React.ComponentProps<typeof InstalledHoverCard> & {

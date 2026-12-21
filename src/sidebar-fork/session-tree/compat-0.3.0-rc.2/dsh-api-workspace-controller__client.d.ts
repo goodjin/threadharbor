@@ -6,6 +6,7 @@
  */
 declare module '@deepseek-ai/dsh-api-workspace-controller/client' {
   import type { SessionId } from '@deepseek-ai/dsh-session/types'
+  import type { RemoteFailure } from '@deepseek-ai/dsh-api-gateway/client'
 
   /** Identifies one workspace record (real 0.3.0 type: Branded<'WorkspaceId'>). */
   export type WorkspaceId = import('@deepseek-ai/dsh-workspace/types').WorkspaceId
@@ -69,5 +70,11 @@ declare module '@deepseek-ai/dsh-api-workspace-controller/client' {
       sessionId: SessionId,
       beforeSessionId?: SessionId,
     ): Promise<WorkspaceView>
+  }
+
+  /** Error thrown when the Host refuses a workspace session archive request. */
+  export class WorkspaceArchiveError extends Error {
+    override readonly name = 'WorkspaceArchiveError'
+    constructor(readonly rpcError: RemoteFailure)
   }
 }
