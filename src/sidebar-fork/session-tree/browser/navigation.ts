@@ -116,6 +116,14 @@ export interface UiWorkspace {
    */
   unpinSession(sessionId: SessionId): Promise<void>
   /**
+   * Rename a Session through its retained binding (design §4.4 C6). The
+   * copy owns this hop so its rename dialog drives the copy's own store, not
+   * the official overlay's.
+   * @param sessionId - Session to rename.
+   * @param title - explicit user title; the Host normalizes it.
+   */
+  renameSession(sessionId: SessionId, title: string): Promise<void>
+  /**
    * Archive every unarchived Session of one Workspace and clear the current
    * selection when it is among them. Archives nothing while any of them runs.
    * @param workspaceId - Workspace whose Sessions are archived.
@@ -443,6 +451,15 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   async unpinSession(sessionId: SessionId): Promise<void> {
     await this.workspaces.unpinSession(sessionId)
+  }
+
+  async renameSession(sessionId: SessionId, title: string): Promise<void> {
+    const result = await this.sessions.using(
+      sessionId,
+      { source: 'workspaceOperation' },
+      reference => reference.binding.session.rename(title),
+    )
+    if (!result.ok) throw new Error(result.error.message)
   }
 
   async pickDirectory(): Promise<string | null> {

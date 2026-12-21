@@ -3,6 +3,7 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { modalSelector } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { SessionRenameTarget } from './contract/slots.ts'
 
 /** Transient requests consumed by the existing workspace browser. */
 export interface WorkspaceShortcutState {
@@ -14,6 +15,8 @@ export interface WorkspaceShortcutState {
 
 interface WorkspaceShortcutControls {
   state: SnapshotStore<WorkspaceShortcutState>
+  /** The pending rename request as a standalone observable (design §4.4 C6). */
+  renameRequest: SnapshotStore<SessionRenameTarget | null>
   search: () => void
   add: () => void
   closeAdd: () => void
@@ -30,16 +33,26 @@ export function createWorkspaceShortcutControls(): WorkspaceShortcutControls {
   const state = createSnapshotStore<WorkspaceShortcutState>({
     searchRequest: 0, addRequested: false, directoryBusy: false, renameTarget: null,
   })
+  // A dedicated observable of just the rename target so the copy's rename
+  // dialog can subscribe to it through the official HostObservable contract
+  // without depending on the whole shortcut state shape.
+  const renameRequest = createSnapshotStore<SessionRenameTarget | null>(null)
+  const syncRenameRequest = (target: { readonly sessionId: SessionId; readonly currentTitle: string } | null): void => {
+    renameRequest.set(target)
+  }
   return {
     state,
+    renameRequest,
     search: () => { state.set({ ...state.getSnapshot(), searchRequest: state.getSnapshot().searchRequest + 1 }) },
     add: () => { state.set(state.getSnapshot().directoryBusy ? state.getSnapshot() : { ...state.getSnapshot(), addRequested: true }) },
     closeAdd: () => { state.set({ ...state.getSnapshot(), addRequested: false }) },
     directoryBusy: (busy: boolean) => { state.set({ ...state.getSnapshot(), directoryBusy: busy }) },
     rename: (sessionId: SessionId, currentTitle: string) => {
-      state.set({ ...state.getSnapshot(), renameTarget: { sessionId, currentTitle } })
+      const target = { sessionId, currentTitle }
+      state.set({ ...state.getSnapshot(), renameTarget: target })
+      syncRenameRequest(target)
     },
-    closeRename: () => { state.set({ ...state.getSnapshot(), renameTarget: null }) },
+    closeRename: () => { state.set({ ...state.getSnapshot(), renameTarget: null }); syncRenameRequest(null) },
   }
 }
 
