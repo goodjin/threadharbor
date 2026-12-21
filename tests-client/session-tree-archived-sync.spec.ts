@@ -11,11 +11,17 @@
  * @vitest-environment jsdom
  */
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+// Pulling in register.ts reaches the copied browser chain, which imports the
+// `/client` subpath of dsh-client-ui-primitives — a rolldown bundle that
+// self-bootstraps through `window.__ModuleLoader__.load` on evaluation. Mock it
+// away so the import resolves without running that bootstrap.
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => await import('./stubs/ui-primitives-client.ts'))
 import {
   createWorkspaceViewStore,
   type WorkspaceViewStoreActions,
 } from '../src/sidebar-fork/session-tree/browser/stores.ts'
+import { installArchivedFilterMirror } from '../src/sidebar-fork/session-tree/register.ts'
 import { pinOrderSource } from '../src/sidebar-fork/session-tree/browser/pin-order.ts'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -26,39 +32,9 @@ const COPY_KEY = 'dsh.workspace.view.v5.threadharbor'
 const OFFICIAL_KEY = 'dsh.workspace.view.v5'
 
 /**
- * The wrapper register.ts installs: local write + official blob patch.
- *
- * The wrapper mutates the bound `actions` object of one instance, so callers
- * must keep going through that same object — re-deriving `store.actions`
- * from the handle after installation would hand back the original,
- * unwrapped method.
- */
-function installArchivedFilterMirror(
-  actions: WorkspaceViewStoreActions,
-  officialKey: string,
-): void {
-  const original = actions.applyArchivedFilter
-  actions.applyArchivedFilter = (filter) => {
-    original(filter)
-    try {
-      // The official engine persists the whole state as the JSON value (its
-      // subscribe does `JSON.stringify(state)`), so patch the top-level field.
-      const raw = window.localStorage.getItem(officialKey)
-      const parsed = raw ? JSON.parse(raw) : {}
-      window.localStorage.setItem(
-        officialKey,
-        JSON.stringify({ ...parsed, archivedFilter: filter }),
-      )
-    } catch {
-      // Storage disabled: the in-memory mirror already ran.
-    }
-  }
-}
-
-/**
- * Read the archived-filter field of a persisted blob. The engine writes
- * the whole state as the JSON value; the registration layer writes the
- * official key as { ...state, archivedFilter } (see register.ts).
+ * Read the archived-filter field of a persisted blob. The engine writes the
+ * whole state as the JSON value; the registration layer writes the official
+ * key as { ...state, archivedFilter } (see register.ts).
  */
 function persistedFilter(key: string): unknown {
   const raw = window.localStorage.getItem(key)
@@ -104,32 +80,64 @@ describe('归档过滤双向镜像（C5）', () => {
     expect(window.localStorage.getItem(OFFICIAL_KEY)).toBeNull()
   })
 
-  it('applyArchivedFilter 经包装器同时写入复制件与官方键', () => {
-    // Seed the official blob as the official store would have written it.
-    window.localStorage.setItem(OFFICIAL_KEY, JSON.stringify({ state: { archivedFilter: 'default' } }))
+  it('applyArchivedFilter 经镜像同时写入复制件与官方键（保留官方其它字段）', () => {
+    // The official engine persists the whole state as the JSON value; the
+    // official blob carries fields beyond archivedFilter that must survive.
+    window.localStorage.setItem(OFFICIAL_KEY, JSON.stringify({
+      groupBy: 'flat', orderBy: 'manual', archivedFilter: 'default',
+    }))
     const handle = createWorkspaceViewStore(COPY_KEY)
     const store = handle.create()
     installArchivedFilterMirror(store.actions, OFFICIAL_KEY)
     store.actions.applyArchivedFilter('show')
     expect(store.getSnapshot().archivedFilter).toBe('show')
-    expect(persistedFilter(OFFICIAL_KEY)).toBe('show')
+    const official = JSON.parse(window.localStorage.getItem(OFFICIAL_KEY) ?? '{}')
+    expect(official.archivedFilter).toBe('show')
+    expect(official.groupBy).toBe('flat')
+    expect(official.orderBy).toBe('manual')
   })
 
-  it('toast「显示已归档」双写：复制件与官方都变 show，复制件再隐藏回写官方', () => {
-    window.localStorage.setItem(OFFICIAL_KEY, JSON.stringify({ state: { archivedFilter: 'default' } }))
+  it('官方键从未写入时不凭空创建，只写复制件自己的状态', () => {
+    // Official list never mounted: raw is null, the mirror must return
+    // without fabricating an official blob (register.ts contract).
+    const store = createWorkspaceViewStore(COPY_KEY).create()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    installArchivedFilterMirror(store.actions, OFFICIAL_KEY)
+    store.actions.applyArchivedFilter('show')
+    expect(store.getSnapshot().archivedFilter).toBe('show')
+    expect(window.localStorage.getItem(OFFICIAL_KEY)).toBeNull()
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('官方键内容不可解析时跳过镜像并告警，不覆盖官方键', () => {
+    window.localStorage.setItem(OFFICIAL_KEY, '{not json')
+    const store = createWorkspaceViewStore(COPY_KEY).create()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    installArchivedFilterMirror(store.actions, OFFICIAL_KEY)
+    store.actions.applyArchivedFilter('show')
+    expect(store.getSnapshot().archivedFilter).toBe('show')
+    // The corrupt blob is left as-is (never clobbered with a guess).
+    expect(window.localStorage.getItem(OFFICIAL_KEY)).toBe('{not json')
+    expect(warn).toHaveBeenCalledOnce()
+    warn.mockRestore()
+  })
+
+  it('toast「显示已归档」反向：复制件先 show 经镜像写官方，再经视图菜单入口隐藏时回写官方', () => {
+    window.localStorage.setItem(OFFICIAL_KEY, JSON.stringify({
+      groupBy: 'workspace', orderBy: 'updated', archivedFilter: 'default',
+    }))
     const handle = createWorkspaceViewStore(COPY_KEY)
     const copyActions = handle.create().actions
     installArchivedFilterMirror(copyActions, OFFICIAL_KEY)
-    // The official store instance (its subscribe fires the wrapper's mirror).
-    const officialStore = createWorkspaceViewStore(OFFICIAL_KEY).create()
-    const showArchived = (): void => {
-      copyActions.applyArchivedFilter('show')
-      officialStore.actions.setArchivedFilter('show')
-    }
-    showArchived()
+    // Row-action toast "show archived": copy write (mirrored) + official
+    // write, in either order the two keys converge on 'show'.
+    copyActions.applyArchivedFilter('show')
+    createWorkspaceViewStore(OFFICIAL_KEY).create().actions.setArchivedFilter('show')
     expect(persistedFilter(OFFICIAL_KEY)).toBe('show')
-    // Reverse: the copy hides again — the wrapper mirrors 'default' back,
-    // so a future official archive toast would reappear.
+    // Reverse via the copy's view-menu entry (the second write path the
+    // design routes through applyArchivedFilter): the mirror writes
+    // 'default' back so a future official archive toast reappears.
     copyActions.applyArchivedFilter('default')
     expect(persistedFilter(OFFICIAL_KEY)).toBe('default')
   })

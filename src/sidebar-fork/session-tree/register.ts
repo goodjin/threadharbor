@@ -95,6 +95,44 @@ function seedPersistedKeyFromOfficial(): void {
 }
 
 /**
+ * Install the C5 mirror on one store instance's bound `actions`: every
+ * `applyArchivedFilter` write on the copy also lands on the official persisted
+ * key, so the official archive toast (which reads the official key) still
+ * reacts. The official engine persists the whole state as the JSON value (its
+ * subscribe does `JSON.stringify(state)`), so the top-level `archivedFilter`
+ * field is patched in place and every other field is preserved verbatim. The
+ * official key is never fabricated: when it has never been written (raw
+ * `null`) the copy's own state still runs and the official key is left
+ * untouched; when it is unparseable or storage is disabled the mirror is
+ * skipped with a warning rather than clobbering the official blob. The
+ * official→copy direction never writes back this way, so no cycle forms.
+ * Exported so the two-way sync test exercises the production mirror, not a
+ * copy of it.
+ */
+export function installArchivedFilterMirror(
+  actions: WorkspaceViewStoreActions,
+  officialKey: string,
+): void {
+  const original = actions.applyArchivedFilter
+  actions.applyArchivedFilter = (filter) => {
+    original(filter)
+    try {
+      const raw = window.localStorage.getItem(officialKey)
+      if (raw === null) return
+      const parsed = JSON.parse(raw)
+      window.localStorage.setItem(
+        officialKey,
+        JSON.stringify({ ...parsed, archivedFilter: filter }),
+      )
+    } catch (error) {
+      // Storage disabled or the official blob is unparseable: the in-memory
+      // mirror already ran; never clobber the official key with a guess.
+      console.warn('session-tree: official archived-filter mirror skipped:', error)
+    }
+  }
+}
+
+/**
  * Register the copied browser and its data source hole. Called from the
  * client entry's `apply` next to the fork sidebar registration, only when the
  * fork switch is on.
@@ -136,22 +174,12 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   // The copied browser writes its own store through `applyArchivedFilter`; wrap
   // that one write entry so every copy-side archive-filter change also lands on
   // the official persisted key (so the official archive toast still reacts). No
-  // recursion: the official→copy direction never writes back this way.
+  // recursion: the official→copy direction never writes back this way. The
+  // official engine persists the whole state as the JSON value (its subscribe
+  // does `JSON.stringify(state)`), so the top-level `archivedFilter` field is
+  // patched directly.
   const copyActions = viewInstance.actions
-  const originalApplyArchivedFilter = copyActions.applyArchivedFilter
-  copyActions.applyArchivedFilter = (filter) => {
-    originalApplyArchivedFilter(filter)
-    try {
-      const raw = window.localStorage.getItem(OFFICIAL_VIEW_PERSIST_KEY)
-      const parsed = raw ? JSON.parse(raw) : {}
-      window.localStorage.setItem(
-        OFFICIAL_VIEW_PERSIST_KEY,
-        JSON.stringify({ ...parsed, state: { ...parsed.state, archivedFilter: filter } }),
-      )
-    } catch {
-      // Storage disabled: the in-memory mirror already ran.
-    }
-  }
+  installArchivedFilterMirror(copyActions, OFFICIAL_VIEW_PERSIST_KEY)
 
   // The compat ClientRemote adds the desktop directory picker (0.3.0-rc.2) on
   // top of the installed 0.2.0-rc.2 remote; the runtime desktop build provides it.
