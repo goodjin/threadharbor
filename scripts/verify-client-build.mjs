@@ -115,7 +115,10 @@ if (missing.length > 0) {
       return universal
     },
     apply: () => universal,
-    construct: () => ({}),
+    // The bundle contains `class X extends <tabled module>`; a superclass must
+    // be constructor-like, so hand back the proxy itself (a plain `{}` is not
+    // a constructor and throws at class-definition time).
+    construct: () => universal,
   })
   const requested = new Set()
   const tabledRequire = (spec) => {
@@ -127,6 +130,9 @@ if (missing.length > 0) {
     if (spec.startsWith('./') || builtinModules.includes(bareName)) {
       throw new Error(`client-modules: require("${spec}") missed the module table — not a platform seed word, not a materialized module, and no registered package factory`)
     }
+    // Every other bare specifier (host-provided client packages and materialized
+    // modules alike) resolves to the universal proxy; recording the request lets
+    // the assertion below report unexpected modules.
     return universal
   }
   let registeredId = null
