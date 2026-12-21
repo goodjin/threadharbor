@@ -1,4 +1,11 @@
 /**
+ * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
+ * 0.3.0-rc.2): registration moved from official sidebar.workspaces hole to
+ * fork's own threadharbor.sidebar.sessionTree hole; independent view-state
+ * key with first-seed from official; fork-order forwarding; workspace menu
+ * rename/delete via copy dialogs; ⌘K/⌘O shortcut compensation; archived-filter
+ * bidirectional mirror to official key. Unrelated parts stay official-original.
+ *
  * Registration entry for the session-tree sidebar browser.
  *
  * Registers the copied official `ui-workspace` browser (renamed to the

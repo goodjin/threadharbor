@@ -1,4 +1,10 @@
 /**
+ * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
+ * 0.3.0-rc.2): tree integration — Router-subagent child rows nested under
+ * parent session rows, expand/collapse markers on parent rows, child row
+ * rendering with role-name tag, status, and indentation. Unrelated parts
+ * stay official-original.
+ *
  * Workspace browser tree row components (figma Cell set 14:3080): pure presentational —
  * all data and callbacks arrive via props. Hover swaps (folder->chevron,
  * time->ellipsis, action buttons) are CSS-only, and a session row's clipped

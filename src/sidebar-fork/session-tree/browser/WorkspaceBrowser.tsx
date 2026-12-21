@@ -1,4 +1,11 @@
 /**
+ * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
+ * 0.3.0-rc.2): independent view-state key with first-seed from official,
+ * fork-order forwarding via wrapViewOrderForward, workspace menu rename/delete
+ * routed to copy-owned dialogs, ⌘K/⌘O shortcut compensation, row action toast
+ * on threadharbor.sessionTree.toast slot, archived-filter bidirectional mirror
+ * to official key. Unrelated parts stay official-original.
+ *
  * The workspace/session browsing region filling the sidebar shell's
  * `sidebar.workspaces` hole: section header (title + view options + add
  * workspace), search, the grouped tree or flat list, and the workspace

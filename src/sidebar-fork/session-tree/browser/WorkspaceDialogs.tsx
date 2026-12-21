@@ -1,3 +1,9 @@
+/**
+ * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
+ * 0.3.0-rc.2): rename dialog wired to copy's own renameSession (not official),
+ * stop-and-archive confirmation on copy's own overlay slot. Unrelated parts
+ * stay official-original.
+ */
 /** Workspace rename and removal dialogs, keyed by their captured request. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
