@@ -9,11 +9,12 @@
  * producer registered the snapshot stays null and the browser renders the
  * flat official list — the degraded, no-error behavior.
  *
- * A row is one child session under one parent. `parentSessionId` is always
- * present (the dispatch step knows it), so multi-level nesting falls out of
- * parent-child links without a separate清单. Rows merge by `childSessionId`:
- * the later row with the same id wins only when its `updatedAt` is newer, so
- * a stale push never clobbers a fresher status.
+ * A row is one child session under one parent. `parentSessionId` is optional
+ * (the dispatch step knows it, but the host aggregator may omit it); when it
+ * is absent the derivation falls back to the session directory's parent, and
+ * a child whose parent resolves to neither is not drawn. Rows merge by
+ * `childSessionId`: the later row with the same id wins only when its
+ * `updatedAt` is newer, so a stale push never clobbers a fresher status.
  *
  * Directory is grow-only per the design (§4.5): a retract (producer pushes
  * null, or reloads) clears the known child set but the browser keeps its

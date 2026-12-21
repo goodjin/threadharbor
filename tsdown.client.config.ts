@@ -70,7 +70,29 @@ export default defineConfig([
     // DSH Web only materializes the platform allowlist below. Workspace
     // packages such as @threadharbor/protocol are production deps and would
     // otherwise stay as require() against a missing module-table entry.
-    external: [...externals],
+    //
+    // Every `@deepseek-ai/*` specifier — including subpaths (`.../client`,
+    // `.../default-workspace`, ...) and transitive deps pulled in by an
+    // externalized official package (e.g. dsh-api-workspace-controller
+    // requiring dsh-api-session-controller) — must stay a require() against
+    // the host's client module table. Rollup's `noExternal` only fires for
+    // entry-point deps; a transitive node_modules dep slips past it and gets
+    // inlined, which crashes at boot ("Class extends value undefined") when
+    // the inlined copy meets the host-installed one. A function `external`
+    // is consulted for every resolved id, transitive included.
+    external: (id: string, _parent: string | undefined, isResolved: boolean) => {
+      if (id.startsWith('\0threadharbor-css:')) return true
+      if (externals.has(id)) return true
+      // Bare `@deepseek-ai/...` specifier, whether resolved to a path or not.
+      // Rollup resolves transitive node_modules deps to an absolute path before
+      // consulting `external`; match the package scope in that form too.
+      if (id.startsWith('@deepseek-ai/')) return true
+      if (isResolved) {
+        const norm = id.replaceAll('\\', '/')
+        if (norm.includes('/node_modules/@deepseek-ai/')) return true
+      }
+      return false
+    },
     // Any `@deepseek-ai/*` specifier is external: the copied official workspace
     // browser (src/sidebar-fork/session-tree/) imports host client packages by
     // subpath (e.g. `dsh-api-session-controller/client/directories`,

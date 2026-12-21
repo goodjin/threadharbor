@@ -3,8 +3,8 @@
  * Session order. Unassigned Sessions trail under Ungrouped; only the selected
  * blank Session remains visible.
  */
-import {
-  type SessionListState, type SessionSearchResultItem, type SessionSummary,
+import type {
+  SessionListState, SessionSearchResultItem, SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 // Local copy of the official `selectSessionDirectory` (0.3.0-rc.2
 // `@deepseek-ai/dsh-api-session-controller/client/directories`). The installed

@@ -402,6 +402,9 @@ function SessionTree({
     setSourceRows(merged.rows)
     return merged.subscribe(() => { setSourceRows(merged.rows) })
   }, [])
+  // The merged snapshot store lives in the registration closure (register.ts);
+  // the browser only reads it through the per-entry `publish` face each
+  // data-source entry receives when the hole is rendered.
   const routerChildIndex = useRouterChildIndex(list, sourceRows)
   const [expansionStore] = useState(createTreeExpansionStore)
   const routerChildrenByParent = routerChildIndex.childrenByParent

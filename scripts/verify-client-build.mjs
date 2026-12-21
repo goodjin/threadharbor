@@ -108,6 +108,20 @@ if (missing.length > 0) {
  */
 {
   const vm = await import('node:vm')
+  // A host-provided module resolves here. The bundle's CJS interop helper
+  // reads a module's own and inherited enumerable properties (via
+  // `Object.getPrototypeOf`) to build its `default` interop shape, so the
+  // stub must both hand back constructor-like values and carry the exports on
+  // its prototype chain — a bare function proxy yields `class X extends
+  // <module>` with `undefined`, which throws at module-evaluation time.
+  const exportProto = new Proxy(function exports() {}, {
+    get: (_t, prop) => {
+      if (prop === 'then' || prop === Symbol.toPrimitive || prop === 'toString' || prop === Symbol.toStringTag) return undefined
+      return universal
+    },
+    apply: () => universal,
+    construct: () => universal,
+  })
   const universal = new Proxy(function universal() {}, {
     get: (_target, prop) => {
       if (prop === 'then') return undefined
@@ -119,6 +133,7 @@ if (missing.length > 0) {
     // be constructor-like, so hand back the proxy itself (a plain `{}` is not
     // a constructor and throws at class-definition time).
     construct: () => universal,
+    getPrototypeOf: () => exportProto,
   })
   const requested = new Set()
   const tabledRequire = (spec) => {
