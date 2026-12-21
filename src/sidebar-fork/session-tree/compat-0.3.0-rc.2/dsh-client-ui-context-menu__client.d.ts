@@ -1,0 +1,53 @@
+/**
+ * 编译期兼容声明：@deepseek-ai/dsh-client-ui-context-menu@0.3.0-rc.2 的 `/client` 入口。
+ * 0.2.0-rc.2 的 node_modules 里没有这个包。
+ * 复制件只用 `import type {}` 做 `ContextMenuTargetMap` 的 module augmentation，这里提供
+ * 最小可合并的声明与组件用到的几个类型。来源：src/client/types.ts。
+ * 升级 threadharbor 的 @deepseek-ai/* 依赖到 0.3.0-rc.2 后删除本文件。
+ */
+declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
+  /** External plugins extend this map with their own target families. */
+  export interface ContextMenuTargetMap {
+    session: { readonly sessionId: string; readonly displayTitle: string }
+    file: { readonly sessionId: string; readonly path: string; readonly line?: number }
+    directory: { readonly sessionId: string; readonly path: string }
+    url: { readonly sessionId: string; readonly url: string }
+    image: { readonly sessionId?: string; readonly url: string; readonly name?: string; readonly mediaType?: string; readonly path?: string }
+  }
+
+  export type ContextMenuTarget = {
+    [K in keyof ContextMenuTargetMap]: { readonly kind: K; readonly value: ContextMenuTargetMap[K] }
+  }[keyof ContextMenuTargetMap]
+
+  /** DOM handlers bound to an explicit object; existing handlers can prevent menu activation. */
+  export interface ContextMenuTriggerProps {
+    onContextMenu?: (event: import('react').MouseEvent<HTMLElement>) => void
+    onKeyDown?: (event: import('react').KeyboardEvent<HTMLElement>) => void
+    tabIndex?: number
+  }
+
+  /** Functions supplied by the globally injected useContextMenu hook. */
+  export interface ContextMenuBindings {
+    getTriggerProps: (
+      target: ContextMenuTarget | (() => ContextMenuTarget) | undefined,
+      handlers?: ContextMenuTriggerProps,
+      opener?: string,
+    ) => ContextMenuTriggerProps
+  }
+
+  export type UseContextMenu = () => ContextMenuBindings
+  export type ContextMenuOpener = (opener: string) => boolean
+
+  /** Owner data for the shared ellipsis button. */
+  export interface ContextMenuButtonProps {
+    readonly target: ContextMenuTarget
+    readonly label: string
+    readonly size?: 'sm' | 'row'
+    readonly opener?: string | undefined
+  }
+
+  export interface MenuPoint {
+    readonly x: number
+    readonly y: number
+  }
+}

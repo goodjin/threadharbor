@@ -61,7 +61,18 @@ export default defineConfig([
     // packages such as @threadharbor/protocol are production deps and would
     // otherwise stay as require() against a missing module-table entry.
     external: [...externals],
-    noExternal: (specifier: string) => !externals.has(specifier),
+    // Any `@deepseek-ai/*` specifier is external: the copied official workspace
+    // browser (src/sidebar-fork/session-tree/) imports host client packages by
+    // subpath (e.g. `dsh-api-session-controller/client/directories`,
+    // `dsh-api-workspace-controller/default-workspace`, `dsh-util-*`), all of
+    // which are seeded into the host's client module table and must stay as
+    // require()s rather than be inlined. Inlining them would emit requires
+    // against packages that are not installed in this plugin's own
+    // node_modules, taking the page down at materialization ("missed the
+    // module table"). The host lists the entry packages in `dsh.client.inject`
+    // (package.json); subpaths resolve through the same package entry.
+    noExternal: (specifier: string) =>
+      !externals.has(specifier) && !specifier.startsWith('@deepseek-ai/'),
     alias: browserEntries,
     plugins: [{
       name: 'threadharbor-css-modules',
