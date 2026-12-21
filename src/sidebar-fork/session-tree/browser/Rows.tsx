@@ -37,7 +37,7 @@ const DRAG_PREVIEW_PROPERTIES = [
 const SESSION_DRAG_TYPE: SessionDragType = 'application/x-dsh-session'
 
 /** The standard locale seat, prop-passed from the browser root. */
-type RowTranslate = WorkspaceBrowserProps['t']
+export type RowTranslate = WorkspaceBrowserProps['t']
 
 /**
  * Child-seat renderer threaded from the browser root: the row's action lists,
@@ -519,6 +519,7 @@ export function SearchResultItem({
 export function SessionNodeItem({
   node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuOpener,
   useContextMenu, onReveal, drag, home, useSessionAccess, t,
+  onToggleExpand, expanded,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
   renderFactorySlot: WorkspaceBrowserProps['renderFactorySlot']
@@ -536,6 +537,10 @@ export function SessionNodeItem({
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
   t: RowTranslate
+  /** Tree integration: this session has Router-subagent children; show the expand marker and toggle the block. */
+  onToggleExpand?: (() => void) | undefined
+  /** Tree integration: the child block is currently expanded. */
+  expanded?: boolean | undefined
 } & Pick<WorkspaceBrowserProps, 'useSessionAccess'> & PropsRenderSlots<
   | 'sidebar.workspaces.session.row.action'
   | 'sidebar.session.row.trailing'
@@ -642,11 +647,24 @@ export function SessionNodeItem({
           unread reminder, which returns after activity stops
           and clears after the visible content is acknowledged. Archived rows keep the slot
           blank — the grayed row carries the archived look — and their live
-          status stays on the hover card only. */}
+          status stays on the hover card only. A session with Router-subagent
+          children shows the expand chevron here instead (design §4.7); a
+          child block never carries a status dot of its own. */}
       <span className={css.slot}>
-        {!row.archived && !row.blank && (showStatus
-          ? <SessionStatusDots statuses={statuses} />
-          : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
+        {onToggleExpand !== undefined ? (
+          <button
+            type="button"
+            className={clsx(css.treeChevron, css.chevron, expanded && css.arrowOpen)}
+            data-tree-open={expanded || undefined}
+            data-tree-toggle
+            aria-expanded={expanded}
+            onClick={(e) => { e.stopPropagation(); onToggleExpand() }}
+          >
+            <IconTriangleRightFillRegular />
+          </button>
+        ) : !row.archived && !row.blank && (showStatus
+            ? <SessionStatusDots statuses={statuses} />
+            : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
       </span>
       <MarqueeText
         ref={titleRef}

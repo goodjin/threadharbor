@@ -27,7 +27,7 @@ import {
   IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
-  SessionListState, SessionSearchResultItem,
+  SessionListState, SessionSearchResultItem, SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
@@ -40,8 +40,13 @@ import {
   owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
 } from './tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
+import { RouterChildRow } from './RouterChildRow.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from './stores.ts'
 import { WorkspacePickFlow } from './WorkspacePicker.tsx'
+import { createTreeExpansionStore, type ChildEntry } from './expansion-store.ts'
+import { useRouterChildIndex, type RouterChildIndex } from './useRouterChildSources.ts'
+import type { RouterChildNode } from './router-children.ts'
+import { createSessionTreeSourcesStore, type SessionTreeSourceRow } from '../sources.ts'
 import css from './WorkspaceBrowser.module.css'
 
 /**
@@ -380,6 +385,40 @@ function SessionTree({
   const current = panelActive
     ? undefined
     : currentRowSessionId(list)
+  // Router-subagent tree: merge the data-source rows into a parent → children
+  // index and drive each parent's expand/collapse through the state machine
+  // (design §4.5–§4.7). With no producer registered the index is empty and the
+  // browser renders the flat official list unchanged.
+  const [sourceRows, setSourceRows] = useState<readonly SessionTreeSourceRow[] | null>(null)
+  useEffect(() => {
+    const merged = createSessionTreeSourcesStore()
+    setSourceRows(merged.rows)
+    return merged.subscribe(() => { setSourceRows(merged.rows) })
+  }, [])
+  const routerChildIndex = useRouterChildIndex(list, sourceRows)
+  const [expansionStore] = useState(createTreeExpansionStore)
+  const routerChildrenByParent = routerChildIndex.childrenByParent
+  const parentOf = routerChildIndex.parentOf
+  const selectedSessionId: string | undefined = current ?? revealSessionId
+  // The state machine only compares identity + birth time, so hand it the
+  // slim ChildEntry shape rather than the render node.
+  const childEntries = useMemo(
+    () => new Map([...routerChildrenByParent].map(([parentId, nodes]) =>
+      [parentId, nodes.map(node => ({ id: node.childSessionId, createdAt: node.createdAt }))])),
+    [routerChildrenByParent],
+  )
+  // Reconcile after render so a data arrival and a selection change apply in
+  // the same pass (a new child on the selected parent expands it; a hidden
+  // selection opens its non-manually-collapsed ancestors).
+  const [, forceExpand] = useState(0)
+  useEffect(() => {
+    expansionStore.reconcile({ selectedSessionId, childrenByParent: childEntries, parentOf })
+    forceExpand(v => v + 1)
+  }, [expansionStore, childEntries, parentOf, selectedSessionId])
+  const childTitle = useCallback((childSessionId: string): string => {
+    const node: SessionSummary | undefined = list.byId[childSessionId as SessionId]
+    return node?.title ?? (node?.blank ? t('session.new') : t('session.untitled'))
+  }, [list, t])
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
     : owningGroupKey(workspaces, revealSessionId)
@@ -511,6 +550,23 @@ function SessionTree({
     }
     return children
   }, [groups, parents])
+  // Router-subagent children attached to each rendered parent session id, in
+  // sibling order (already sorted by createdAt then id in the derivation).
+  const routerChildEntries = useMemo(() => {
+    const byParent = new Map<string, RouterChildNode[]>()
+    for (const [parentId, nodes] of routerChildrenByParent) {
+      if (nodes.length === 0) continue
+      const list = byParent.get(parentId)
+      if (list === undefined) byParent.set(parentId, [...nodes])
+      else list.push(...nodes)
+    }
+    for (const list of byParent.values()) {
+      list.sort((a, b) => (a.createdAt !== b.createdAt
+        ? a.createdAt - b.createdAt
+        : a.childSessionId < b.childSessionId ? -1 : a.childSessionId > b.childSessionId ? 1 : 0))
+    }
+    return byParent
+  }, [routerChildrenByParent])
   const rootGroups = childrenByParent.get(undefined) ?? []
   const workspaceDropAtListStart = rootGroups[0]?.workspaceId !== undefined
     && workspaceDrag?.over?.id === rootGroups[0].workspaceId
@@ -530,6 +586,11 @@ function SessionTree({
     const sessions = visible.rows
     for (const node of sessions) rowKeys.push(`session:${node.id}`)
     if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${group.key}`)
+    // Router-subagent children nest under their parent session row. The
+    // parent row's own expand marker (chevron slot) toggles the block; a
+    // child session id is never itself a tree parent in this design.
+    const parentChildEntries = routerChildEntries.get(group.key) ?? []
+    const parentExpanded = expansionStore.isExpanded(group.key)
     const workspaceMarker = workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
       ? workspaceDrag.over.half
       : null
@@ -665,9 +726,31 @@ function SessionTree({
               home={home}
               useSessionAccess={useSessionAccess}
               t={t}
+              onToggleExpand={parentChildEntries.length > 0 && node.id === group.key
+                ? () => { expansionStore.toggle(group.key) }
+                : undefined}
+              expanded={parentExpanded && node.id === group.key}
             />
           )
         })}
+        {parentExpanded && parentChildEntries.map((child) => (
+          <RouterChildRow
+            key={`router-child:${child.childSessionId}`}
+            child={{
+              childSessionId: child.childSessionId,
+              running: child.running,
+              title: childTitle(child.childSessionId),
+              createdAt: child.createdAt,
+              ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
+              ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
+            }}
+            currentId={current ?? undefined}
+            now={now}
+            onOpen={(id) => open(id as SessionId)}
+            depth={depth + 1}
+            t={t}
+          />
+        ))}
         {collapsed.hiddenCount > 0 && (
           <button
             type="button"

@@ -481,6 +481,44 @@
   color: var(--dsw-alias-label-caption);
 }
 
+/* Tree integration: a session row with Router-subagent children carries the
+   expand chevron in its leading slot (replacing the status dot). The chevron
+   toggles the child block only — it never opens the session. The glyph rides
+   the folder-chevron colour and rotates like the folder arrow when open. */
+.treeChevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-caption);
+  cursor: pointer;
+}
+
+.treeChevron svg {
+  transition: transform 150ms var(--ds-ease-in-out);
+}
+
+/* Open state rides the same class the folder chevron uses (.arrowOpen). */
+:global(.arrowOpen) .treeChevron svg {
+  transform: rotate(90deg);
+}
+
+/* Fallback for the rare case the chevron renders outside a folder row. */
+.treeChevronOpen svg {
+  transform: rotate(90deg);
+}
+
+/* The role name beside a Router child row's title: one step quieter than
+   the title, never competing with it (design §4.7). */
+.routerChildRoleTag {
+  margin-inline-start: 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .arrow {
     animation: none;
