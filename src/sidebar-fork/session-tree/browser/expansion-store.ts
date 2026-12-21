@@ -48,13 +48,18 @@ export function createTreeExpansionStore() {
   const knownChildren = new Map<string, Set<string>>()
   const baselineAt = new Map<string, number>()
   const listeners = new Set<() => void>()
+  /**
+   * Clock seam reconcile uses for the baseline instant. Defaults to `Date.now`;
+   * tests replace it through the returned `__now` accessor. Kept as a closure
+   * variable so `reconcile` always reads the *current* value, not the binding
+   * captured at creation time.
+   */
+  let now = (): number => Date.now()
   const notify = (): void => {
     for (const listener of [...listeners]) listener()
   }
 
   const isExpanded = (id: string): boolean => expanded.has(id)
-
-  /** R3: user toggle. Collapse remembers the id; expand forgets it. */
   const toggle = (id: string): void => {
     if (expanded.has(id)) {
       expanded.delete(id)
@@ -69,14 +74,14 @@ export function createTreeExpansionStore() {
   const reconcile = (input: ExpansionReconcileInput): void => {
     const { selectedSessionId, childrenByParent, parentOf } = input
     let changed = false
-    const now = Date.now()
+    const t = now()
     for (const [parentId, children] of childrenByParent) {
       if (children.length === 0) continue
       const known = knownChildren.get(parentId)
       if (known === undefined) {
         // R0: first sight of this parent's children — record the baseline,
-        // do not expand, even when the parent is the selected session.
-        baselineAt.set(parentId, now)
+        // do not expand, even when the parent is the the selected session.
+        baselineAt.set(parentId, t)
         knownChildren.set(parentId, new Set(children.map(child => child.id)))
         continue
       }
@@ -120,5 +125,15 @@ export function createTreeExpansionStore() {
     return () => { listeners.delete(listener) }
   }
 
-  return { isExpanded, toggle, reconcile, subscribe, __now: Date.now }
+  // `__now` is the clock seam. Reading it yields the current clock; assigning to
+  // it replaces the clock (tests inject a fake this way). `reconcile` calls the
+  // closure `now()`, which the setter below reassigns, so it always sees the
+  // current value.
+  const store = { isExpanded, toggle, reconcile, subscribe }
+  Object.defineProperty(store, '__now', {
+    get: () => now,
+    set: (fn: () => number) => { now = fn },
+    enumerable: true,
+  })
+  return store
 }

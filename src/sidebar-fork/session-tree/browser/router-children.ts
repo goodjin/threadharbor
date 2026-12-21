@@ -70,7 +70,6 @@ export function buildRouterChildTree(
   // a later push with newer data replaces an earlier one deterministically.
   const index = new Map<string, RouterIndexRow>()
   for (const row of rows) index.set(row.childSessionId, row)
-  const parentOf = new Map<string, string>()
   const claimed = new Set<string>()
   // Deterministic row order: parent id, then createdAt, then child id.
   const sorted = [...index.values()].sort((a, b) => {
@@ -80,12 +79,23 @@ export function buildRouterChildTree(
     if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt
     return a.childSessionId < b.childSessionId ? -1 : 1
   })
+  // Provisional links first, so depth (and cycle/cap cuts) can see the chains.
+  const provisional = new Map<string, string>()
   for (const row of sorted) {
     if (claimed.has(row.childSessionId)) continue
     const parentId = resolveParent(row, childrenOf)
     if (parentId === undefined) continue
-    parentOf.set(row.childSessionId, parentId)
+    provisional.set(row.childSessionId, parentId)
     claimed.add(row.childSessionId)
+  }
+  // Only nodes whose chain terminates (no cycle, within maxDepth) enter the
+  // tree — a cyclic or over-deep node is dropped entirely, so `parentOf` the
+  // expansion state machine walks can never loop.
+  const parentOf = new Map<string, string>()
+  for (const childId of provisional.keys()) {
+    if (depthOf(childId, provisional, maxDepth) !== undefined) {
+      parentOf.set(childId, provisional.get(childId) as string)
+    }
   }
   const childrenByParent = new Map<string, RouterChildNode[]>()
   for (const [childId, parentId] of parentOf) {
@@ -122,20 +132,24 @@ function resolveParent(
   return childrenOf(row.childSessionId).find(entry => entry.sessionId === row.childSessionId)?.parentId
 }
 
-/** Depth below the tree root; undefined when the chain cycles or exceeds `maxDepth`. */
+/**
+ * Depth below the tree root = number of ancestors. A root child has one
+ * ancestor (its root parent) and is depth 1; its children are depth 2. Undefined
+ * when the chain cycles or the child sits deeper than `maxDepth`.
+ */
 function depthOf(
   childId: string,
   parentOf: ReadonlyMap<string, string>,
   maxDepth: number,
 ): number | undefined {
   const seen = new Set<string>()
-  let depth = 1
+  let depth = 0
   let current = childId
   while (true) {
     if (seen.has(current)) return undefined
     seen.add(current)
     const parent = parentOf.get(current)
-    if (parent === undefined) return depth
+    if (parent === undefined) return depth === 0 ? undefined : depth
     depth += 1
     if (depth > maxDepth) return undefined
     current = parent
