@@ -361,15 +361,21 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   }
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.rename', target: 'workspace', order: 100,
-    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => (ctx.remoteAccess.source('workspace', workspaceId, 'workspace/rename').getSnapshot()
-      ? [{ id: 'rename', label: ctx.locale.bind(NS)('rename'), icon: { key: 'workspace.rename' }, run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'rename') } }]
-      : []),
+    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => resolveWorkspaceMenuItems({
+      kind: 'rename', workspaceId, displayTitle,
+      label: ctx.locale.bind(NS)('rename'),
+      canRun: ctx.remoteAccess.source('workspace', workspaceId, 'workspace/rename').getSnapshot(),
+      run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'rename') },
+    }),
   }), 'workspace: rename menu action')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.delete', target: 'workspace', order: 300,
-    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => (ctx.remoteAccess.source('workspace', workspaceId, 'workspace/delete').getSnapshot()
-      ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true, run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }]
-      : []),
+    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => resolveWorkspaceMenuItems({
+      kind: 'delete', workspaceId, displayTitle,
+      label: ctx.locale.bind(NS)('delete.workspace'),
+      canRun: ctx.remoteAccess.source('workspace', workspaceId, 'workspace/delete').getSnapshot(),
+      run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') },
+    }),
   }), 'workspace: delete menu action')
   const archiveAllSessions = (workspaceId: WorkspaceId): void => {
     uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
@@ -480,6 +486,30 @@ export function wrapViewOrderForward(
   }
   ;(official.pinSessionOrder as Forwarded).__threadharborForward = true
   ;(official.placeForkOrder as Forwarded).__threadharborForward = true
+}
+
+/**
+ * One workspace context-menu entry the copied browser contributes (design
+ * §4.4 C4): the shared official menu stays the only menu, and the copy only
+ * supplies the rename/delete targets that open its own dialogs. The entry id
+ * is the original view's id (`rename` / `delete`) — reusing it inside the same
+ * contribution would throw. `canRun` is the remote-access gate; when it is
+ * false the entry contributes nothing, so the official stale items (whose
+ * targets no longer resolve) also stay absent and no duplicate appears.
+ */
+export function resolveWorkspaceMenuItems(input: {
+  readonly kind: 'rename' | 'delete'
+  readonly workspaceId: WorkspaceId
+  readonly displayTitle: string
+  readonly label: string
+  readonly canRun: boolean
+  readonly run: () => void
+}): readonly { readonly id: 'rename' | 'delete'; readonly label: string; readonly icon: { readonly key: string }; readonly run: () => void; readonly danger?: true; readonly separatorBefore?: true }[] {
+  if (!input.canRun) return []
+  const base = { id: input.kind, label: input.label, icon: { key: input.kind === 'rename' ? 'workspace.rename' : 'workspace.delete' }, run: input.run }
+  return input.kind === 'delete'
+    ? [{ ...base, danger: true, separatorBefore: true }]
+    : [base]
 }
 
 /**
