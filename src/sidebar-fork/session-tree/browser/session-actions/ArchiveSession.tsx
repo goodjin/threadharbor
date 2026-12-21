@@ -23,7 +23,7 @@ import type {} from '@deepseek-ai/dsh-subagent/client'
 import { useState, useCallback } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionArchiveConfirmInjected, SessionArchiveConfirmProps } from '../contract/slots.ts'
-import css from '../rows/WorkspaceBrowser.module.css'
+import css from '../WorkspaceBrowser.module.css'
 
 import type { SessionArchiveConfirmRequest } from '../contract/slots.ts'
 
