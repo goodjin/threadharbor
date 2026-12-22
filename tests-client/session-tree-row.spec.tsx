@@ -61,7 +61,6 @@ async function mount(props: Partial<SessionNodeItemProps> & { node: SessionNode 
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
-  try {
   await act(async () => {
     root.render(createElement(SessionNodeItem, {
       currentId: undefined,
@@ -73,7 +72,6 @@ async function mount(props: Partial<SessionNodeItemProps> & { node: SessionNode 
       ...props,
     }))
   })
-  } catch (e) { console.log('RENDER ERROR:', (e as Error).message, (e as Error).stack?.split('\n').slice(0,6).join(' | ')) }
   return { container, root }
 }
 

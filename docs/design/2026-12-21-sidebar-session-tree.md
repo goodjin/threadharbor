@@ -230,9 +230,9 @@ ForkSidebar（threadharbor，fork 开关开）
 
 - 复制件 `contract/slots.ts` 里给 `ContextMenuTargetMap` 增加一个自有种类 `threadharborWorkspace`，值的形状与官方 `workspace` 相同（`workspaceId`、`path`、`displayTitle`）。`Rows.tsx:221, 244-245` 两处目标改成这个种类，按钮仍是 `contextMenu.button` 工厂，弹层仍是官方共用弹层。
 - 复制件在自有种类 `threadharborWorkspace` 上只注册**一条**代理贡献（id `threadharbor.workspace.menu`，order 0）；官方 `workspace` 种类上不新增任何注册。`resolve` 里用公开接口 `ctx.contextMenus.resolve({ kind: 'workspace', value: { workspaceId, path, displayTitle } })` 解析官方目标，等它 `ready` 后把 `source.getSnapshot()` 的动作视图逐项转成本贡献的动作：标签、图标、禁用态、危险标记、分隔线、快捷键提示都照搬；`run` 改成对那次解析调 `select(原动作 id)`，于是官方的 `archiveAllSessions`、`open-in-app.workspace` 与任何第三方贡献都照常执行，失败文案也由官方那次解析按原动作处理。原解析在 `signal` 取消时 `dispose`（`resolveWorkspaceMenuProxy`）。
-- 只有两项例外：解析出的动作 id 为 `rename` 与 `delete` 时，`run` 改为向复制件自己的工作区动作请求 store 写入 `{ action, workspaceId, displayTitle, storedTitle }`（与官方 `requestWorkspaceAction` 写的形状相同，`index.ts:333-337`，可用性判断也照它：工作区存在且 `remoteAccess` 允许），复制件的 `WorkspaceDialogs` 读这个 store 打开重命名 / 删除对话框（`WorkspaceBrowser.tsx:1149, 1475-1477` 的原样逻辑）。
+- 只有两项例外：菜单项 id 是注册表投影后的复合 id（官方 `registry.ts:109-115` 投影成 `<encodeURIComponent(providerId)>/<encodeURIComponent(actionId)>`，官方项实际为 `workspace.rename/rename` 与 `workspace.delete/delete`），所以按解码后的末段动作名匹配 `rename` / `delete`（`workspaceMenuActionName`），匹配上时 `run` 改为向复制件自己的工作区动作请求 store 写入 `{ action, workspaceId, displayTitle, storedTitle }`（与官方 `requestWorkspaceAction` 写的形状相同，`index.ts:333-337`，可用性判断也照它：工作区存在且 `remoteAccess` 允许），转发出去的视图保留原 id（外层注册表再投影一次）；复制件的 `WorkspaceDialogs` 读这个 store 打开重命名 / 删除对话框（`WorkspaceBrowser.tsx:1149, 1475-1477` 的原样逻辑）。
 - 结果：菜单里只有一份「重命名」「删除」，外观与流程同官方；官方那两项因为弹层只解析自有种类而不再出现，不需要也无法去删它们的注册；其它官方与第三方工作区贡献通过代理照常出现、照常执行。
-- 实现注意（动作 id）：代理动作的 id 直接沿用原视图里的 id；同一贡献里重复 id 会抛错（`registry.ts:44-61`），不要重新起名。
+- 实现注意（动作 id）：代理动作的 id 直接沿用原视图里的 id（注册表投影后的复合 id，如 `workspace.rename/rename`），外层注册表投影到本贡献时会再包一层；同一贡献里重复 id 会抛错（`registry.ts:44-61`），不要重新起名。判断 rename/delete 必须解码复合 id 的末段动作名（或匹配完整复合 id），裸 id 比较不会命中。
 - 实现注意（observe）：贡献的 `observe` 没有代理，菜单动作来自官方解析 `ready` 之后的快照，会比官方慢一拍出现，可接受。
 - 代价与核对：代理动作的 `failureLabel` 在视图里已被剥掉（`registry.ts:112-113`），被代理的第三方动作失败时只会显示通用失败提示；测试在菜单注册表层用真实的官方/第三方贡献验证代理路径（原 id 保留、`open-in-app` 等走 `select`、rename/delete 不走官方解析）。
 

@@ -157,17 +157,25 @@ export function createFakeSessionTreeCtx(options: {
     const lifetime = new AbortController()
     let items: ResolvedMenuItem[] = []
     const callbacks = new Map<string, () => void | Promise<void>>()
+    // Official projection (dsh-client-ui-context-menu registry.ts:109-115):
+    // every view item id is `<encodeURIComponent(providerId)>/<encodeURIComponent(actionId)>`
+    // and selection callbacks are keyed by that projected id.
     const ready = Promise.all(providers.map(async (provider) => {
       try {
-        return await provider.resolve(value, lifetime.signal)
+        const actions = await provider.resolve(value, lifetime.signal)
+        return { provider, actions }
       } catch {
-        return []
+        return { provider, actions: [] as readonly ResolvedMenuItem[] }
       }
     })).then((results) => {
-      items = results.flat()
-      for (const item of items) {
-        if (item.run !== undefined) callbacks.set(item.id, item.run)
-      }
+      items = results.flatMap(({ provider, actions }) => {
+        const parent = encodeURIComponent(provider.id)
+        return actions.map((item) => {
+          const id = `${parent}/${encodeURIComponent(item.id)}`
+          if (item.run !== undefined) callbacks.set(id, item.run)
+          return { ...item, id }
+        })
+      })
     }).catch(() => { items = [] })
     const source = obs<readonly ResolvedMenuItem[]>([])
     // Keep the observable live for callers reading after ready.

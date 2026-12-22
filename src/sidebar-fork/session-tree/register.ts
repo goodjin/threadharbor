@@ -713,6 +713,23 @@ export interface ProxyContextMenus {
 }
 
 /**
+ * Action name of one resolved menu view item. The official registry projects
+ * view ids as `<encodeURIComponent(providerId)>/<encodeURIComponent(actionId)>`
+ * (registry.ts:109-115), so the official rename/delete views are
+ * `workspace.rename/rename` and `workspace.delete/delete`. Matching decodes
+ * the last segment; the item id itself is forwarded unchanged.
+ */
+export function workspaceMenuActionName(id: string): string {
+  const slash = id.lastIndexOf('/')
+  const segment = slash === -1 ? id : id.slice(slash + 1)
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return segment
+  }
+}
+
+/**
  * C4 proxy body: resolve the official `workspace` target and forward every
  * item verbatim (ids preserved), swapping only rename/delete for the copy's
  * own dialog request. The returned actions keep the nested resolution alive
@@ -740,8 +757,8 @@ export async function resolveWorkspaceMenuProxy(
     await resolution.ready
     return resolution.source.getSnapshot().map((item) => {
       const { children: _children, ...rest } = item
-      if (item.id === 'rename' || item.id === 'delete') {
-        const action = item.id
+      const action = workspaceMenuActionName(item.id)
+      if (action === 'rename' || action === 'delete') {
         return { ...rest, run: () => { requestWorkspaceAction(target.workspaceId, target.displayTitle, action) } }
       }
       return { ...rest, run: () => { resolution.select(item.id) } }

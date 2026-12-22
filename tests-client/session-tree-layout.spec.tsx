@@ -68,10 +68,14 @@ async function mount(options: { collapsed?: boolean } = {}): Promise<Mounted> {
 beforeEach(() => {
   document.body.innerHTML = ''
   window.history.replaceState({}, '', '/')
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1024 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 768 })
 })
 
 afterEach(() => {
   document.body.innerHTML = ''
+  Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1024 })
+  Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 768 })
 })
 
 describe('会话树的布局门禁（N12）', () => {
@@ -98,6 +102,32 @@ describe('会话树的布局门禁（N12）', () => {
     await act(async () => { viewRemote!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     expect(mounted.slotNames).not.toContain('threadharbor.sidebar.sessionTree')
     expect(mounted.container.querySelector('[data-slot="threadharbor.sidebar.sessionTree"]')).toBeNull()
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('N12 嵌入 sidebar（embed=1 / headerHeight）：会话树照常渲染、宿主行隐藏、顶部让出 headerHeight', async () => {
+    window.history.replaceState({}, '', '/?embed=1')
+    const mounted = await mount()
+    // The embedded column still renders the session-tree hole.
+    expect(mounted.slotNames).toContain('threadharbor.sidebar.sessionTree')
+    expect(mounted.container.querySelector('[data-slot="threadharbor.sidebar.sessionTree"]')).not.toBeNull()
+    // Host selection belongs to the outer page, never inside the frame.
+    expect(mounted.container.querySelector('[data-testid="view-remote"]')).toBeNull()
+    // Initial web header height (DEFAULT_HEADER_HEIGHT = 168) is applied as top padding.
+    const column = mounted.container.querySelector<HTMLElement>('[data-threadharbor-sidebar]')
+    expect(column?.style.paddingTop).toBe('168px')
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('N12 手机布局（窄视口宽度）：会话树照常渲染、不被破坏', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 844 })
+    window.dispatchEvent(new Event('resize'))
+    const mounted = await mount()
+    expect(mounted.slotNames).toContain('threadharbor.sidebar.sessionTree')
+    expect(mounted.container.querySelector('[data-slot="threadharbor.sidebar.sessionTree"]')).not.toBeNull()
+    // The shell column still exists and the tree hole receives the same props contract.
+    expect(mounted.container.querySelector('[data-threadharbor-sidebar]')).not.toBeNull()
     await act(async () => { mounted.root.unmount() })
   })
 })
