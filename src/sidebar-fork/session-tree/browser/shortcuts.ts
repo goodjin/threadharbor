@@ -154,6 +154,8 @@ interface WorkspaceShortcutKeyHandlers {
   readonly directoryBusy: () => boolean
   /** Live effective keycap catalog, read lazily so rebinds/load-state are honored. */
   readonly catalog: () => readonly CatalogRow[]
+  /** Current accepted shortcuts configuration revision (desktop bridge messages must match it). */
+  readonly configRevision: () => string | undefined
 }
 
 /** A normalized key gesture from either a DOM KeyboardEvent or the desktop bridge. */
@@ -196,12 +198,22 @@ export function installWorkspaceShortcutKeys(handlers: WorkspaceShortcutKeyHandl
   const bridge = typeof window !== 'undefined'
     ? (window as { dshDesktop?: { keyboard?: { subscribe: (l: (m: unknown) => void) => () => void } } }).dshDesktop?.keyboard
     : undefined
-  const runtime: 'desktop' | 'web' = bridge !== undefined ? 'desktop' : 'web'
-  // On web the platform token is still one of the three (used only to resolve the
-  // `primary` modifier, which for our two commands never differs by platform).
-  const platform: 'macos' | 'windows' | 'linux' = runtime === 'desktop'
-    ? (/mac|iphone|ipad/i.test(navigator.platform) ? 'macos' : /win/i.test(navigator.platform) ? 'windows' : 'linux')
-    : 'linux'
+  // Mirror the official `detectEnvironment` (dsh-client-shortcuts dom.ts): the
+  // desktop marker is the document element's data-platform; the platform token
+  // still comes from the device. Only desktop macOS/Windows uses the native
+  // keyboard bridge (official `native = bridge && (macos || windows)`); a Linux
+  // desktop has the bridge too but the host's DOM adapter is the active path,
+  // so the copy listens on DOM keydown there as well.
+  const desktopMarker = typeof document !== 'undefined' ? document.documentElement.dataset.platform : undefined
+  const runtime: 'desktop' | 'web' = desktopMarker === undefined ? 'web' : 'desktop'
+  const device = desktopMarker ?? (typeof navigator !== 'undefined' ? navigator.platform : '')
+  const platform: 'macos' | 'windows' | 'linux' = /darwin|mac|iphone|ipad/i.test(device)
+    ? 'macos'
+    : /win/i.test(device) ? 'windows' : 'linux'
+  const useNativeBridge = runtime === 'desktop' && (platform === 'macos' || platform === 'windows') && bridge !== undefined
+  if (runtime === 'desktop' && (platform === 'macos' || platform === 'windows') && bridge === undefined) {
+    console.warn('session-tree: desktop keyboard bridge unavailable; falling back to DOM keydown')
+  }
 
   // Resolve one command's effective gesture from the live catalog, honoring the
   // registry's own "not usable" gates: no binding, an issue, or a conflict.
@@ -224,21 +236,19 @@ export function installWorkspaceShortcutKeys(handlers: WorkspaceShortcutKeyHandl
     return gestureFor('session.search') !== null || gestureFor('workspace.add') !== null
   }
 
-  if (runtime === 'desktop' && bridge !== undefined) {
+  if (useNativeBridge && bridge !== undefined) {
     // The desktop bridge also carries `menu` / `webview` / `iframe` messages
     // (native keyboard + UI plumbing); only `keyboard` reaches us, and each
-    // message carries a `revision` so a stale replay after re-subscribe is
-    // dropped. Subscribing again yields a fresh unsubscribe.
-    let lastRevision: string | undefined
+    // message carries a `revision` that must equal the current accepted
+    // configuration revision (a stale replay after re-subscribe is dropped).
+    // Subscribing again yields a fresh unsubscribe.
     const off = bridge.subscribe((message: unknown) => {
       const msg = message as Partial<KeyGesture> & {
         kind?: string; repeat?: boolean; revision?: string; composing?: boolean
       }
       if (msg.kind !== 'keyboard' || typeof msg.code !== 'string') return
-      if (msg.revision !== undefined) {
-        if (msg.revision === lastRevision) return
-        lastRevision = msg.revision
-      }
+      const expected = handlers.configRevision()
+      if (typeof msg.revision !== 'string' || msg.revision !== expected) return
       const gesture: KeyGesture = {
         code: msg.code, control: msg.control === true, alt: msg.alt === true,
         shift: msg.shift === true, meta: msg.meta === true,
@@ -253,18 +263,28 @@ export function installWorkspaceShortcutKeys(handlers: WorkspaceShortcutKeyHandl
   }
 
   if (typeof window === 'undefined') return () => { }
-  // Capture-phase recorder (design N1): the official registry runs in the
-  // bubbling phase and preventDefaults before us, so the bubbling-time
-  // `defaultPrevented` is useless. Record at capture (before any target
-  // handler) whether the event was already consumed, then decide in the
-  // bubbling phase from that record only.
+  // Local-handling detection (design N1): the official registry runs in the
+  // window bubbling phase and calls preventDefault when it handles a command,
+  // so the bubbling-time `defaultPrevented` cannot tell "a local control
+  // consumed this key" from "the registry handled it before us".
+  //  - window capture records anything already consumed before target handlers;
+  //  - document bubbling runs after target-phase local handlers but BEFORE any
+  //    window bubbling listener (the registry included), so it records whether
+  //    a local control consumed the event.
+  // The window bubbling listener reads only these two records: a registry
+  // preventDefault does not suppress the copy's own action, a local one does.
   let captureConsumed = false
+  let localConsumed = false
   const onCapture = (event: KeyboardEvent): void => {
     captureConsumed = event.defaultPrevented
+    localConsumed = false
+  }
+  const onDocumentBubble = (event: KeyboardEvent): void => {
+    localConsumed = event.defaultPrevented
   }
   const onKey = (event: KeyboardEvent): void => {
     if (event.repeat || event.isComposing) return
-    if (captureConsumed) return
+    if (captureConsumed || localConsumed) return
     if (focusRegion(event) === 'terminal') return
     const modal = topModal()
     if (modal !== null && (modal as HTMLElement).dataset.shortcutModal !== 'sidebar') return
@@ -279,9 +299,11 @@ export function installWorkspaceShortcutKeys(handlers: WorkspaceShortcutKeyHandl
   }
   // Bubbling phase, same as the registry: never pre-empts other shortcuts.
   window.addEventListener('keydown', onCapture, true)
+  document.addEventListener('keydown', onDocumentBubble)
   window.addEventListener('keydown', onKey)
   return () => {
     window.removeEventListener('keydown', onCapture, true)
+    document.removeEventListener('keydown', onDocumentBubble)
     window.removeEventListener('keydown', onKey)
   }
 }

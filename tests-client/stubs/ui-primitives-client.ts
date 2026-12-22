@@ -28,6 +28,8 @@ export const Modal = nothing
 export const Menu = nothing
 export const Tooltip = nothing
 export const StateDot = nothing
+/** Same selector the official primitives export (dialog + menu popups). */
+export const modalSelector = '[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]'
 export const HoverCard = nothing
 export const HoverCardGroup = nothing
 export const AnimatedRows = nothing

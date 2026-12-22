@@ -24,6 +24,7 @@ import {
   type WorkspaceViewStoreActions,
 } from '../src/sidebar-fork/session-tree/browser/stores.ts'
 import {
+  installArchivedFilterMemorySync,
   installArchivedFilterMirror,
   wrapViewOrderForward,
 } from '../src/sidebar-fork/session-tree/register.ts'
@@ -146,6 +147,64 @@ describe('归档过滤双向镜像（C5）', () => {
     // 'default' back so a future official archive toast reappears.
     copyActions.applyArchivedFilter('default')
     expect(persistedFilter(OFFICIAL_KEY)).toBe('default')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// C5: in-memory two-way sync with two real stores (official store reachable)
+// ---------------------------------------------------------------------------
+
+describe('归档过滤内存态双向同步（C5，真实官方 store）', () => {
+  it('复制件写入 → 复制件与官方内存态同时更新，官方持久化保留其它字段', () => {
+    const copyStore = createWorkspaceViewStore(COPY_KEY).create()
+    const officialStore = createWorkspaceViewStore(OFFICIAL_KEY).create()
+    installArchivedFilterMemorySync(copyStore.actions, officialStore.actions)
+    // Official store carries other fields that must survive the mirrored write.
+    officialStore.actions.setGroupBy('flat')
+    copyStore.actions.applyArchivedFilter('show')
+    expect(copyStore.getSnapshot().archivedFilter).toBe('show')
+    expect(officialStore.getSnapshot().archivedFilter).toBe('show')
+    expect(officialStore.getSnapshot().groupBy).toBe('flat')
+    expect(persistedFilter(OFFICIAL_KEY)).toBe('show')
+    expect(persistedFilter(COPY_KEY)).toBe('show')
+  })
+
+  it('官方写入（提示条「显示已归档」）→ 复制件内存态同步；反向再写也同步，不递归', () => {
+    const copyStore = createWorkspaceViewStore(COPY_KEY).create()
+    const officialStore = createWorkspaceViewStore(OFFICIAL_KEY).create()
+    installArchivedFilterMemorySync(copyStore.actions, officialStore.actions)
+    // Official toast's "show archived" calls the official setArchivedFilter.
+    officialStore.actions.setArchivedFilter('show')
+    expect(copyStore.getSnapshot().archivedFilter).toBe('show')
+    expect(officialStore.getSnapshot().archivedFilter).toBe('show')
+    // Copy view menu switches to "only archived": official follows in memory.
+    copyStore.actions.applyArchivedFilter('only')
+    expect(copyStore.getSnapshot().archivedFilter).toBe('only')
+    expect(officialStore.getSnapshot().archivedFilter).toBe('only')
+    // Back to default from the copy's leave-archived-only entry.
+    copyStore.actions.applyArchivedFilter('default')
+    expect(officialStore.getSnapshot().archivedFilter).toBe('default')
+    expect(persistedFilter(OFFICIAL_KEY)).toBe('default')
+  })
+
+  it('每次写入各自调用一次底层写入器（不递归、不重复）', () => {
+    const copyStore = createWorkspaceViewStore(COPY_KEY).create()
+    const officialStore = createWorkspaceViewStore(OFFICIAL_KEY).create()
+    const copyPure = copyStore.actions.applyArchivedFilter
+    const officialPure = officialStore.actions.setArchivedFilter
+    let copyCalls = 0
+    let officialCalls = 0
+    copyStore.actions.applyArchivedFilter = (filter) => { copyCalls += 1; copyPure(filter) }
+    officialStore.actions.setArchivedFilter = (filter) => { officialCalls += 1; officialPure(filter) }
+    installArchivedFilterMemorySync(copyStore.actions, officialStore.actions)
+    copyStore.actions.applyArchivedFilter('show')
+    expect(copyCalls).toBe(1)
+    expect(officialCalls).toBe(1)
+    copyCalls = 0
+    officialCalls = 0
+    officialStore.actions.setArchivedFilter('only')
+    expect(copyCalls).toBe(1)
+    expect(officialCalls).toBe(1)
   })
 })
 

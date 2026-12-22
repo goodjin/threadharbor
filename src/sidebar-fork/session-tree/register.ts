@@ -39,10 +39,17 @@
  * - the view state lives under this fork's own persisted key, seeded once
  *   from the official blob, so the two lists never fight over one piece of
  *   storage (§4.4 C1);
- * - archived-filter writes are mirrored between the copy and the official key
- *   so the official archive toast still reacts (§4.4 C5);
- * - manual-order fork/pin落位 is forwarded to the copy's store in addition
- *   to the official one (§4.3 C2).
+ * - archived-filter writes are synced both ways between the copy and the
+ *   official store in memory when the official actions are reachable (persisted
+ *   key fallback otherwise), so the official archive toast reacts (§4.4 C5);
+ * - manual-order fork/pin落位 (C2, A+B): when `ctx.uiWorkspace.view.actions`
+ *   is reachable at runtime (A, preferred) the official actions are wrapped to
+ *   also write the copy's independent store; otherwise (B, fallback) the copy's
+ *   actions are wrapped to also forward to the official persisted key (§4.3);
+ * - the data-source hole `threadharbor.sessionTree.sources` is rendered by the
+ *   browser with `{ sourceId, publish }`; producers publish into the
+ *   registration-layer `sourcesBridge` singleton the browser subscribes to
+ *   (§4.5).
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -155,6 +162,34 @@ export function installArchivedFilterMirror(
 }
 
 /**
+ * C5 memory-state two-way sync on two live stores (the preferred path when
+ * the official view actions are reachable through `ctx.uiWorkspace.view`).
+ *
+ * Both write entries are wrapped onto the two saved pure writers:
+ * - copy write (`applyArchivedFilter`) → copy pure writer + official pure writer;
+ * - official write (`setArchivedFilter`, e.g. the official toast's "show
+ *   archived") → copy pure writer + official pure writer.
+ * Calling the saved originals (not the wrapped entries) keeps the pair
+ * non-recursive and each store's own persistence runs once per write.
+ */
+export function installArchivedFilterMemorySync(
+  copy: WorkspaceViewStoreActions,
+  official: WorkspaceViewStoreActions,
+): void {
+  if (copy === official) return
+  const copyPure = copy.applyArchivedFilter
+  const officialPure = official.setArchivedFilter
+  copy.applyArchivedFilter = (filter) => {
+    copyPure(filter)
+    officialPure(filter)
+  }
+  official.setArchivedFilter = (filter) => {
+    copyPure(filter)
+    officialPure(filter)
+  }
+}
+
+/**
  * Register the copied browser and its data source hole. Called from the
  * client entry's `apply` next to the fork sidebar registration, only when the
  * fork switch is on.
@@ -187,28 +222,34 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
 
-  // ---- C5: mirror the copy's archived-filter writes onto the official key. ----
-  // The copied browser writes its own store through `applyArchivedFilter`; wrap
-  // that one write entry so every copy-side archive-filter change also lands on
-  // the official persisted key (so the official archive toast still reacts). No
-  // recursion: the official→copy direction never writes back this way. The
-  // official engine persists the whole state as the JSON value (its subscribe
-  // does `JSON.stringify(state)`), so the top-level `archivedFilter` field is
-  // patched directly.
-  const copyActions = viewInstance.actions
-  installArchivedFilterMirror(copyActions, OFFICIAL_VIEW_PERSIST_KEY)
-
-  // ---- C2 (A+B): forward manual-order fork/pin to official view's store. ----
-  // A (preferred): try to get official view actions from the runtime uiWorkspace
-  // service instance; if available with placeForkOrder/pinSessionOrder, wrap them
-  // to also write the copy's store. B (fallback): if official view is not
-  // accessible, wrap the copy's fork/pin entry points instead. Both paths use
-  // two separate store instances to avoid recursion.
+  // ---- Official view actions (C2 A/B + C5 memory sync) ----
+  // The private `view` field is a plain runtime property on the uiWorkspace
+  // service instance (cordis returns non-function untracked fields verbatim),
+  // so read it through ctx.get. When present, C2 forwards manual-order
+  // fork/pin from the official actions into the copy store (path A) and C5
+  // syncs the archived filter between the two live stores in memory; when it
+  // is absent, C2 falls back to wrapping the copy's actions with persisted-key
+  // forwarding (path B) and C5 falls back to patching the official persisted
+  // key.
   const officialUiWorkspace = ctx.get('uiWorkspace') as unknown as {
     view?: { actions?: WorkspaceViewStoreActions }
   } | undefined
   const officialViewActions = officialUiWorkspace?.view?.actions
   const hasOfficialViewActions = !!officialViewActions
+  const copyActions = viewInstance.actions
+
+  // ---- C5: archived-filter two-way sync ----
+  // Preferred (official store reachable): live memory-state sync between the
+  // copy store and the official store, so both the list and the official
+  // archive toast react immediately. Fallback: patch the official persisted
+  // key (whole top-level JSON) when no official actions are reachable.
+  if (officialViewActions) installArchivedFilterMemorySync(copyActions, officialViewActions)
+  else installArchivedFilterMirror(copyActions, OFFICIAL_VIEW_PERSIST_KEY)
+
+  // ---- C2 (A+B): forward manual-order fork/pin to official view's store. ----
+  // A (preferred): wrap the official actions to also write the copy's store.
+  // B (fallback): wrap the copy's actions to also write the official persisted
+  // key. Both paths use two separate store instances to avoid recursion.
 
   // The compat ClientRemote adds the desktop directory picker (0.3.0-rc.2) on
   // top of the installed 0.2.0-rc.2 remote; the runtime desktop build provides it.
@@ -324,6 +365,10 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     hasDirectoryFlow: () => ctx.slots.entries('sidebar.workspaces.directoryFlow').length > 0,
     directoryBusy: () => shortcutControls.state.getSnapshot().directoryBusy,
     catalog: () => ctx.shortcuts.catalog.getSnapshot(),
+    configRevision: () => {
+      const snapshot = ctx.shortcuts.config.getSnapshot() as { revision?: unknown } | undefined
+      return typeof snapshot?.revision === 'string' ? snapshot.revision : undefined
+    },
   }), 'session-tree: shortcut keys')
   const archiveConfirmInjected = (): SessionArchiveConfirmInjected => ({
     hooks: { archiveRequest },
@@ -384,10 +429,9 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     // C5 reverse direction: the row-action toast's "show archived" writes both
     // the copy's own view (which drives the visible list) and the official key
     // (which is where the toast itself reads its own archived-filter state).
-    showArchived: () => {
-      copyActions.applyArchivedFilter('show')
-      if (hasOfficialViewActions) officialViewActions!.setArchivedFilter('show')
-    },
+    // The copy write mirrors into the official store through the C5 wrapper
+    // (or the persisted-key fallback when the official store is unreachable).
+    showArchived: () => { copyActions.applyArchivedFilter('show') },
     openForkSource: (sessionId: SessionId) => {
       if (workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) { notify({ kind: 'archivedNotOpenable' }); return }
       openSession(sessionId)
