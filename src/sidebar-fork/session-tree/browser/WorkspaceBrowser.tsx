@@ -410,11 +410,11 @@ function SessionTree({
   const routerChildrenByParent = routerChildIndex.childrenByParent
   const parentOf = routerChildIndex.parentOf
   const selectedSessionId: string | undefined = current ?? revealSessionId
-  // The state machine only compares identity + birth time, so hand it the
+  // The state machine compares member identity only (N3), so hand it the
   // slim ChildEntry shape rather than the render node.
   const childEntries = useMemo(
     () => new Map([...routerChildrenByParent].map(([parentId, nodes]) =>
-      [parentId, nodes.map(node => ({ id: node.childSessionId, createdAt: node.createdAt }))])),
+      [parentId, nodes.map(node => ({ id: node.childSessionId }))])),
     [routerChildrenByParent],
   )
   // Reconcile after render so a data arrival and a selection change apply in

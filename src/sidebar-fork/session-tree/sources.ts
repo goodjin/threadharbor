@@ -18,8 +18,10 @@
  *
  * Directory is grow-only per the design (§4.5): a retract (producer pushes
  * null, or reloads) clears the known child set but the browser keeps its
- * manual-collapse markers and baseline instants so a re-push doesn't re-trigger
- * auto-expand.
+ * manual-collapse markers and baseline member sets so a re-push doesn't
+ * re-trigger auto-expand. New-child detection is by membership change (N3),
+ * not by `createdAt` (the assignment record's time is not the child session's
+ * creation time and can be rewritten).
  */
 
 /** One child session pushed by a data source producer. */
@@ -35,8 +37,9 @@ export interface SessionTreeSourceRow {
   roleName?: string
   /** Coarse work state shown on the row (e.g. running / idle / done). */
   workLabel?: string
-  /** Creation time (ms). Used for the late-arriving baseline: only children
-   * created after a parent's first-seen instant count as new. */
+  /** Record time (ms) from the assignment record; used only to order
+   * siblings. New-child detection compares the parent's member set against
+   * its baseline set (N3), never this timestamp. */
   createdAt?: number
   /** Last update time (ms). Merge tiebreaker across pushes. */
   updatedAt?: number
