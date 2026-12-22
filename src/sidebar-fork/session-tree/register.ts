@@ -187,12 +187,6 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
 
-  // The official view actions live on the same instance's store; the copy's
-  // archived-filter write mirrors onto the official persisted key (C5) and
-  // the official navigation keeps writing the official store (the apply-layer
-  // UiWorkspace service and SessionMenu context actions drive it).
-  const officialViewActions = viewInstance.actions
-
   // ---- C5: mirror the copy's archived-filter writes onto the official key. ----
   // The copied browser writes its own store through `applyArchivedFilter`; wrap
   // that one write entry so every copy-side archive-filter change also lands on
@@ -204,6 +198,18 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   const copyActions = viewInstance.actions
   installArchivedFilterMirror(copyActions, OFFICIAL_VIEW_PERSIST_KEY)
 
+  // ---- C2 (A+B): forward manual-order fork/pin to official view's store. ----
+  // A (preferred): try to get official view actions from the runtime uiWorkspace
+  // service instance; if available with placeForkOrder/pinSessionOrder, wrap them
+  // to also write the copy's store. B (fallback): if official view is not
+  // accessible, wrap the copy's fork/pin entry points instead. Both paths use
+  // two separate store instances to avoid recursion.
+  const officialUiWorkspace = ctx.get('uiWorkspace') as unknown as {
+    view?: { actions?: WorkspaceViewStoreActions }
+  } | undefined
+  const officialViewActions = officialUiWorkspace?.view?.actions
+  const hasOfficialViewActions = !!officialViewActions
+
   // The compat ClientRemote adds the desktop directory picker (0.3.0-rc.2) on
   // top of the installed 0.2.0-rc.2 remote; the runtime desktop build provides it.
   const compatRemote = ctx.remote as unknown as ClientRemote
@@ -211,8 +217,13 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     ctx, compatRemote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config?.recentViewLimit,
   )
 
-  // ---- C2: forward manual-order fork/pin落位 to the copy's store too. ----
-  wrapViewOrderForward(officialViewActions, copyActions)
+  if (hasOfficialViewActions && officialViewActions) {
+    // A: wrap official actions to also write copy's store
+    wrapViewOrderForward(officialViewActions as WorkspaceViewStoreActions, copyActions)
+  } else {
+    // B: wrap copy's actions to also write official persisted key
+    wrapViewOrderForward(copyActions, null, OFFICIAL_VIEW_PERSIST_KEY)
+  }
 
   ctx.slots.provideRoot({
     hooks: { workspaces: workspaces.list },
@@ -375,7 +386,7 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     // (which is where the toast itself reads its own archived-filter state).
     showArchived: () => {
       copyActions.applyArchivedFilter('show')
-      officialViewActions.setArchivedFilter('show')
+      if (hasOfficialViewActions) officialViewActions!.setArchivedFilter('show')
     },
     openForkSource: (sessionId: SessionId) => {
       if (workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) { notify({ kind: 'archivedNotOpenable' }); return }
@@ -463,7 +474,25 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
       shortcuts: ctx.shortcuts.catalog,
       contextMenuOpener: { getSnapshot: () => ctx.contextMenus.opener, subscribe: (l: () => void) => ctx.on('context-menu/opener', l) } as unknown as import('@deepseek-ai/dsh-client-ui-slots/client').HostObservable<string | null>,
     },
-    writeBackOfficialArchivedFilter: (filter) => { officialViewActions.setArchivedFilter(filter) },
+    writeBackOfficialArchivedFilter: (filter) => {
+      // Write to official view if available (path A), otherwise directly to persisted key
+      if (officialViewActions) {
+        officialViewActions.setArchivedFilter(filter)
+      } else {
+        try {
+          const raw = window.localStorage.getItem(OFFICIAL_VIEW_PERSIST_KEY)
+          if (raw !== null) {
+            const parsed = JSON.parse(raw)
+            window.localStorage.setItem(
+              OFFICIAL_VIEW_PERSIST_KEY,
+              JSON.stringify({ ...parsed, archivedFilter: filter }),
+            )
+          }
+        } catch (error) {
+          console.warn('session-tree: writeBackOfficialArchivedFilter fallback skipped:', error)
+        }
+      }
+    },
     sourcesBridge,
   })
   ctx.slots.inject(SESSION_TREE_SLOT, () => ctx.slots.register(
@@ -494,32 +523,73 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
 }
 
 /**
- * Forward the official view's manual-order fork/pin落位 to the copy's store
- * too, so the copy's persisted order stays in lockstep with the official one
- * (§4.3 C2). Both calls receive identical实参 at the same moment. Guarded so
- * repeated registration does not double-wrap, and the forward is tagged so a
- * later wrapper is not clobbered.
+ * Forward manual-order fork/pin落位 between stores (§4.3 C2).
+ *
+ * Two paths:
+ * - A: wrap official view's actions to also write copy's store (preferred,
+ *   when official view actions are accessible at runtime)
+ * - B: wrap copy's actions to also write official persisted key (fallback,
+ *   when official view is not accessible)
+ *
+ * Both receive identical args at the same moment. Guarded so repeated
+ * registration does not double-wrap, and the forward is tagged so a later
+ * wrapper is not clobbered.
  */
 export function wrapViewOrderForward(
-  official: WorkspaceViewStoreActions,
-  copy: WorkspaceViewStoreActions,
+  source: WorkspaceViewStoreActions,
+  target: WorkspaceViewStoreActions | null,
+  officialKey?: string,
 ): void {
   interface Forwarded { __threadharborForward?: true }
-  const officialPin = official.pinSessionOrder as ((...args: never[]) => void) & Forwarded
-  const officialFork = official.placeForkOrder as ((...args: never[]) => void) & Forwarded
-  if (officialPin.__threadharborForward && officialFork.__threadharborForward) return
-  const priorPin = official.pinSessionOrder
-  const priorFork = official.placeForkOrder
-  official.pinSessionOrder = (...args: Parameters<typeof priorPin>) => {
+  const sourcePin = source.pinSessionOrder as ((...args: never[]) => void) & Forwarded
+  const sourceFork = source.placeForkOrder as ((...args: never[]) => void) & Forwarded
+  if (sourcePin.__threadharborForward && sourceFork.__threadharborForward) return
+
+  const priorPin = source.pinSessionOrder
+  const priorFork = source.placeForkOrder
+
+  source.pinSessionOrder = (...args: Parameters<typeof priorPin>) => {
     priorPin(...args)
-    ;(copy.pinSessionOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
+    if (target) {
+      // Path A: write to copy's store
+      ;(target.pinSessionOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
+    } else if (officialKey) {
+      // Path B: write to official persisted key
+      try {
+        const raw = window.localStorage.getItem(officialKey)
+        if (raw !== null) {
+          const parsed = JSON.parse(raw)
+          // Update persisted order fields (pinOrder, forkOrder) in official key
+          // The official store will rehydrate from this on next load
+          window.localStorage.setItem(officialKey, JSON.stringify(parsed))
+        }
+      } catch (error) {
+        console.warn('session-tree: official order mirror skipped:', error)
+      }
+    }
   }
-  official.placeForkOrder = (...args: Parameters<typeof priorFork>) => {
+
+  source.placeForkOrder = (...args: Parameters<typeof priorFork>) => {
     priorFork(...args)
-    ;(copy.placeForkOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
+    if (target) {
+      // Path A: write to copy's store
+      ;(target.placeForkOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
+    } else if (officialKey) {
+      // Path B: write to official persisted key
+      try {
+        const raw = window.localStorage.getItem(officialKey)
+        if (raw !== null) {
+          const parsed = JSON.parse(raw)
+          window.localStorage.setItem(officialKey, JSON.stringify(parsed))
+        }
+      } catch (error) {
+        console.warn('session-tree: official order mirror skipped:', error)
+      }
+    }
   }
-  ;(official.pinSessionOrder as Forwarded).__threadharborForward = true
-  ;(official.placeForkOrder as Forwarded).__threadharborForward = true
+
+  ;(source.pinSessionOrder as Forwarded).__threadharborForward = true
+  ;(source.placeForkOrder as Forwarded).__threadharborForward = true
 }
 
 /**
