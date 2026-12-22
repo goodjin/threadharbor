@@ -27,7 +27,9 @@ declare module '@deepseek-ai/cordis' {
     /** Shared ellipsis menu host (0.3.0-rc.2 dsh-client-ui-context-menu/client). */
     contextMenus: {
       register(options: import('@deepseek-ai/dsh-client-ui-context-menu/client').ContextMenuRegistration): () => void
-      readonly opener: import('@deepseek-ai/dsh-client-ui-context-menu/client').ContextMenuOpener
+      /** Resolve an embedded menu for one captured target (official proxy path, design §4.4 C4). */
+      resolve(target: import('@deepseek-ai/dsh-client-ui-context-menu/client').ContextMenuTarget): import('@deepseek-ai/dsh-client-ui-context-menu/client').MenuResolution
+      readonly opener: import('@deepseek-ai/dsh-client-store').ObservableSnapshot<string | null>
     }
     /** Cross-client event bus (0.3.0-rc.2 cordis Events augmentation). */
     on<N extends string>(name: N, listener: (...args: never[]) => void): () => void

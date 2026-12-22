@@ -59,6 +59,9 @@ export function RouterChildRow({
   onOpen,
   depth,
   t,
+  hasChildren = false,
+  expanded = false,
+  onToggleExpand,
 }: {
   child: RouterChildRowData
   /** Currently selected session id; the row highlights when it matches. */
@@ -71,6 +74,12 @@ export function RouterChildRow({
   depth: number
   /** The browser root's locale seat. */
   t: RowTranslate
+  /** Whether this child has Router children of its own (multi-level tree). */
+  hasChildren?: boolean | undefined
+  /** Whether this child's own children are currently shown. */
+  expanded?: boolean | undefined
+  /** Toggle this child's children; omitted for leaf rows. */
+  onToggleExpand?: (() => void) | undefined
 }) {
   const selected = child.childSessionId === currentId
   const dotState = childDotState(child)
@@ -79,13 +88,28 @@ export function RouterChildRow({
     <div
       className={clsx(css.sessionRow, selected && css.selected)}
       data-row-key={`router-child:${child.childSessionId}`}
+      data-depth={depth}
       role="treeitem"
       aria-selected={selected}
+      aria-expanded={hasChildren ? expanded : undefined}
       style={{ '--dsh-workspace-indent': `${depth * 12}px` } as React.CSSProperties}
       onClick={() => { onOpen(child.childSessionId) }}
     >
       <span className={css.slot}>
         {showDot && <StateDot state={dotState} />}
+        {hasChildren && (
+          <button
+            type="button"
+            className={clsx(css.treeChevron, css.chevron, expanded && css.arrowOpen)}
+            data-tree-open={expanded || undefined}
+            data-tree-toggle
+            data-child-toggle
+            aria-expanded={expanded}
+            onClick={(e) => { e.stopPropagation(); onToggleExpand?.() }}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l5 4-5 4z" fill="currentColor" /></svg>
+          </button>
+        )}
       </span>
       <span className={css.title}>{child.title || child.roleName || child.childSessionId}</span>
       {child.roleName !== undefined && (

@@ -354,13 +354,6 @@ export type WorkspaceBrowserInjected = {
   /** Adopt a picked host directory as a real Workspace before targeting a Session. */
   createWorkspace: (input: { path: string }) => Promise<WorkspaceView>
   /**
-   * Write the archived filter straight to the official view store. Called by
-   * the registration layer's `setArchivedFilter` mirror (official → copy);
-   * never call it from the copy's own write entries — those go through
-   * `setArchivedFilter` on the injected `actions`, which mirrors here.
-   */
-  writeBackOfficialArchivedFilter: (filter: ArchivedFilter) => void
-  /**
    * Router-subagent data-source snapshot store (design §4.5). The
    * registration layer renders `threadharbor.sessionTree.sources` and hands
    * each registered entry this store's `publish` face; the browser reads

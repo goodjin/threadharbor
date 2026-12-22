@@ -120,6 +120,13 @@ const SOURCE_ROWS: SessionTreeSourceRow[] = [
   { childSessionId: 'child-4', parentSessionId: 'parent', roleName: '评审员', workLabel: '进行中', createdAt: 400 },
 ]
 
+/** A three-level tree: parent → child-1 → grand-1 (plus child-2 leaf). */
+const MULTI_LEVEL_ROWS: SessionTreeSourceRow[] = [
+  { childSessionId: 'child-1', parentSessionId: 'parent', roleName: '前端程序员', workLabel: '进行中', createdAt: 100 },
+  { childSessionId: 'child-2', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '待处理', createdAt: 200 },
+  { childSessionId: 'grand-1', parentSessionId: 'child-1', roleName: '架构设计工程师', workLabel: '已完成', createdAt: 50 },
+]
+
 type Mounted = {
   container: HTMLDivElement
   root: Root
@@ -136,14 +143,18 @@ function hookOf<T>(value: T): <V>(selector: (snapshot: T) => V) => V {
 async function mountBrowser(options: {
   withSource?: boolean
   wide?: boolean
+  sourceRows?: SessionTreeSourceRow[]
+  groupBy?: 'workspace' | 'flat' | 'workspace-tree'
 } = {}): Promise<Mounted> {
   const withSource = options.withSource ?? true
   const wide = options.wide ?? true
+  const sourceRows = options.sourceRows ?? SOURCE_ROWS
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
   const open = vi.fn()
   const viewStore = createWorkspaceViewStore('test.browser.view').create()
+  if (options.groupBy !== undefined) viewStore.actions.setGroupBy(options.groupBy)
   const sourcesBridge = createSessionTreeSourcesStore()
   const list = sessionList()
   const workspacesValue = {
@@ -170,7 +181,7 @@ async function mountBrowser(options: {
   const usePanelInfo = hookOf({ activePanelId: null })
 
   function SourceProducer({ publish }: { publish: (rows: SessionTreeSourceRow[] | null) => void }) {
-    useEffect(() => { publish(SOURCE_ROWS) }, [publish])
+    useEffect(() => { publish(sourceRows) }, [publish])
     return null
   }
 
@@ -322,6 +333,40 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).toBeNull()
     await act(async () => { mounted.root.unmount() })
   })
+
+  for (const groupBy of ['workspace', 'flat'] as const) {
+    it(`B5 三层子会话递归渲染（${groupBy}）：孙辈渲染、缩进递增、孙辈标记与点击打开`, async () => {
+      const mounted = await mountBrowser({ sourceRows: MULTI_LEVEL_ROWS, groupBy })
+      const parentRow = row(mounted.container, 'session:parent')
+      expect(parentRow).not.toBeNull()
+      const parentToggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!
+      await act(async () => { parentToggle.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      const child1 = row(mounted.container, 'router-child:child-1')!
+      expect(child1).not.toBeNull()
+      expect(child1.getAttribute('data-depth')).toBe('1')
+      // Grandchild stays hidden until child-1 itself is expanded.
+      expect(row(mounted.container, 'router-child:grand-1')).toBeNull()
+      const childToggle = child1.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
+      expect(childToggle).not.toBeNull()
+      expect(childToggle!.getAttribute('aria-expanded')).toBe('false')
+      await act(async () => { childToggle!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      // Clicking the toggle must not open the child session.
+      expect(mounted.open).not.toHaveBeenCalled()
+      const grand = row(mounted.container, 'router-child:grand-1')!
+      expect(grand).not.toBeNull()
+      expect(grand.getAttribute('data-depth')).toBe('2')
+      // Indentation increases with the derived depth (12px per level).
+      expect(child1.style.getPropertyValue('--dsh-workspace-indent')).toBe('12px')
+      expect(grand.style.getPropertyValue('--dsh-workspace-indent')).toBe('24px')
+      expect(grand.textContent).toContain('架构设计工程师')
+      // Grandchild is a leaf: no expand marker of its own.
+      expect(grand.querySelector('button[data-tree-toggle]')).toBeNull()
+      // Clicking the grandchild opens it.
+      await act(async () => { grand.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(mounted.open).toHaveBeenCalledWith('grand-1')
+      await act(async () => { mounted.root.unmount() })
+    })
+  }
 
   it('窄轨（wide=false）：不渲染父行与子行', async () => {
     const mounted = await mountBrowser({ wide: false })

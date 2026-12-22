@@ -53,15 +53,23 @@ interface ChildSummary {
   updatedAt: number
 }
 
+/** Live session-status lookup (the unified status map the official rows read). */
+export interface ChildStatusLookup {
+  get(id: string): { readonly running?: boolean | undefined } | undefined
+}
+
 /**
- * Running state for one child row (N4/N5): the session list's own state wins;
- * when the list has no entry (or no running flag) for the child, the record's
- * work label decides — "进行中" counts as running.
+ * Running state for one child row (N4/N5 + N6): the live session-status map
+ * wins (same source the official rows read, `tree.ts` `status?.running ??
+ * summary.running`); when absent, the session list's own running flag; then
+ * the row's own flag; then the record's work label — "进行中" counts as running.
  */
 export function childRowRunning(
+  status: { readonly running?: boolean | undefined } | undefined,
   summary: ChildSummary | undefined,
   row: Pick<SessionTreeSourceRow, 'running' | 'workLabel'>,
 ): boolean {
+  if (status !== undefined && typeof status.running === 'boolean') return status.running
   if (summary !== undefined && typeof summary.running === 'boolean') return summary.running
   if (row.running !== undefined) return row.running
   return row.workLabel === '进行中'
@@ -82,10 +90,12 @@ export function childRowRunning(
 export function useRouterChildIndex(
   sessions: SessionListState,
   sourceRows: readonly SessionTreeSourceRow[] | null,
+  statuses?: ChildStatusLookup,
 ): RouterChildIndex {
   return useMemo(() => {
     if (sourceRows === null || sourceRows.length === 0) return EMPTY_INDEX
     const byId = sessions.byId as Record<string, ChildSummary | undefined>
+    const liveStatus = (id: string): { readonly running?: boolean | undefined } | undefined => statuses?.get(id)
     const index = new Map<string, MergedRouterChildRow>()
     for (const row of sourceRows) {
       const summary = byId[row.childSessionId]
@@ -97,7 +107,7 @@ export function useRouterChildIndex(
         ?? (directoryParent !== undefined && directoryParent !== '' ? directoryParent : undefined)
       const merged: MergedRouterChildRow = {
         childSessionId: row.childSessionId,
-        running: childRowRunning(summary, row),
+        running: childRowRunning(liveStatus(row.childSessionId), summary, row),
         createdAt: row.createdAt ?? summary?.updatedAt ?? 0,
       }
       if (parentSessionId !== undefined) merged.parentSessionId = parentSessionId
@@ -121,5 +131,5 @@ export function useRouterChildIndex(
       }]
     }
     return buildRouterChildTree([...index.values()], childrenOf)
-  }, [sessions, sourceRows])
+  }, [sessions, sourceRows, statuses])
 }

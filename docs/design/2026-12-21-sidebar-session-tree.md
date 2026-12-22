@@ -1,6 +1,6 @@
 # 左侧会话列表树形化：Router 子会话嵌套在父会话下（实施方案）
 
-- 日期：2026-12-21（初稿）；2026-12-21 修订稿 v2（按设计找茬报告 `fc5218a1-8152-44a3-b97b-e710138638f9` 修订，五处阻断 B1–B5 与五项非阻断 N1–N5 全部处理，见附录 A）；2026-12-21 修订稿 v3（按设计复核记录 `8710557a-f10c-433f-8baf-d05be36a274e` 修订：§4.6 基线时刻与手动收起保留、§4.4 C5 双向同步、§5.1 写入路径保留 `parentSessionId`、§10 D5 口径、§4.3 C2 已核实、§4.4 C3 / C4 实现注意、§4.1 客户端服务声明补齐）
+- 日期：2026-12-21（初稿）；2026-12-21 修订稿 v4（按复审记录 `da7389dc-2114-423e-8a4d-e20dfa0ab6bd` / `d0c0ac50-7225-4bef-ba6f-216a8356e761` 修订：§4.3 路径 B 按官方语义真正写入持久化键并加还原、§4.4 C4 改为单条代理贡献、§4.7 多层递归与父行箭头独立格、§8 测试口径同步）；2026-12-21 修订稿 v2（按设计找茬报告 `fc5218a1-8152-44a3-b97b-e710138638f9` 修订，五处阻断 B1–B5 与五项非阻断 N1–N5 全部处理，见附录 A）；2026-12-21 修订稿 v3（按设计复核记录 `8710557a-f10c-433f-8baf-d05be36a274e` 修订：§4.6 基线时刻与手动收起保留、§4.4 C5 双向同步、§5.1 写入路径保留 `parentSessionId`、§10 D5 口径、§4.3 C2 已核实、§4.4 C3 / C4 实现注意、§4.1 客户端服务声明补齐）
 - 角色：架构设计工程师
 - 任务记录：`d32cc046-a250-4fb2-a874-f1acf0bccecd`
 - 事实依据：桌面版已装 DSH 的客户端包源码（`@deepseek-ai/dsh-client-ui-workspace`、`ui-slots`、`ui-renderer`、`ui-context-menu`、`shortcuts`、`ui-sidebar`、`dsh-api-session-controller`，均为 0.3.0-rc.2），以及桌面主进程 `app.asar/lib/main.js`、预加载 `lib/preload-app.cjs`。v2 的行号是 2026-12-21 用只读方式直接从 `app.asar` 解出后核对的（与 `/tmp/dsh-asar-src` 的解包结果逐文件一致）。`threadharbor` main `313bad8`，dsh-router 当前工作区。
@@ -197,9 +197,9 @@ ForkSidebar（threadharbor，fork 开关开）
 - **C2 置顶与分叉在手动排序下的落位（v2 重写，实现定稿 A+B）**：不再观察会话快照，改为**在官方写入的那一刻转发**。实现里做成 A 优先、B 兜底两条路径，由 `register.ts` 的 `wrapViewOrderForward` 承担：
   - 挂在哪一步：官方视图实例的 `actions` 对象（`index.ts:169-171`）同时被 `UiWorkspaceService`（`index.ts:176` → `navigation.ts:204` 的 `view` 字段）和官方提示条（`index.ts:318`）持有。官方置顶走 `navigation` 的 `pinSessionOrder`，分叉走 `forkSession` 的 `onCreated` → `placeFork`（`navigation.ts:348-351, 362-371`）→ `this.view.placeForkOrder(childId, sourceId, accountKeys, source)`。
   - **路径 A（优先）**：注册时用 `(ctx.get('uiWorkspace') as unknown as { view?: { actions?: ... } }).view?.actions` 取官方 `actions`；`view` 的 `private` 只是 TypeScript 的可见性标记，运行时实例上就是普通字段（cordis 对非函数、无跟踪标记的属性原样返回）。取到且 `placeForkOrder` / `pinSessionOrder` 都在时，在**官方 actions 上**包转发：保留原函数引用，先用完全相同的实参调原函数（官方行为保留），再把同样的实参写入复制件自己的独立 store。这样复制件的落位与官方在同一时刻、用同一份快照参数算出来，分叉子会话直接落在源会话上方，与官方一致。
-  - **路径 B（兜底）**：取不到官方 `view.actions`（或上面两个方法缺失）时，改在**复制件自己的 actions** 上包转发：先调复制件原函数，再把同样的值转发到官方持久化键 `dsh.workspace.view.v5`（整份顶层 JSON 先读后只改，不凭空造键）。两份 store 始终是彼此独立的实例，互不共用同一对象，所以转发不会递归。
-  - 防重复：转发函数上打 `__threadharborForward` 标记，重复挂载不重复包。两条分叉入口（会话菜单 `index.ts:292-303`、快捷键 `shortcuts.ts:98-112`）都经过 `navigation.forkSession`，一处转发全覆盖。
-  - 测试口径：用两份真实不同的 store（`createWorkspaceViewStore` 各自 `create()`）验证——官方行为保留、复制件 store 被写入、调用次数不放大（不递归）、重复包装不叠加。
+  - **路径 B（兜底）**：取不到官方 `view.actions`（或 `placeForkOrder` / `pinSessionOrder` 任一缺失）时，改在**复制件自己的 actions** 上包转发：先调复制件原函数，再按官方 `stores.ts` 的 `pinSessionOrder` / `placeForkOrder` 语义，把结果写进官方持久化键 `dsh.workspace.view.v5`（`writePersistedOfficialOrder`）：先读整份顶层 JSON，只改 `sessionOrderByAccount`（`pinSessionOrder`：对 `source.members` 每个账户先用 `reconcileManualOrder` 整理，选中账户把新会话置顶并去重；`placeForkOrder`：仅 `orderBy === 'manual'` 时，对选中且尚无该子会话的账户算出 order、去掉 childId 后插到 sourceId 之前），其余字段（`orderBy`、`groupBy`、`groupExpansion`、`archivedFilter` 等）原样保留；官方键从未写过时不凭空创建。两份 store 始终是彼此独立的实例，互不共用同一对象，所以转发不会递归。
+  - 防重复与还原：转发函数上打 `__threadharborForward` 标记，重复挂载不重复包；`wrapViewOrderForward` / `installArchivedFilterMemorySync` / `installArchivedFilterMirror` 都返回还原函数，在 `apply()` 里经 `ctx.effect` 注册，HMR/重载时把原函数放回去，不链式二次包装。两条分叉入口（会话菜单 `index.ts:292-303`、快捷键 `shortcuts.ts:98-112`）都经过 `navigation.forkSession`，一处转发全覆盖。
+  - 测试口径：用两份真实不同的 store（`createWorkspaceViewStore` 各自 `create()`）验证——路径 A 官方行为保留、复制件 store 被写入、原函数实参一致、调用次数不放大（不递归）、重复包装不叠加、还原函数放回原函数；路径 B 复制件 store 与官方持久化键同时得到同一落位、其余字段保留、官方键缺席时不创建、`pinSessionOrder` 与 `placeForkOrder` 两条都覆盖。
   - 默认的「按更新时间」排序下两者都不起作用（`stores.ts:135` 的 `orderBy !== 'manual'` 直接返回），行为与官方一致。
 
 ### 4.4 私有通道的连带影响与补偿
@@ -209,7 +209,7 @@ ForkSidebar（threadharbor，fork 开关开）
 | C1 | 视图状态 | 官方 store，键 `dsh.workspace.view.v5` | 独立键 + 首次种子（§4.3） | 设计定 |
 | C2 | 置顶 / 分叉在手动排序下的落位 | 官方服务写官方 `view` 动作 | 在同一个动作对象上转发到复制件 store（§4.3） | 设计定，入口可达性实现时核对 |
 | C3 | ⌘K 搜索、⌘O 添加工作区 | 官方注册还在，拨动的私有计数器没人读 | 桌面走原生键盘桥、其余走 window 冒泡监听；按 catalog 有效按键匹配；驱动复制件自己的搜索框与添加对话框 | **已定**（用户选择：加补偿） |
-| C4 | 工作区「…」菜单的重命名、删除 | 写私有请求，没人消费 | 继续用官方共用弹层；复制件的工作区头改传自有目标种类 `threadharborWorkspace`，由一条针对该种类的贡献直接提供 rename / delete / archiveAllSessions 菜单项（沿用官方动作 id 与门控），动作打开复制件自己的对话框 | **已定**（用户选择：复制件自带对话框，不出现两份；实现按直接提供菜单项落地） |
+| C4 | 工作区「…」菜单的重命名、删除 | 写私有请求，没人消费 | 继续用官方共用弹层；复制件的工作区头改传自有目标种类 `threadharborWorkspace`，该种类上只注册**一条代理贡献**：用 `ctx.contextMenus.resolve` 解析官方 `workspace` 目标并逐项转发（id 沿用原视图 id），官方的 `open-in-app.workspace`、归档与第三方贡献全部保留；只有 rename / delete 两项的 `run` 换成打开复制件自己的对话框 | **已定**（用户选择：复制件自带对话框，不出现两份；实现按代理转发落地） |
 | C5 | 行内提示条与「显示已归档」 | 帧级条目，归档提示的「显示已归档」写官方视图状态 | 复制件自带提示条面（自己的 overlay 条目与 keyed 孔）；归档过滤在官方与复制件两份视图状态之间**双向同步**：官方 actions 可达时做内存态双向转发（`installArchivedFilterMemorySync`，复制件写与官方写都落到两个保存下来的纯写入器上，不递归），不可达时退回官方持久化键的顶层字段写回（`installArchivedFilterMirror`） | 设计定，内存态同步已实现并测试 |
 | C6 | 行内双击改名 | 官方行调注入的 `requestRename` | 复制件自带改名对话框（复制 `RenameSession.tsx`，自己的状态与 overlay 条目 id） | 设计定 |
 
@@ -229,12 +229,12 @@ ForkSidebar（threadharbor，fork 开关开）
 **C4 的细节（工作区菜单）。**
 
 - 复制件 `contract/slots.ts` 里给 `ContextMenuTargetMap` 增加一个自有种类 `threadharborWorkspace`，值的形状与官方 `workspace` 相同（`workspaceId`、`path`、`displayTitle`）。`Rows.tsx:221, 244-245` 两处目标改成这个种类，按钮仍是 `contextMenu.button` 工厂，弹层仍是官方共用弹层。
-- 复制件注册一条针对该种类的贡献（order 0），`resolve` 里用公开接口 `ctx.contextMenus.resolve({ kind: 'workspace', value })` 解析官方目标，等它 `ready` 后把 `source.getSnapshot()` 的动作视图逐项转成本贡献的动作：标签、图标、禁用态、危险标记、分隔线、快捷键提示、子菜单都照搬；`run` 改成对那次解析调 `select(原动作 id)`，于是官方的 `archiveAllSessions`、`open-in-app.workspace` 与任何第三方贡献都照常执行，失败文案也由官方那次解析按原动作处理。原解析在 `signal` 取消时 `dispose`。
-- 只有两项例外：原动作 id 为 `workspace.rename/rename` 与 `workspace.delete/delete`（`registry.ts:109, 115` 的拼法）时，`run` 改为向复制件自己的工作区动作请求 store 写入 `{ action, workspaceId, displayTitle, storedTitle }`（与官方 `requestWorkspaceAction` 写的形状相同，`index.ts:333-337`，可用性判断也照它：工作区存在且 `remoteAccess` 允许），复制件的 `WorkspaceDialogs` 读这个 store 打开重命名 / 删除对话框（`WorkspaceBrowser.tsx:1149, 1475-1477` 的原样逻辑）。
-- 结果：菜单里只有一份「重命名」「删除」，外观与流程同官方；官方那两项因为弹层只解析自有种类而不再出现，不需要也无法去删它们的注册。
-- 实现注意（动作 id）：代理动作的 id 直接沿用原视图里的 id（`registry.ts:109, 115` 拼出来的那份）；同一贡献里重复 id 会抛错（`registry.ts:44-61`），不要重新起名。
+- 复制件在自有种类 `threadharborWorkspace` 上只注册**一条**代理贡献（id `threadharbor.workspace.menu`，order 0）；官方 `workspace` 种类上不新增任何注册。`resolve` 里用公开接口 `ctx.contextMenus.resolve({ kind: 'workspace', value: { workspaceId, path, displayTitle } })` 解析官方目标，等它 `ready` 后把 `source.getSnapshot()` 的动作视图逐项转成本贡献的动作：标签、图标、禁用态、危险标记、分隔线、快捷键提示都照搬；`run` 改成对那次解析调 `select(原动作 id)`，于是官方的 `archiveAllSessions`、`open-in-app.workspace` 与任何第三方贡献都照常执行，失败文案也由官方那次解析按原动作处理。原解析在 `signal` 取消时 `dispose`（`resolveWorkspaceMenuProxy`）。
+- 只有两项例外：解析出的动作 id 为 `rename` 与 `delete` 时，`run` 改为向复制件自己的工作区动作请求 store 写入 `{ action, workspaceId, displayTitle, storedTitle }`（与官方 `requestWorkspaceAction` 写的形状相同，`index.ts:333-337`，可用性判断也照它：工作区存在且 `remoteAccess` 允许），复制件的 `WorkspaceDialogs` 读这个 store 打开重命名 / 删除对话框（`WorkspaceBrowser.tsx:1149, 1475-1477` 的原样逻辑）。
+- 结果：菜单里只有一份「重命名」「删除」，外观与流程同官方；官方那两项因为弹层只解析自有种类而不再出现，不需要也无法去删它们的注册；其它官方与第三方工作区贡献通过代理照常出现、照常执行。
+- 实现注意（动作 id）：代理动作的 id 直接沿用原视图里的 id；同一贡献里重复 id 会抛错（`registry.ts:44-61`），不要重新起名。
 - 实现注意（observe）：贡献的 `observe` 没有代理，菜单动作来自官方解析 `ready` 之后的快照，会比官方慢一拍出现，可接受。
-- 代价与核对：代理动作的 `failureLabel` 在视图里已被剥掉（`registry.ts:112-113`），被代理的第三方动作失败时只会显示通用失败提示；实现时用 `open-in-app.workspace` 验证代理路径能跑通。
+- 代价与核对：代理动作的 `failureLabel` 在视图里已被剥掉（`registry.ts:112-113`），被代理的第三方动作失败时只会显示通用失败提示；测试在菜单注册表层用真实的官方/第三方贡献验证代理路径（原 id 保留、`open-in-app` 等走 `select`、rename/delete 不走官方解析）。
 
 **C5 的细节（提示条与「显示已归档」）。**
 
@@ -343,13 +343,14 @@ createTreeExpansionStore(): {
 | 非手动收起的祖先 G 处于收起（如初始状态），选中 G 下面的子会话 | G 展开（R2） |
 | 父会话的子会话全部消失再出现（含父会话从 map 消失/空数组） | 消失时清 `knownChildren` / `expanded`、保留 `manualCollapse`；再出现记新基线，不自动展开 |
 
-### 4.7 子行（v2 改主标题）
+### 4.7 子行（v2 改主标题；v4 改多层递归与父行箭头位置）
 
-- 新组件 `RouterChildRow.tsx`：每层缩进 12px（沿用 `--dsh-workspace-indent` 的写法）；有 Router 子会话时显示展开箭头。
-- 行上的内容：**主标题是会话标题**（`displayTitle`）；角色名作为小标签显示在主标题旁边；工作状态（`workLabel`）作为副文本；运行中显示状态点（与官方行首状态点同源）。
+- 新组件 `RouterChildRow.tsx`：缩进按推导出的 `node.depth` 每层 12px（沿用 `--dsh-workspace-indent` 的写法，子会话 12px、孙辈 24px，不再取工作区嵌套深度）；子行自身有 Router 子会话时也显示展开箭头（`hasChildren` / `expanded` / `onToggleExpand`，与父行共用同一个 `expansionStore`，点箭头 `stopPropagation` 不打开会话）。
+- 多层递归：`WorkspaceBrowser` 的 `RouterChildBranch` 递归渲染子节点（SessionTree 与 FlatList 两处都走它），用 `childrenByParent.get(childSessionId)` 判断该子行是否有下一层、用 `expansionStore.isExpanded(childSessionId)` / `toggle(childSessionId)` 控制展开收起；每层有独立 `role="group"` 容器。
+- 行上的内容：**主标题是会话标题**（`displayTitle`）；角色名作为小标签显示在主标题旁边；工作状态（`workLabel`）作为副文本；运行中显示状态点（与官方行首状态点同源）。运行判定顺序：官方实时状态表 `status?.running`（`useSessionStatus`，键为 childId）→ 会话清单 `sessions.byId[child].running` → 数据源行 `running` → `workLabel === '进行中'`。
 - 点击整行调 `injected.open(childSessionId)`（即 `ctx.uiWorkspace.openSession`）；选中态用官方行同一套类名。
 - 不挂拖拽、菜单、悬停卡片、行尾按钮，不进搜索。
-- 父行的展开箭头只在有 Router 子会话时出现；点它只切换展开，不打开会话。
+- 父行的展开箭头只在有 Router 子会话时出现；箭头放在标题前的独立格（`treeToggleCell`），不再占用行首槽，所以父行的官方状态点 / `sidebar.session.row.leading` 第三方条目照常渲染；点箭头只切换展开，不打开会话。
 
 ### 4.8 布局、回滚、生命周期
 
@@ -423,14 +424,14 @@ threadharbor（实现已按下列测试文件落地）：
 | --- | --- |
 | `router-children` 单测（`tests-client/session-tree-derivation.spec.ts`） | 父会话优先取契约里的 `parentSessionId`；缺省时回退目录；非 Router 子会话过滤；多层嵌套与缩进深度；防环；深度封顶；兄弟排序；父会话解析不到时不画 |
 | `expansion-store` 单测（`session-tree-expansion.spec.ts`） | §4.6 的全部用例（成员变化口径）：首帧无数据、数据晚到 → 不展开；晚到后出现新成员 → 展开；数据源撤回再重推 → 手动收起保持；R2 仅选中变化执行、有手动收起祖先时整链不动 |
-| `sources` / 数据源推导单测（`session-tree-parent-row.spec.ts`） | 数据源缺席（null/空数组）→ 空索引整树平铺；有行时按父子链接进树；目录回退只用真实 `parentId`、不回退成自环；运行点口径（清单优先、缺省按「进行中」）；工作状态原样透传；标题回退角色名再回退 id |
+| `sources` / 数据源推导单测（`session-tree-parent-row.spec.ts`） | 数据源缺席（null/空数组）→ 空索引整树平铺；有行时按父子链接进树；目录回退只用真实 `parentId`、不回退成自环；运行点口径（实时状态表优先、其次会话清单、其次记录 running、缺省按「进行中」）；工作状态原样透传；标题回退角色名再回退 id |
 | 视图 store 单测（`session-tree-view-store.spec.ts`） | 独立持久化键；首次从官方键取种子；pin/fork 排序动作 |
-| 动作转发单测（C2、C5，`session-tree-archived-sync.spec.ts`） | `placeForkOrder`、`pinSessionOrder` 的转发：复制件 store 与原函数各收到一次同样的实参；重复安装不重复包；归档过滤双向同步：**真实官方 store 实例的内存态联动**（复制件写 → 官方内存/持久化同步、官方写 → 复制件内存同步、每次写入各调一次底层写入器不递归）；持久化键回退路径保留官方其它字段、不凭空造键 |
+| 动作转发单测（C2、C5，`session-tree-archived-sync.spec.ts`） | 路径 A：`placeForkOrder`、`pinSessionOrder` 的转发，复制件 store 与原函数各收到一次同样的实参、`placeForkOrder` 落位正确、重复安装不重复包、还原函数放回原函数；路径 B：复制件写入后官方持久化键收到同一落位（pin 与 fork 两条）、只改 `sessionOrderByAccount` 其余字段保留、官方键缺席时不创建；归档过滤双向同步：**真实官方 store 实例的内存态联动**（复制件写 → 官方内存/持久化同步、官方写 → 复制件内存同步、每次写入各调一次底层写入器不递归）；持久化键回退路径保留官方其它字段、不凭空造键 |
 | 按键适配单测（C3，`session-tree-shortcuts.spec.ts`） | 桌面桥：只处理 `keyboard` 种类、核对当前配置 `revision`、忽略 `repeat`/composing、卸载取消订阅、Linux 桌面不订阅桥；网页：真实 `keydown` 派发，官方监听先 `preventDefault` 时仍执行一次，本地控件已处理时不执行，`repeat` 忽略，catalog 冲突/issue 不匹配，改键（⌥ 组合）生效，非侧栏弹层不触发，一次按键只触发一次 |
-| 工作区菜单单测（C4，`session-tree-workspace-menu.spec.ts`） | 自有种类贡献 `rename` / `delete`（门控、danger、separatorBefore、id 沿用）；门关时不贡献；官方种类上不新增注册、不重复 |
-| 浏览器挂载测试（`session-tree-browser.spec.tsx`） | 挂载真实 `WorkspaceBrowser` + 真实形状 workspaces/sessions：数据源孔收到 `{ sourceId, publish }`；父行出现展开标记、默认收起；展开后子行渲染（标题/角色标签/工作状态/运行点/缩进）；点击子行调用 `open(childId)`；父行「n 个子智能体运行中」不变；数据源缺席整树平铺；搜索结果不显展开标记、不渲染子行；窄轨不渲染行 |
+| 菜单注册表 / 注册面单测（C4 + B1，`session-tree-register.spec.ts`） | `inject` 包含复制件读取的全部服务（含 `remote.directoryPicker`、`uiSession`、`uiSession.sessionStatus`）；`applySessionTree` 后 `threadharbor.sidebar.sessionTree` 孔有 `WorkspaceBrowser` 占用者、声明数据源孔、行提示条 overlay 条目声明 keyed 孔；官方 `workspace` 种类上没有新增注册、自有种类上恰好一条代理贡献；解析自有种类得到且仅一份菜单（含 `open-in-app` 与第三方贡献、id 沿用原视图、rename/delete 不走官方解析而走复制件请求、其它项走 `select`）；`signal` 取消时释放嵌套解析 |
+| 浏览器挂载测试（`session-tree-browser.spec.tsx`） | 挂载真实 `WorkspaceBrowser` + 真实形状 workspaces/sessions：数据源孔收到 `{ sourceId, publish }`；父行出现展开标记、默认收起；展开后子行渲染（标题/角色标签/工作状态/运行点/缩进）；点击子行调用 `open(childId)`；父行「n 个子智能体运行中」不变；三层树（root→child→grandchild）在 SessionTree 与 FlatList 两种模式下孙辈渲染、缩进递增（12px→24px）、孙辈展开标记与点击打开；数据源缺席整树平铺；搜索结果不显展开标记、不渲染子行；窄轨不渲染行 |
 | 布局门禁测试（`session-tree-layout.spec.tsx`） | 窄轨折叠时不渲染 `threadharbor.sidebar.sessionTree` 孔（父行/子行不挂载）；看远端（嵌入远端页面）时不渲染会话树孔 |
-| 子行/父行组件测试（`session-tree-child-row.spec.ts`、`session-tree-row.spec.tsx`） | 子行标题回退角色名→id、角色标签、工作状态、缩进、点击打开、选中高亮、中英双语；父行有子会话才出箭头、展开态切换、无子会话不画箭头 |
+| 子行/父行组件测试（`session-tree-child-row.spec.ts`、`session-tree-row.spec.tsx`） | 子行标题回退角色名→id、角色标签、工作状态、缩进、点击打开、选中高亮、中英双语；父行有子会话才出箭头、展开态切换、无子会话不画箭头；父行同时渲染展开箭头与行首槽（`sidebar.session.row.leading` 不被箭头吞掉，箭头在独立格） |
 | 注册与钩子测试（`sidebar-fork.spec.ts`、`session-tree-overlay.spec.ts`） | 新孔声明带 `inject: SIDEBAR_SECTION_INJECT`；外壳渲染新孔时传 `hookContext`；复制件 overlay 条目 id 不与官方相撞；行提示条渲染到 `threadharbor.sessionTree.toast` |
 
 dsh-router：

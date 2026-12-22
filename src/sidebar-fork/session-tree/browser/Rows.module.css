@@ -525,3 +525,16 @@
     transition: none;
   }
 }
+
+/* Dedicated cell for the Router-subagent expand chevron so the official
+   leading slot and status dots keep their own cell on parent rows. */
+.treeToggleCell {
+  flex: none;
+  width: 16px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: calc(-1 * var(--dsh-sidebar-label-gap));
+  margin-inline-end: 2px;
+}

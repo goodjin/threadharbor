@@ -107,9 +107,15 @@ import type { RightSidebarEntrySlots, RightSidebarTabRegistry } from '../right-s
  * - `contextMenus`：工作区菜单与会话菜单的贡献注册（target 为 'workspace'
  *   等官方目标种类，官方 ui-workspace 声明了它）；
  * - `remoteAccess`：按工作区 id 探测 `workspace/rename` 等能力，决定菜单项
- *   画不画（官方 ui-workspace 声明了它）。
+ *   画不画（官方 ui-workspace 声明了它）；
+ * - `remote.directoryPicker`：工作区选择器的目录选择命名空间（`register.ts`
+ *   构造 UiWorkspaceService 时读 `ctx.remote.directoryPicker`，官方 ui-workspace
+ *   声明了它）；
+ * - `uiSession` 与 `uiSession.sessionStatus`：复制件在 `register.ts` 的
+ *   `markSession` 与 `navigation.ts` 的 `RecentSessionViews` 里读
+ *   `ctx.uiSession.sessionStatus`（官方 ui-workspace 声明了它）。
  */
-export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'uiConversation', 'uiWorkspace', 'sessions', 'workspaces', 'shortcuts', 'contextMenus', 'remoteAccess', 'locale']
+export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'remote.directoryPicker', 'uiConversation', 'uiWorkspace', 'sessions', 'workspaces', 'shortcuts', 'contextMenus', 'remoteAccess', 'uiSession', 'uiSession.sessionStatus', 'locale']
 
 // The panel's pieces are one published surface: the verify-build step reads
 // every export under src/client and requires it in the built artifact, and a

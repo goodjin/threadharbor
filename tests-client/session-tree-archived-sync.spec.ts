@@ -240,4 +240,107 @@ describe('pin/分叉落位转发（C2）', () => {
     const tagged = official.pinSessionOrder as ((...a: never[]) => void) & { __threadharborForward?: true }
     expect(tagged.__threadharborForward).toBe(true)
   })
+
+  it('C2 路径 A：官方 placeForkOrder 转发到复制件 store，原函数被调用一次、实参一致、不递归', () => {
+    const list = sessionList(['s1', 's2', 's3'])
+    const workspaces = [workspace('ws-1', ['s1', 's2', 's3'])]
+    const source = pinOrderSource(workspaces, list, { pinnedSessionIds: new Set(), archivedSessionIds: [] })
+    const officialStore = createWorkspaceViewStore('test.official2').create()
+    const copyStore = createWorkspaceViewStore('test.copy2').create()
+    const official = officialStore.actions
+    const copy = copyStore.actions
+    // Spy on the original official action (records its args and call count).
+    const originalPlaceFork = official.placeForkOrder.bind(official)
+    const officialCalls: unknown[][] = []
+    official.placeForkOrder = (...args: Parameters<typeof originalPlaceFork>) => {
+      officialCalls.push(args)
+      originalPlaceFork(...args)
+    }
+    const copyCalls: unknown[][] = []
+    const originalCopyFork = copy.placeForkOrder.bind(copy)
+    copy.placeForkOrder = (...args: Parameters<typeof originalCopyFork>) => {
+      copyCalls.push(args)
+      originalCopyFork(...args)
+    }
+    wrapViewOrderForward(official, copy)
+    official.setOrderBy('manual', { 'ws-1': ['s1', 's2', 's3'] })
+    copy.setOrderBy('manual', { 'ws-1': ['s1', 's2', 's3'] })
+    official.placeForkOrder('child', 's2', ['ws-1'], source)
+    // Original official function ran exactly once with identical args.
+    expect(officialCalls).toHaveLength(1)
+    expect(officialCalls[0]!.slice(0, 3)).toEqual(['child', 's2', ['ws-1']])
+    // Copy store was written once with the same placement (child directly before source).
+    expect(copyCalls).toHaveLength(1)
+    expect(copyStore.getSnapshot().sessionOrderByAccount['ws-1']).toEqual(['s1', 'child', 's2', 's3'])
+    // Official behavior preserved (its own store also placed the child).
+    expect(officialStore.getSnapshot().sessionOrderByAccount['ws-1']).toEqual(['s1', 'child', 's2', 's3'])
+  })
+
+  it('C2 路径 B：复制件 placeForkOrder 写入官方持久化键（只改 sessionOrderByAccount，其余保留，不递归）', () => {
+    const list = sessionList(['s1', 's2', 's3'])
+    const workspaces = [workspace('ws-1', ['s1', 's2', 's3'])]
+    const source = pinOrderSource(workspaces, list, { pinnedSessionIds: new Set(), archivedSessionIds: [] })
+    const OFFICIAL_KEY = 'dsh.workspace.view.v5'
+    window.localStorage.setItem(OFFICIAL_KEY, JSON.stringify({
+      groupBy: 'flat', orderBy: 'manual', groupExpansion: { 'ws-1': true },
+      sessionOrderByAccount: { 'ws-1': ['s1', 's2', 's3'] }, archivedFilter: 'only',
+    }))
+    const copyStore = createWorkspaceViewStore('test.copyB').create()
+    const copy = copyStore.actions
+    const originalCopyFork = copy.placeForkOrder.bind(copy)
+    const copyCalls: unknown[][] = []
+    const spyFork: typeof copy.placeForkOrder = (...args: Parameters<typeof originalCopyFork>) => {
+      copyCalls.push(args)
+      originalCopyFork(...args)
+    }
+    copy.placeForkOrder = spyFork
+    const restore = wrapViewOrderForward(copy, null, OFFICIAL_KEY)
+    copy.setOrderBy('manual', { 'ws-1': ['s1', 's2', 's3'] })
+    copy.placeForkOrder('child', 's2', ['ws-1'], source)
+    // Copy's own action ran once and updated the copy store.
+    expect(copyCalls).toHaveLength(1)
+    expect(copyStore.getSnapshot().sessionOrderByAccount['ws-1']).toEqual(['s1', 'child', 's2', 's3'])
+    // Official persisted blob received the real placement; other fields preserved.
+    const persisted = JSON.parse(window.localStorage.getItem(OFFICIAL_KEY)!) as Record<string, unknown>
+    expect((persisted.sessionOrderByAccount as Record<string, string[]>)['ws-1']).toEqual(['s1', 'child', 's2', 's3'])
+    expect(persisted.groupBy).toBe('flat')
+    expect(persisted.orderBy).toBe('manual')
+    expect(persisted.groupExpansion).toEqual({ 'ws-1': true })
+    expect(persisted.archivedFilter).toBe('only')
+    // Restore puts the original functions back.
+    restore()
+    expect(copy.placeForkOrder).toBe(spyFork)
+  })
+
+  it('C2 路径 B：复制件 pinSessionOrder 写入官方持久化键（新会话置顶）', () => {
+    const list = sessionList(['s1', 's2', 's3'])
+    const workspaces = [workspace('ws-1', ['s1', 's2', 's3'])]
+    const source = pinOrderSource(workspaces, list, { pinnedSessionIds: new Set(), archivedSessionIds: [] })
+    const OFFICIAL_KEY = 'dsh.workspace.view.v5'
+    window.localStorage.setItem(OFFICIAL_KEY, JSON.stringify({
+      groupBy: 'workspace', orderBy: 'updated', groupExpansion: {},
+      sessionOrderByAccount: { 'ws-1': ['s1', 's2', 's3'] }, archivedFilter: 'show',
+    }))
+    const copyStore = createWorkspaceViewStore('test.copyPinB').create()
+    const copy = copyStore.actions
+    wrapViewOrderForward(copy, null, OFFICIAL_KEY)
+    copy.pinSessionOrder('s3', ['ws-1'], source)
+    expect(copyStore.getSnapshot().sessionOrderByAccount['ws-1']?.[0]).toBe('s3')
+    const persisted = JSON.parse(window.localStorage.getItem(OFFICIAL_KEY)!) as Record<string, unknown>
+    expect((persisted.sessionOrderByAccount as Record<string, string[]>)['ws-1']?.[0]).toBe('s3')
+    expect(persisted.groupBy).toBe('workspace')
+    expect(persisted.archivedFilter).toBe('show')
+  })
+
+  it('C2 路径 B：官方键从未写过时不凭空创建（保持缺席）', () => {
+    const list = sessionList(['s1', 's2'])
+    const workspaces = [workspace('ws-1', ['s1', 's2'])]
+    const source = pinOrderSource(workspaces, list, { pinnedSessionIds: new Set(), archivedSessionIds: [] })
+    const OFFICIAL_KEY = 'dsh.workspace.view.v5.never'
+    const copyStore = createWorkspaceViewStore('test.copyNever').create()
+    wrapViewOrderForward(copyStore.actions, null, OFFICIAL_KEY)
+    copyStore.actions.setOrderBy('manual', { 'ws-1': ['s1', 's2'] })
+    copyStore.actions.pinSessionOrder('s2', ['ws-1'], source)
+    expect(window.localStorage.getItem(OFFICIAL_KEY)).toBeNull()
+  })
 })

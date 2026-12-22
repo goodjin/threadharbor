@@ -65,6 +65,7 @@ import type { WorkspaceBrowserProps } from './browser/contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcutKeys } from './browser/shortcuts.ts'
 import { UiWorkspaceService } from './browser/navigation.ts'
 import { createWorkspaceViewStore } from './browser/stores.ts'
+import { reconcileManualOrder } from './browser/tree.ts'
 import type { WorkspaceViewStoreActions } from './browser/stores.ts'
 import { WorkspaceBrowser } from './browser/WorkspaceBrowser.tsx'
 import { RowActionToast } from './browser/RowActionToast.tsx'
@@ -141,9 +142,9 @@ export function seedPersistedKeyFromOfficial(
 export function installArchivedFilterMirror(
   actions: WorkspaceViewStoreActions,
   officialKey: string,
-): void {
+): () => void {
   const original = actions.applyArchivedFilter
-  actions.applyArchivedFilter = (filter) => {
+  const wrapped: WorkspaceViewStoreActions['applyArchivedFilter'] = (filter) => {
     original(filter)
     try {
       const raw = window.localStorage.getItem(officialKey)
@@ -158,6 +159,10 @@ export function installArchivedFilterMirror(
       // mirror already ran; never clobber the official key with a guess.
       console.warn('session-tree: official archived-filter mirror skipped:', error)
     }
+  }
+  actions.applyArchivedFilter = wrapped
+  return () => {
+    if (actions.applyArchivedFilter === wrapped) actions.applyArchivedFilter = original
   }
 }
 
@@ -175,17 +180,23 @@ export function installArchivedFilterMirror(
 export function installArchivedFilterMemorySync(
   copy: WorkspaceViewStoreActions,
   official: WorkspaceViewStoreActions,
-): void {
-  if (copy === official) return
+): () => void {
+  if (copy === official) return () => { }
   const copyPure = copy.applyArchivedFilter
   const officialPure = official.setArchivedFilter
-  copy.applyArchivedFilter = (filter) => {
+  const wrappedCopy: WorkspaceViewStoreActions['applyArchivedFilter'] = (filter) => {
     copyPure(filter)
     officialPure(filter)
   }
-  official.setArchivedFilter = (filter) => {
+  const wrappedOfficial: WorkspaceViewStoreActions['setArchivedFilter'] = (filter) => {
     copyPure(filter)
     officialPure(filter)
+  }
+  copy.applyArchivedFilter = wrappedCopy
+  official.setArchivedFilter = wrappedOfficial
+  return () => {
+    if (copy.applyArchivedFilter === wrappedCopy) copy.applyArchivedFilter = copyPure
+    if (official.setArchivedFilter === wrappedOfficial) official.setArchivedFilter = officialPure
   }
 }
 
@@ -235,7 +246,9 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     view?: { actions?: WorkspaceViewStoreActions }
   } | undefined
   const officialViewActions = officialUiWorkspace?.view?.actions
-  const hasOfficialViewActions = !!officialViewActions
+  const hasOfficialOrderActions = typeof officialViewActions?.placeForkOrder === 'function'
+    && typeof officialViewActions?.pinSessionOrder === 'function'
+  const hasOfficialArchivedActions = typeof officialViewActions?.setArchivedFilter === 'function'
   const copyActions = viewInstance.actions
 
   // ---- C5: archived-filter two-way sync ----
@@ -243,8 +256,11 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   // copy store and the official store, so both the list and the official
   // archive toast react immediately. Fallback: patch the official persisted
   // key (whole top-level JSON) when no official actions are reachable.
-  if (officialViewActions) installArchivedFilterMemorySync(copyActions, officialViewActions)
-  else installArchivedFilterMirror(copyActions, OFFICIAL_VIEW_PERSIST_KEY)
+  // Installed through ctx.effect so an HMR/reload restores the original
+  // functions instead of chaining a second wrapper over the first.
+  ctx.effect(() => hasOfficialArchivedActions && officialViewActions
+    ? installArchivedFilterMemorySync(copyActions, officialViewActions)
+    : installArchivedFilterMirror(copyActions, OFFICIAL_VIEW_PERSIST_KEY), 'session-tree: archived-filter sync')
 
   // ---- C2 (A+B): forward manual-order fork/pin to official view's store. ----
   // A (preferred): wrap the official actions to also write the copy's store.
@@ -258,13 +274,9 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     ctx, compatRemote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config?.recentViewLimit,
   )
 
-  if (hasOfficialViewActions && officialViewActions) {
-    // A: wrap official actions to also write copy's store
-    wrapViewOrderForward(officialViewActions as WorkspaceViewStoreActions, copyActions)
-  } else {
-    // B: wrap copy's actions to also write official persisted key
-    wrapViewOrderForward(copyActions, null, OFFICIAL_VIEW_PERSIST_KEY)
-  }
+  ctx.effect(() => hasOfficialOrderActions && officialViewActions
+    ? wrapViewOrderForward(officialViewActions, copyActions)
+    : wrapViewOrderForward(copyActions, null, OFFICIAL_VIEW_PERSIST_KEY), 'session-tree: order forward')
 
   ctx.slots.provideRoot({
     hooks: { workspaces: workspaces.list },
@@ -378,6 +390,11 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
       await archiveNotice(sessionId, 'stoppedAndArchived')
     },
   })
+  const rowToastInjected = (): RowToastInjected => ({
+    hooks: { toast: rowToast },
+    dismissToast: () => { rowToast.set(null) },
+  })
+
   // The surfaces the copy's row actions raise live in the frame-wide shell
   // overlay: they must outlive the row menu the action sat in. Each entry is
   // namespaced `threadharbor.*` so it never collides with the official
@@ -438,10 +455,6 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     },
   }
   registerToasts(ctx, viewStore, toastActions)
-  const rowToastInjected = (): RowToastInjected => ({
-    hooks: { toast: rowToast },
-    dismissToast: () => { rowToast.set(null) },
-  })
   const workspaceActionRequest = createSnapshotStore<WorkspaceActionRequest | null>(null)
   const requestWorkspaceAction = (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete'): void => {
     const workspace = workspaces.list.getSnapshot().items.find(row => row.workspaceId === workspaceId)
@@ -449,63 +462,23 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     workspaceActionRequest.set({ action, workspaceId, displayTitle, storedTitle: workspace.title })
   }
   // ---- C4: Workspace context-menu proxy contribution ----
-  // The copied browser uses its own context-menu target kind
-  // (`threadharborWorkspace`) so the shared official menu does not surface
-  // the official rename/delete items (whose targets no longer resolve under
-  // this fork). This contribution directly provides the workspace menu items
-  // (rename, delete, archiveAllSessions) with the same behavior as official.
+  // The copied browser targets its own kind `threadharborWorkspace`; this one
+  // contribution resolves the official `workspace` target through the shared
+  // menu registry and forwards every item (open-in-app, third-party entries,
+  // archive all sessions, ...) with the original view ids. Only rename/delete
+  // swap their run callback for the copy's own dialog request, so no official
+  // item is duplicated and no other contribution is lost.
   ctx.effect(() => ctx.contextMenus.register({
-    id: 'threadharbor.workspace.menu', target: 'threadharborWorkspace', order: 0,
-    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => {
-      const items: Array<{
-        id: string
-        label: string
-        icon?: { key: string }
-        disabled?: boolean
-        danger?: true
-        separatorBefore?: true
-        run: () => void
-      }> = []
-
-      // Rename action
-      if (ctx.remoteAccess.source('workspace', workspaceId, 'workspace/rename').getSnapshot()) {
-        items.push({
-          id: 'workspace.rename',
-          label: ctx.locale.bind(NS)('rename'),
-          icon: { key: 'workspace.rename' },
-          run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'rename') },
-        })
-      }
-
-      // Delete action
-      if (ctx.remoteAccess.source('workspace', workspaceId, 'workspace/delete').getSnapshot()) {
-        items.push({
-          id: 'workspace.delete',
-          label: ctx.locale.bind(NS)('delete.workspace'),
-          icon: { key: 'workspace.delete' },
-          danger: true,
-          separatorBefore: true,
-          run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') },
-        })
-      }
-
-      // Archive all sessions action
-      if (ctx.remoteAccess.source('workspace', workspaceId, 'workspace/archiveAllSessions').getSnapshot()) {
-        const snapshot = workspaces.list.getSnapshot()
-        const archived = new Set(snapshot.archivedSessionIds)
-        const members = snapshot.items.find(row => row.workspaceId === workspaceId)?.sessionIds ?? []
-        items.push({
-          id: 'workspace.archiveAllSessions',
-          label: ctx.locale.bind(NS)('menu.archiveAllSessions'),
-          icon: { key: 'workspace.archive' },
-          disabled: members.every(id => archived.has(id)),
-          run: () => { archiveAllSessions(workspaceId) },
-        })
-      }
-
-      return items
-    },
-  }), 'threadharbor: workspace menu')
+    id: 'threadharbor.workspace.menu',
+    target: 'threadharborWorkspace',
+    order: 0,
+    resolve: (target: WorkspaceMenuTargetValue, signal: AbortSignal) => resolveWorkspaceMenuProxy(
+      ctx.contextMenus,
+      target,
+      requestWorkspaceAction,
+      signal,
+    ),
+  } as never), 'threadharbor: workspace menu proxy')
   const archiveAllSessions = (workspaceId: WorkspaceId): void => {
     uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
       notify({ kind: 'workspaceSessionsArchived', count: archived.length })
@@ -544,26 +517,7 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     hooks: { workspaceActionRequest, directoryFlow: browserFlowSource, hostInfo,
       workspaceShortcuts: shortcutControls.state,
       shortcuts: ctx.shortcuts.catalog,
-      contextMenuOpener: { getSnapshot: () => ctx.contextMenus.opener, subscribe: (l: () => void) => ctx.on('context-menu/opener', l) } as unknown as import('@deepseek-ai/dsh-client-ui-slots/client').HostObservable<string | null>,
-    },
-    writeBackOfficialArchivedFilter: (filter) => {
-      // Write to official view if available (path A), otherwise directly to persisted key
-      if (officialViewActions) {
-        officialViewActions.setArchivedFilter(filter)
-      } else {
-        try {
-          const raw = window.localStorage.getItem(OFFICIAL_VIEW_PERSIST_KEY)
-          if (raw !== null) {
-            const parsed = JSON.parse(raw)
-            window.localStorage.setItem(
-              OFFICIAL_VIEW_PERSIST_KEY,
-              JSON.stringify({ ...parsed, archivedFilter: filter }),
-            )
-          }
-        } catch (error) {
-          console.warn('session-tree: writeBackOfficialArchivedFilter fallback skipped:', error)
-        }
-      }
+      contextMenuOpener: ctx.contextMenus.opener,
     },
     sourcesBridge,
   })
@@ -580,7 +534,7 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
         'sidebar.session.row.leading': { kind: 'list', scope: 'root', inline: true },
         'sidebar.session.row.trailing': { kind: 'list', scope: 'root', inline: true },
         'sidebar.session.row.hover': { kind: 'list', scope: 'root' },
-        SESSION_TREE_SOURCES_SLOT: { kind: 'list', scope: 'root' },
+        [SESSION_TREE_SOURCES_SLOT]: { kind: 'list', scope: 'root' },
       },
       store: viewStore,
       locale: NS,
@@ -594,98 +548,208 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   // throw, so this fork registers only the browser slot above.
 }
 
+/** Persisted official view blob shape (dsh-client-store persists the whole state). */
+type PersistedViewOrderState = {
+  readonly orderBy?: string
+  readonly sessionOrderByAccount?: Record<string, string[]>
+} & Record<string, unknown>
+
+/** Structural source face the official order actions receive. */
+interface OrderSourceLike {
+  readonly members: Readonly<Record<string, readonly string[]>>
+  readonly summaries: Readonly<Record<string, unknown>>
+  readonly rowState: {
+    readonly pinnedSessionIds: readonly string[]
+    readonly archivedSessionIds: readonly string[]
+  }
+}
+
+/**
+ * Path B of C2: write a pin/fork placement into the official persisted key,
+ * following the official `pinSessionOrder` / `placeForkOrder` semantics.
+ * Reads the existing blob first and only rewrites `sessionOrderByAccount`
+ * (never fabricates a missing official blob, never touches other fields).
+ */
+export function writePersistedOfficialOrder(
+  officialKey: string,
+  kind: 'pin' | 'fork',
+  args: readonly unknown[],
+): void {
+  try {
+    const raw = window.localStorage.getItem(officialKey)
+    if (raw === null) return
+    const parsed = JSON.parse(raw) as PersistedViewOrderState
+    const current = parsed.sessionOrderByAccount ?? {}
+    // reconcileManualOrder works on SessionId strings; the runtime values are ids.
+    const reconcile = reconcileManualOrder as unknown as (
+      members: readonly string[],
+      saved: readonly string[] | undefined,
+      summaries: never,
+      rowState: never,
+    ) => string[]
+    if (kind === 'pin') {
+      const [sessionId, accountKeys, source] = args as [string, readonly string[], OrderSourceLike]
+      const selected = new Set(accountKeys)
+      const next: Record<string, string[]> = {}
+      for (const [key, members] of Object.entries(source.members)) {
+        const order = reconcile(members, current[key], source.summaries as never, source.rowState as never)
+        next[key] = selected.has(key) ? [sessionId, ...order.filter(id => id !== sessionId)] : order
+      }
+      window.localStorage.setItem(officialKey, JSON.stringify({ ...parsed, sessionOrderByAccount: next }))
+      return
+    }
+    const [childId, sourceId, accountKeys, source] = args as [string, string, readonly string[], OrderSourceLike]
+    // Official placeForkOrder only acts under manual ordering.
+    if (parsed.orderBy !== 'manual') return
+    const selected = new Set(accountKeys)
+    const accounts: Record<string, string[]> = { ...current }
+    for (const [key, members] of Object.entries(source.members)) {
+      if (!selected.has(key) || accounts[key]?.includes(childId)) continue
+      const order = reconcile(members, accounts[key], source.summaries as never, source.rowState as never)
+        .filter(id => id !== childId)
+      const at = order.indexOf(sourceId)
+      if (at === -1) continue
+      accounts[key] = [...order.slice(0, at), childId, ...order.slice(at)]
+    }
+    window.localStorage.setItem(officialKey, JSON.stringify({ ...parsed, sessionOrderByAccount: accounts }))
+  } catch (error) {
+    console.warn('session-tree: official order mirror skipped:', error)
+  }
+}
+
 /**
  * Forward manual-order fork/pin落位 between stores (§4.3 C2).
  *
  * Two paths:
  * - A: wrap official view's actions to also write copy's store (preferred,
- *   when official view actions are accessible at runtime)
- * - B: wrap copy's actions to also write official persisted key (fallback,
- *   when official view is not accessible)
+ *   when official `view.actions` has both `pinSessionOrder` and `placeForkOrder`)
+ * - B: wrap copy's actions to also write the official persisted key using the
+ *   official `pinSessionOrder` / `placeForkOrder` semantics (fallback)
  *
  * Both receive identical args at the same moment. Guarded so repeated
- * registration does not double-wrap, and the forward is tagged so a later
- * wrapper is not clobbered.
+ * registration does not double-wrap; returns a restore disposer so the
+ * registration scope (`ctx.effect`) puts the original functions back on
+ * HMR/reload instead of chaining wrappers.
  */
 export function wrapViewOrderForward(
   source: WorkspaceViewStoreActions,
   target: WorkspaceViewStoreActions | null,
   officialKey?: string,
-): void {
+): () => void {
   interface Forwarded { __threadharborForward?: true }
-  const sourcePin = source.pinSessionOrder as ((...args: never[]) => void) & Forwarded
-  const sourceFork = source.placeForkOrder as ((...args: never[]) => void) & Forwarded
-  if (sourcePin.__threadharborForward && sourceFork.__threadharborForward) return
+  const currentPin = source.pinSessionOrder
+  const currentFork = source.placeForkOrder
+  if ((currentPin as typeof currentPin & Forwarded).__threadharborForward
+    && (currentFork as typeof currentFork & Forwarded).__threadharborForward) {
+    return () => { }
+  }
 
-  const priorPin = source.pinSessionOrder
-  const priorFork = source.placeForkOrder
+  const priorPin = currentPin
+  const priorFork = currentFork
 
-  source.pinSessionOrder = (...args: Parameters<typeof priorPin>) => {
+  const wrappedPin: typeof currentPin & Forwarded = (...args: Parameters<typeof priorPin>) => {
     priorPin(...args)
     if (target) {
-      // Path A: write to copy's store
+      // Path A: write to copy's store.
       ;(target.pinSessionOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
     } else if (officialKey) {
-      // Path B: write to official persisted key
-      try {
-        const raw = window.localStorage.getItem(officialKey)
-        if (raw !== null) {
-          const parsed = JSON.parse(raw)
-          // Update persisted order fields (pinOrder, forkOrder) in official key
-          // The official store will rehydrate from this on next load
-          window.localStorage.setItem(officialKey, JSON.stringify(parsed))
-        }
-      } catch (error) {
-        console.warn('session-tree: official order mirror skipped:', error)
-      }
+      // Path B: write the new order into the official persisted key.
+      writePersistedOfficialOrder(officialKey, 'pin', args)
     }
   }
+  wrappedPin.__threadharborForward = true
 
-  source.placeForkOrder = (...args: Parameters<typeof priorFork>) => {
+  const wrappedFork: typeof currentFork & Forwarded = (...args: Parameters<typeof priorFork>) => {
     priorFork(...args)
     if (target) {
-      // Path A: write to copy's store
+      // Path A: write to copy's store.
       ;(target.placeForkOrder as (...a: never[]) => void).apply(null, args as unknown as never[])
     } else if (officialKey) {
-      // Path B: write to official persisted key
-      try {
-        const raw = window.localStorage.getItem(officialKey)
-        if (raw !== null) {
-          const parsed = JSON.parse(raw)
-          window.localStorage.setItem(officialKey, JSON.stringify(parsed))
-        }
-      } catch (error) {
-        console.warn('session-tree: official order mirror skipped:', error)
-      }
+      // Path B: write the new order into the official persisted key.
+      writePersistedOfficialOrder(officialKey, 'fork', args)
     }
   }
+  wrappedFork.__threadharborForward = true
 
-  ;(source.pinSessionOrder as Forwarded).__threadharborForward = true
-  ;(source.placeForkOrder as Forwarded).__threadharborForward = true
+  source.pinSessionOrder = wrappedPin
+  source.placeForkOrder = wrappedFork
+  return () => {
+    if (source.pinSessionOrder === wrappedPin) source.pinSessionOrder = priorPin
+    if (source.placeForkOrder === wrappedFork) source.placeForkOrder = priorFork
+  }
+}
+
+/** Target value of the copy's workspace context-menu kind. */
+export interface WorkspaceMenuTargetValue {
+  readonly workspaceId: WorkspaceId
+  readonly path: string
+  readonly displayTitle: string
+}
+
+/** Minimal presentation shape read from the official resolution (design §4.4 C4). */
+export interface ProxyMenuItem {
+  readonly id: string
+  readonly label: string
+  readonly commandId?: string
+  readonly disabled?: boolean
+  readonly icon?: { readonly key: string; readonly src?: string }
+  readonly danger?: boolean
+  readonly separatorBefore?: boolean
+  readonly afterContent?: boolean
+  readonly children?: readonly unknown[]
+}
+
+/** Minimal embedded-menu occurrence face `ctx.contextMenus.resolve` returns. */
+export interface ProxyMenuResolution {
+  readonly source: { getSnapshot(): readonly ProxyMenuItem[] }
+  readonly ready: Promise<unknown>
+  select(id: string): void
+  dispose(): void
+}
+
+/** Minimal context-menu face the proxy reads. */
+export interface ProxyContextMenus {
+  resolve(target: { readonly kind: 'workspace'; readonly value: WorkspaceMenuTargetValue }): ProxyMenuResolution
 }
 
 /**
- * One workspace context-menu entry the copied browser contributes (design
- * §4.4 C4): the shared official menu stays the only menu, and the copy only
- * supplies the rename/delete targets that open its own dialogs. The entry id
- * is the original view's id (`rename` / `delete`) — reusing it inside the same
- * contribution would throw. `canRun` is the remote-access gate; when it is
- * false the entry contributes nothing, so the official stale items (whose
- * targets no longer resolve) also stay absent and no duplicate appears.
+ * C4 proxy body: resolve the official `workspace` target and forward every
+ * item verbatim (ids preserved), swapping only rename/delete for the copy's
+ * own dialog request. The returned actions keep the nested resolution alive
+ * through `signal` (aborted with the parent occurrence) and forward other
+ * items via `resolution.select(id)`.
  */
-export function resolveWorkspaceMenuItems(input: {
-  readonly kind: 'rename' | 'delete'
-  readonly workspaceId: WorkspaceId
-  readonly displayTitle: string
-  readonly label: string
-  readonly canRun: boolean
-  readonly run: () => void
-}): readonly { readonly id: 'rename' | 'delete'; readonly label: string; readonly icon: { readonly key: string }; readonly run: () => void; readonly danger?: true; readonly separatorBefore?: true }[] {
-  if (!input.canRun) return []
-  const base = { id: input.kind, label: input.label, icon: { key: input.kind === 'rename' ? 'workspace.rename' : 'workspace.delete' }, run: input.run }
-  return input.kind === 'delete'
-    ? [{ ...base, danger: true, separatorBefore: true }]
-    : [base]
+export async function resolveWorkspaceMenuProxy(
+  contextMenus: ProxyContextMenus,
+  target: WorkspaceMenuTargetValue,
+  requestWorkspaceAction: (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete') => void,
+  signal?: AbortSignal,
+): Promise<readonly Record<string, unknown>[]> {
+  const aborted = (): boolean => signal?.aborted === true
+  if (aborted()) return []
+  const resolution = contextMenus.resolve({
+    kind: 'workspace',
+    value: { workspaceId: target.workspaceId, path: target.path, displayTitle: target.displayTitle },
+  })
+  if (aborted()) {
+    resolution.dispose()
+    return []
+  }
+  signal?.addEventListener('abort', () => { resolution.dispose() }, { once: true })
+  try {
+    await resolution.ready
+    return resolution.source.getSnapshot().map((item) => {
+      const { children: _children, ...rest } = item
+      if (item.id === 'rename' || item.id === 'delete') {
+        const action = item.id
+        return { ...rest, run: () => { requestWorkspaceAction(target.workspaceId, target.displayTitle, action) } }
+      }
+      return { ...rest, run: () => { resolution.select(item.id) } }
+    })
+  } catch (error) {
+    console.warn('session-tree: workspace menu proxy failed:', error)
+    return []
+  }
 }
 
 /**

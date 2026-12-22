@@ -110,4 +110,23 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(container.querySelector('button[data-tree-toggle]')).toBeNull()
     await act(async () => { root.unmount() })
   })
+
+  it('B4：父行同时渲染展开箭头与行首槽（sidebar.session.row.leading 不被箭头吞掉）', async () => {
+    const renderSlot = ((name: string) => name === 'sidebar.session.row.leading'
+      ? createElement('span', { 'data-leading-entry': 'third-party' }, 'L')
+      : null) as unknown as Parameters<typeof SessionNodeItem>[0]['renderSlot']
+    const { container, root } = await mount({
+      node: node(),
+      onToggleExpand: vi.fn(),
+      expanded: false,
+      renderSlot,
+    })
+    expect(container.querySelector('button[data-tree-toggle]')).not.toBeNull()
+    expect(container.querySelector('[data-leading-entry]')).not.toBeNull()
+    // The chevron lives in its own cell next to the leading slot, not inside it.
+    const toggle = toggleButton(container)
+    const leading = container.querySelector('[data-leading-entry]')!
+    expect(toggle.parentElement).not.toBe(leading.parentElement)
+    await act(async () => { root.unmount() })
+  })
 })

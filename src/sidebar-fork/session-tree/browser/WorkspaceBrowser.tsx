@@ -396,6 +396,80 @@ Omit<ComponentProps<typeof ProjectRowItem>, 'group' | 'onToggle' | 'onCreate'> &
 }
 
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
+/**
+ * Recursively render one parent's Router-subagent descendants (multi-level
+ * tree, design §4.7). Each child row carries its own expand toggle when it has
+ * children of its own, uses the derivation's depth for indentation, and opens
+ * its session through the browser's own `open` callback.
+ */
+function RouterChildBranch({
+  parentId,
+  childrenByParent,
+  expansionStore,
+  currentId,
+  now,
+  open,
+  childTitle,
+  t,
+}: {
+  parentId: string
+  childrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>
+  expansionStore: ReturnType<typeof createTreeExpansionStore>
+  currentId: string | undefined
+  now: number
+  open: WorkspaceBrowserProps['open']
+  childTitle: (childSessionId: string, roleName?: string) => string
+  t: WorkspaceBrowserProps['t']
+}) {
+  const entries = childrenByParent.get(parentId) ?? []
+  if (entries.length === 0) return null
+  return (
+    <>
+      {entries.map((child) => {
+        const kids = childrenByParent.get(child.childSessionId) ?? []
+        const hasChildren = kids.length > 0
+        const expanded = hasChildren && expansionStore.isExpanded(child.childSessionId)
+        return (
+          <Fragment key={`router-child:${child.childSessionId}`}>
+            <RouterChildRow
+              child={{
+                childSessionId: child.childSessionId,
+                running: child.running,
+                title: childTitle(child.childSessionId, child.roleName),
+                createdAt: child.createdAt,
+                ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
+                ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
+              }}
+              currentId={currentId}
+              now={now}
+              onOpen={(id) => open(id as SessionId)}
+              depth={child.depth}
+              t={t}
+              hasChildren={hasChildren}
+              expanded={expanded}
+              onToggleExpand={hasChildren ? () => { expansionStore.toggle(child.childSessionId) } : undefined}
+            />
+            {expanded && (
+              <div role="group">
+                <RouterChildBranch
+                  parentId={child.childSessionId}
+                  childrenByParent={childrenByParent}
+                  expansionStore={expansionStore}
+                  currentId={currentId}
+                  now={now}
+                  open={open}
+                  childTitle={childTitle}
+                  t={t}
+                />
+              </div>
+            )}
+          </Fragment>
+        )
+      })}
+    </>
+  )
+}
+
 function SessionTree({
   list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
   rowState, onLeaveArchivedOnly,
@@ -416,7 +490,7 @@ function SessionTree({
   // producer publishes asynchronously after mount, so reading `.rows` once
   // without subscribing would never re-render the tree (design §4.5).
   const sourceRows = useSyncExternalStore(sourcesBridge.subscribe, () => sourcesBridge.rows)
-  const routerChildIndex = useRouterChildIndex(list, sourceRows)
+  const routerChildIndex = useRouterChildIndex(list, sourceRows, statuses)
   const [expansionStore] = useState(createTreeExpansionStore)
   const routerChildrenByParent = routerChildIndex.childrenByParent
   const parentOf = routerChildIndex.parentOf
@@ -763,24 +837,16 @@ function SessionTree({
             />
             {childExpanded && (
               <div role="group">
-                {childEntries.map((child) => (
-                <RouterChildRow
-                  key={`router-child:${child.childSessionId}`}
-                  child={{
-                    childSessionId: child.childSessionId,
-                    running: child.running,
-                    title: childTitle(child.childSessionId, child.roleName),
-                    createdAt: child.createdAt,
-                    ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
-                    ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
-                  }}
+                <RouterChildBranch
+                  parentId={node.id}
+                  childrenByParent={routerChildrenByParent}
+                  expansionStore={expansionStore}
                   currentId={current ?? undefined}
                   now={now}
-                  onOpen={(id) => open(id as SessionId)}
-                  depth={depth + 1}
+                  open={open}
+                  childTitle={childTitle}
                   t={t}
                 />
-                ))}
               </div>
             )}
             </Fragment>
@@ -872,7 +938,7 @@ function FlatList({
   // the parent SESSION id. Derived from the registration-layer singleton;
   // subscribing re-renders when the producer publishes after mount.
   const sourceRows = useSyncExternalStore(sourcesBridge.subscribe, () => sourcesBridge.rows)
-  const routerChildIndex = useRouterChildIndex(list, sourceRows)
+  const routerChildIndex = useRouterChildIndex(list, sourceRows, statuses)
   const routerChildEntries = routerChildIndex.childrenByParent
   const [expansionStore] = useState(createTreeExpansionStore)
   // Child row title (N4/N5): session title → role name → session id.
@@ -983,24 +1049,16 @@ function FlatList({
             />
             {childExpanded && (
               <div role="group">
-                {childEntries.map((child) => (
-                <RouterChildRow
-                  key={`router-child:${child.childSessionId}`}
-                  child={{
-                    childSessionId: child.childSessionId,
-                    running: child.running,
-                    title: childTitle(child.childSessionId, child.roleName),
-                    createdAt: child.createdAt,
-                    ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
-                    ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
-                  }}
+                <RouterChildBranch
+                  parentId={node.id}
+                  childrenByParent={routerChildEntries}
+                  expansionStore={expansionStore}
                   currentId={currentId ?? undefined}
                   now={now}
-                  onOpen={(id) => open(id as SessionId)}
-                  depth={0}
+                  open={open}
+                  childTitle={childTitle}
                   t={t}
                 />
-                ))}
               </div>
             )}
             </Fragment>

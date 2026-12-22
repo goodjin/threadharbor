@@ -50,4 +50,47 @@ declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
     readonly x: number
     readonly y: number
   }
+
+  /** Client presentation fields of one resolved menu action (0.3.0-rc.2 types.ts). */
+  export interface MenuActionView {
+    readonly id: string
+    readonly label: string
+    readonly commandId?: string
+    readonly disabled?: boolean
+    readonly icon?: { readonly key: string; readonly src?: string }
+    readonly danger?: boolean
+    readonly separatorBefore?: boolean
+    readonly afterContent?: boolean
+    readonly children?: readonly MenuActionView[]
+  }
+
+  /** One executable menu action supplied by a contribution. */
+  export interface MenuAction extends Omit<MenuActionView, 'children'> {
+    readonly children?: readonly MenuAction[]
+    readonly failureLabel?: string
+    readonly run?: () => void | Promise<void>
+  }
+
+  /** Contribution registered for one target kind. */
+  export interface MenuContribution<K extends keyof ContextMenuTargetMap = keyof ContextMenuTargetMap> {
+    readonly id: string
+    readonly target: K
+    readonly order: number
+    observe?(target: ContextMenuTargetMap[K]): readonly import('@deepseek-ai/dsh-client-store').ObservableSnapshot<unknown>[]
+    resolve(
+      target: ContextMenuTargetMap[K],
+      signal: AbortSignal,
+    ): readonly MenuAction[] | Promise<readonly MenuAction[]>
+  }
+
+  /** One embedded menu occurrence resolved by `contextMenus.resolve`. */
+  export interface MenuResolution {
+    readonly source: import('@deepseek-ai/dsh-client-store').ObservableSnapshot<readonly MenuActionView[]>
+    readonly ready: Promise<void>
+    select(id: string): void
+    dispose(): void
+  }
+
+  /** Shape accepted by `ctx.contextMenus.register` (the registry narrows by target kind). */
+  export type ContextMenuRegistration = MenuContribution & { readonly target: string }
 }

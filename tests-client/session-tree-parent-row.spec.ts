@@ -26,10 +26,14 @@ import { childRowRunning, useRouterChildIndex } from '../src/sidebar-fork/sessio
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 /** Render the hook in a throwaway component and return its derived index. */
-function useIndex(list: SessionListState, rows: readonly { childSessionId: string; parentSessionId?: string; running?: boolean; createdAt?: number }[] | null) {
+function useIndex(
+  list: SessionListState,
+  rows: readonly { childSessionId: string; parentSessionId?: string; running?: boolean; createdAt?: number }[] | null,
+  statuses?: Map<string, { running?: boolean }>,
+) {
   let captured: unknown
   function Probe() {
-    captured = useRouterChildIndex(list, rows)
+    captured = useRouterChildIndex(list, rows, statuses)
     return null
   }
   const container = document.createElement('div')
@@ -171,12 +175,25 @@ describe('子行显示口径（N4/N5）', () => {
     expect(index.childrenByParent.get('root')?.[0]?.workLabel).toBe('待处理')
   })
 
-  it('childRowRunning 纯函数：清单优先，其次记录 running，再退工作状态「进行中」', () => {
-    expect(childRowRunning({ running: false }, { workLabel: '进行中' })).toBe(false)
-    expect(childRowRunning({ running: true }, { workLabel: '已完成' })).toBe(true)
-    expect(childRowRunning(undefined, { workLabel: '进行中' })).toBe(true)
-    expect(childRowRunning(undefined, { workLabel: '已完成' })).toBe(false)
-    expect(childRowRunning(undefined, { running: true, workLabel: '已完成' })).toBe(true)
-    expect(childRowRunning(undefined, {})).toBe(false)
+  it('childRowRunning 纯函数：实时状态优先，其次清单，其次记录 running，再退工作状态「进行中」', () => {
+    expect(childRowRunning({ running: false }, { running: true }, { workLabel: '进行中' })).toBe(false)
+    expect(childRowRunning({ running: true }, { running: false }, { workLabel: '已完成' })).toBe(true)
+    expect(childRowRunning(undefined, { running: false }, { workLabel: '进行中' })).toBe(false)
+    expect(childRowRunning(undefined, { running: true }, { workLabel: '已完成' })).toBe(true)
+    expect(childRowRunning(undefined, undefined, { workLabel: '进行中' })).toBe(true)
+    expect(childRowRunning(undefined, undefined, { workLabel: '已完成' })).toBe(false)
+    expect(childRowRunning(undefined, undefined, { running: true, workLabel: '已完成' })).toBe(true)
+    expect(childRowRunning(undefined, undefined, {})).toBe(false)
+  })
+
+  it('实时状态表（useSessionStatus）优先于会话清单：清单说空闲、实时说运行中 → 运行点显示；反之亦然', () => {
+    const idleList = sessionList('w1', { parentId: 'root', origin: 'subagent', running: false })
+    const live = new Map([['w1', { running: true }]])
+    const index = useIndex(idleList, [{ childSessionId: 'w1', parentSessionId: 'root', createdAt: 100 }], live)
+    expect(index.childrenByParent.get('root')?.[0]?.running).toBe(true)
+    const runningList = sessionList('w1', { parentId: 'root', origin: 'subagent', running: true })
+    const idle = new Map([['w1', { running: false }]])
+    const index2 = useIndex(runningList, [{ childSessionId: 'w1', parentSessionId: 'root', createdAt: 100 }], idle)
+    expect(index2.childrenByParent.get('root')?.[0]?.running).toBe(false)
   })
 })

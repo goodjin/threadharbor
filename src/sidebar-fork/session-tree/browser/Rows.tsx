@@ -654,12 +654,17 @@ export function SessionNodeItem({
           unread reminder, which returns after activity stops
           and clears after the visible content is acknowledged. Archived rows keep the slot
           blank — the grayed row carries the archived look — and their live
-          status stays on the hover card only. A session with Router-subagent
-          children shows the expand chevron here (design §4.7); its own status
-          dots (e.g. "n 个子智能体运行中") stay alongside the chevron so the
-          parent row's official indicator is unchanged. */}
+          status stays on the hover card only. The Router-subagent expand
+          chevron gets its own cell before the title (design §4.7) so the
+          official leading slot / status dots (e.g. "n 个子智能体运行中")
+          and third-party row-leading entries render unchanged on parent rows. */}
       <span className={css.slot}>
-        {onToggleExpand !== undefined && (
+        {!row.archived && !row.blank && (showStatus
+          ? <SessionStatusDots statuses={statuses} />
+          : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
+      </span>
+      {onToggleExpand !== undefined && (
+        <span className={css.treeToggleCell}>
           <button
             type="button"
             className={clsx(css.treeChevron, css.chevron, expanded && css.arrowOpen)}
@@ -670,11 +675,8 @@ export function SessionNodeItem({
           >
             <IconTriangleRightFillRegular />
           </button>
-        )}
-        {!row.archived && !row.blank && (showStatus
-          ? <SessionStatusDots statuses={statuses} />
-          : onToggleExpand === undefined ? renderSlot('sidebar.session.row.leading', { sessionId: node.id }) : null)}
-      </span>
+        </span>
+      )}
       <MarqueeText
         ref={titleRef}
         className={css.title}
