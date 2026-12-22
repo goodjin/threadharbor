@@ -21,7 +21,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { useRouterChildIndex } from '../src/sidebar-fork/session-tree/browser/useRouterChildSources.ts'
+import { childRowRunning, useRouterChildIndex } from '../src/sidebar-fork/session-tree/browser/useRouterChildSources.ts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -115,5 +115,68 @@ describe('数据源缺席退化为平铺（§4.5 / §8）', () => {
       { childSessionId: 'w1', running: false, createdAt: 100 },
     ])
     expect(index.childrenByParent.get('root')?.map(n => n.childSessionId)).toEqual(['w1'])
+  })
+})
+
+describe('子行显示口径（N4/N5）', () => {
+  it('无父来源时不自环：行缺 parentSessionId 且目录无父 → 不进树', () => {
+    const list = sessionList('orphan', { running: true })
+    const index = useIndex(list, [{ childSessionId: 'orphan', createdAt: 100 }])
+    expect(index.childrenByParent.size).toBe(0)
+    expect(index.parentOf.has('orphan')).toBe(false)
+  })
+
+  it('目录回退只用真实 parentId；目录条目缺 parentId 时不挂到空字符串父下', () => {
+    const list = sessionList('w1', { origin: 'subagent' })
+    const index = useIndex(list, [{ childSessionId: 'w1', createdAt: 100 }])
+    expect(index.childrenByParent.size).toBe(0)
+  })
+
+  it('运行状态以会话清单为准：清单说 false，即便记录工作状态是「进行中」也按空闲', () => {
+    const list = sessionList('w1', { parentId: 'root', origin: 'subagent', running: false })
+    const index = useIndex(list, [
+      { childSessionId: 'w1', parentSessionId: 'root', workLabel: '进行中', createdAt: 100 },
+    ])
+    expect(index.childrenByParent.get('root')?.[0]?.running).toBe(false)
+  })
+
+  it('运行状态以会话清单为准：清单说 true，即便记录工作状态是「已完成」也按运行中', () => {
+    const list = sessionList('w1', { parentId: 'root', origin: 'subagent', running: true })
+    const index = useIndex(list, [
+      { childSessionId: 'w1', parentSessionId: 'root', workLabel: '已完成', createdAt: 100 },
+    ])
+    expect(index.childrenByParent.get('root')?.[0]?.running).toBe(true)
+  })
+
+  it('会话清单取不到该子会话时按工作状态「进行中」显示', () => {
+    const list = sessionList('root')
+    const index = useIndex(list, [
+      { childSessionId: 'w1', parentSessionId: 'root', workLabel: '进行中', createdAt: 100 },
+      { childSessionId: 'w2', parentSessionId: 'root', workLabel: '待处理', createdAt: 200 },
+      { childSessionId: 'w3', parentSessionId: 'root', createdAt: 300 },
+    ])
+    const nodes = index.childrenByParent.get('root') ?? []
+    expect(nodes.map(n => [n.childSessionId, n.running])).toEqual([
+      ['w1', true],
+      ['w2', false],
+      ['w3', false],
+    ])
+  })
+
+  it('工作状态标签原样透传（不翻译、不映射）', () => {
+    const list = sessionList('w1', { parentId: 'root', origin: 'subagent', running: false })
+    const index = useIndex(list, [
+      { childSessionId: 'w1', parentSessionId: 'root', workLabel: '待处理', createdAt: 100 },
+    ])
+    expect(index.childrenByParent.get('root')?.[0]?.workLabel).toBe('待处理')
+  })
+
+  it('childRowRunning 纯函数：清单优先，其次记录 running，再退工作状态「进行中」', () => {
+    expect(childRowRunning({ running: false }, { workLabel: '进行中' })).toBe(false)
+    expect(childRowRunning({ running: true }, { workLabel: '已完成' })).toBe(true)
+    expect(childRowRunning(undefined, { workLabel: '进行中' })).toBe(true)
+    expect(childRowRunning(undefined, { workLabel: '已完成' })).toBe(false)
+    expect(childRowRunning(undefined, { running: true, workLabel: '已完成' })).toBe(true)
+    expect(childRowRunning(undefined, {})).toBe(false)
   })
 })

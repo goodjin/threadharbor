@@ -94,6 +94,21 @@ describe('子行渲染（设计 §4.7）', () => {
     await act(async () => { blank.root.unmount() })
   })
 
+  it('标题取不到时回退角色名，再回退会话 id（N4/N5）', async () => {
+    const withRole = await mount({
+      childSessionId: 'child-3', title: '', roleName: '前端程序员', running: false, createdAt: 1,
+    })
+    const el = row(withRole.container)
+    // 主标题位显示角色名（同时角色标签也在），不显示会话 id。
+    const titleEl = el.querySelector('[class*="title"]')!
+    expect(titleEl.textContent).toBe('前端程序员')
+    await act(async () => { withRole.root.unmount() })
+
+    const noRole = await mount({ childSessionId: 'child-4', title: '', running: false, createdAt: 1 })
+    expect(row(noRole.container).querySelector('[class*="title"]')!.textContent).toBe('child-4')
+    await act(async () => { noRole.root.unmount() })
+  })
+
   it('角色名作小标签显示在标题旁', async () => {
     const { container, root } = await mount({
       childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', running: false, createdAt: 1,

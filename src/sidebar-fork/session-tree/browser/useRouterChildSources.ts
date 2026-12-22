@@ -5,6 +5,14 @@
  * With no producer registered (the dsh-router plugin is absent, or the fork
  * is off), the merged index is empty and the browser falls back to the flat
  * official behaviour — the degraded, no-error path.
+ *
+ * Display facts (N4/N5):
+ * - the running dot follows the session list's own running state for the
+ *   child session; when the list cannot supply it, the record's work label
+ *   decides — "进行中" shows as running, anything else as idle;
+ * - the work label is passed through verbatim;
+ * - a row without a resolvable parent is not drawn (never falls back to a
+ *   self-loop parent).
  */
 
 import { useMemo } from 'react'
@@ -15,11 +23,12 @@ import type { SessionTreeSourceRow } from '../sources.ts'
 /** One merged child row the tree derivation consumes. */
 export interface MergedRouterChildRow {
   childSessionId: string
-  parentSessionId: string
+  /** Parent session id; absent when neither the row nor the directory knows it. */
+  parentSessionId?: string
   roleName?: string
   workLabel?: string
   running: boolean
-  /** Creation time (ms) used for the late-arriving baseline; 0 when unknown. */
+  /** Creation time (ms) from the row; 0 when unknown. */
   createdAt: number
   /** Last update time (ms); merge tiebreaker across pushes. */
   updatedAt?: number
@@ -32,6 +41,30 @@ export type RouterChildIndex = RouterChildTree
 const EMPTY_INDEX: RouterChildIndex = {
   childrenByParent: new Map(),
   parentOf: new Map(),
+}
+
+/** The summary fields this merge reads from the session list. */
+interface ChildSummary {
+  id: string
+  parentId?: string
+  running?: boolean
+  title?: string
+  displayTitle?: string
+  updatedAt: number
+}
+
+/**
+ * Running state for one child row (N4/N5): the session list's own state wins;
+ * when the list has no entry (or no running flag) for the child, the record's
+ * work label decides — "进行中" counts as running.
+ */
+export function childRowRunning(
+  summary: ChildSummary | undefined,
+  row: Pick<SessionTreeSourceRow, 'running' | 'workLabel'>,
+): boolean {
+  if (summary !== undefined && typeof summary.running === 'boolean') return summary.running
+  if (row.running !== undefined) return row.running
+  return row.workLabel === '进行中'
 }
 
 /**
@@ -52,50 +85,36 @@ export function useRouterChildIndex(
 ): RouterChildIndex {
   return useMemo(() => {
     if (sourceRows === null || sourceRows.length === 0) return EMPTY_INDEX
+    const byId = sessions.byId as Record<string, ChildSummary | undefined>
     const index = new Map<string, MergedRouterChildRow>()
     for (const row of sourceRows) {
-      const summary = (sessions.byId as Record<string, {
-        id: string
-        parentId?: string
-        running?: boolean
-        title?: string
-        displayTitle?: string
-        updatedAt: number
-      }>)[row.childSessionId]
-      const directoryFallback = summary
-        ? {
-          parentSessionId: summary.parentId ?? row.childSessionId,
-          running: summary.running === true,
-          createdAt: summary.updatedAt,
-        }
-        : undefined
+      const summary = byId[row.childSessionId]
       const existing = index.get(row.childSessionId)
       // A stale push never clobbers a fresher row already merged.
       if (existing !== undefined && (row.updatedAt ?? 0) <= (existing.updatedAt ?? 0)) continue
+      const directoryParent = summary?.parentId
+      const parentSessionId = row.parentSessionId
+        ?? (directoryParent !== undefined && directoryParent !== '' ? directoryParent : undefined)
       const merged: MergedRouterChildRow = {
         childSessionId: row.childSessionId,
-        parentSessionId: row.parentSessionId ?? directoryFallback?.parentSessionId ?? row.childSessionId,
-        running: row.running ?? directoryFallback?.running ?? false,
-        createdAt: row.createdAt ?? directoryFallback?.createdAt ?? 0,
+        running: childRowRunning(summary, row),
+        createdAt: row.createdAt ?? summary?.updatedAt ?? 0,
       }
+      if (parentSessionId !== undefined) merged.parentSessionId = parentSessionId
       if (row.roleName !== undefined) merged.roleName = row.roleName
       if (row.workLabel !== undefined) merged.workLabel = row.workLabel
       if (row.updatedAt !== undefined) merged.updatedAt = row.updatedAt
       index.set(row.childSessionId, merged)
     }
     const childrenOf = (childSessionId: string): readonly DirectoryChild[] => {
-      const summary = (sessions.byId as Record<string, {
-        id: string
-        parentId?: string
-        running?: boolean
-        title?: string
-        displayTitle?: string
-        updatedAt: number
-      }>)[childSessionId]
+      const summary = byId[childSessionId]
       if (summary === undefined) return []
+      const parentId = summary.parentId
+      // No parent link in the directory: not a Router child (never self-loop).
+      if (parentId === undefined || parentId === '') return []
       return [{
         sessionId: summary.id,
-        parentId: summary.parentId ?? '',
+        parentId,
         title: summary.displayTitle ?? summary.title ?? '',
         running: summary.running === true,
         createdAt: summary.updatedAt,

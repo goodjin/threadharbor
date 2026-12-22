@@ -2,9 +2,11 @@
  * One Router-subagent child session row nested under its parent session row
  * (design §4.7). Presentational only — data and callbacks arrive via props.
  *
- * Content: session title as the main title (directory title, falling back to
- * the id), the role name as a small tag beside it, the work state as a
- * trailing label, and a running dot when the child's work is live. A click
+ * Content (N4/N5): session title as the main title (when unavailable it
+ * falls back to the role name, then the session id), the role name as a small
+ * tag beside it, the work state label verbatim, and a running dot driven by
+ * the session list's running state for the child (falling back to work state
+ * "进行中" when the list cannot supply it — resolved by the caller). A click
  * anywhere on the row opens the child in the middle panel through the
  * browser's own `open` callback — the same path a top-level row uses.
  *
@@ -85,7 +87,7 @@ export function RouterChildRow({
       <span className={css.slot}>
         {showDot && <StateDot state={dotState} />}
       </span>
-      <span className={css.title}>{child.title || child.childSessionId}</span>
+      <span className={css.title}>{child.title || child.roleName || child.childSessionId}</span>
       {child.roleName !== undefined && (
         <span className={css.routerChildRoleTag}>{child.roleName}</span>
       )}

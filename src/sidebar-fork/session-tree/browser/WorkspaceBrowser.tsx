@@ -425,10 +425,15 @@ function SessionTree({
     expansionStore.reconcile({ selectedSessionId, childrenByParent: childEntries, parentOf })
     forceExpand(v => v + 1)
   }, [expansionStore, childEntries, parentOf, selectedSessionId])
-  const childTitle = useCallback((childSessionId: string): string => {
+  // Child row title (N4/N5): the session title when present, else the role
+  // name, else the session id — never the localized blank placeholder.
+  const childTitle = useCallback((childSessionId: string, roleName?: string): string => {
     const node: SessionSummary | undefined = list.byId[childSessionId as SessionId]
-    return node?.title ?? (node?.blank ? t('session.new') : t('session.untitled'))
-  }, [list, t])
+    const title = node?.blank === true ? '' : (node?.title?.trim() ?? '')
+    if (title !== '') return title
+    if (roleName !== undefined && roleName !== '') return roleName
+    return childSessionId
+  }, [list])
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
     : owningGroupKey(workspaces, revealSessionId)
@@ -751,7 +756,7 @@ function SessionTree({
                   child={{
                     childSessionId: child.childSessionId,
                     running: child.running,
-                    title: childTitle(child.childSessionId),
+                    title: childTitle(child.childSessionId, child.roleName),
                     createdAt: child.createdAt,
                     ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
                     ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
@@ -856,10 +861,14 @@ function FlatList({
   const routerChildIndex = useRouterChildIndex(list, sourceRows)
   const routerChildEntries = routerChildIndex.childrenByParent
   const [expansionStore] = useState(createTreeExpansionStore)
-  const childTitle = useCallback((childSessionId: string): string => {
+  // Child row title (N4/N5): session title → role name → session id.
+  const childTitle = useCallback((childSessionId: string, roleName?: string): string => {
     const node: SessionSummary | undefined = list.byId[childSessionId as SessionId]
-    return node?.title ?? (node?.blank ? t('session.new') : t('session.untitled'))
-  }, [list, t])
+    const title = node?.blank === true ? '' : (node?.title?.trim() ?? '')
+    if (title !== '') return title
+    if (roleName !== undefined && roleName !== '') return roleName
+    return childSessionId
+  }, [list])
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
@@ -950,7 +959,7 @@ function FlatList({
                   child={{
                     childSessionId: child.childSessionId,
                     running: child.running,
-                    title: childTitle(child.childSessionId),
+                    title: childTitle(child.childSessionId, child.roleName),
                     createdAt: child.createdAt,
                     ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
                     ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
