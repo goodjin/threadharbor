@@ -76,6 +76,17 @@ ThreadHarbor 是 DeepSeek Harness 的独立 Web 插件，把外部 agent 接进 
 
 **已知未接的部分**：当前没有。
 
+## 左侧会话树
+
+桌面版左侧会话列表是树形：Router 派出的子会话嵌套显示在父会话行下面，其余行为与官方会话列表一致。
+
+- **怎么工作**：复制改造的官方工作区浏览器注册在 `threadharbor.sidebar.sessionTree` 孔里。数据源孔 `threadharbor.sessionTree.sources` 由注册层渲染，给每个已注册的数据源条目传入 `{ sourceId, publish }`；dsh-router 的条目取到子会话后调用 `publish(rows)`，写进注册层的合并存储 `sourcesBridge`，浏览器订阅该存储并据此推导父子树。非 Router 来源的子会话不进树。
+- **展开规则**：默认收起。父行有子会话时行首出现展开箭头；当前选中的会话下出现新成员时自动展开（按成员集合变化判定，不依赖记录时间戳），用户手动收起后保持收起，直到用户再展开或该会话下又出现新成员；选中变化时若祖先链里有手动收起的祖先则整条链不动。
+- **子行**：主标题取会话标题，取不到回退角色名，再回退会话 id；角色名作小标签，工作状态标签照记录原样；运行状态点以会话清单里该子会话的运行状态为准，取不到时按工作状态「进行中」显示；点击子行在中间整页打开该子会话。子行不拖拽、不置顶、不归档、不进搜索。
+- **退化**：dsh-router 未安装（或没有数据源往孔里发布）时，`sourcesBridge` 保持为空，浏览器按官方平铺列表显示，不报错。
+- **窄轨与看远端**：侧栏折叠成窄轨、或正在看远端主机（嵌入远端页面）时不渲染会话树。
+- **回到官方左栏（两步，缺一不可）**：先把浏览器 localStorage 里的 `threadharbor.sidebarFork` 设为 `off`（ForkSidebar 不再注册，两个自有孔都不声明）；再去掉 profile 覆盖层里官方 `ui-sidebar` 那行的 `disabled: true`，让官方 `sidebar` 行恢复并声明 `sidebar.workspaces`。只做第二步会出现两个同名 `sidebar` 注册，启动即失败。
+
 ## 插件清单
 
 `cordis.patch.yml` 是安装到 DSH Web profile 的标准 bundle patch。本包同时声明两个角色（`dsh.bundle` 宿主侧 + `dsh.client` 浏览器侧），前后端一体、同一个插件。它插入下面这些条目，装载器按行 id 导入对应模块并执行其 `apply`（`host-store` 是纯声明式的一行，只提供一个 volatile 设置字段）。

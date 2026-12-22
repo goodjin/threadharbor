@@ -194,12 +194,12 @@ ForkSidebar（threadharbor，fork 开关开）
 ### 4.3 视图状态与手动排序下的落位
 
 - **C1 视图状态**：复制 `stores.ts`，持久化键改成 `dsh.workspace.view.v5.threadharbor`。首次创建时从官方键读一份做种子（用官方键再建一个只读实例读一次 `getSnapshot()`，不写它），之后只写自己的键。不用同一个键：官方 store 实例还在，置顶和分叉时会写它，两份状态会互相覆盖。回滚后官方读自己的旧键，fork 期间的排序改动不带回，可接受。实现时核对：用官方键建第二个实例不会触发一次落盘写回（若会，改用只读方式读持久化内容）。
-- **C2 置顶与分叉在手动排序下的落位（v2 重写）**：不再观察会话快照，改为**在官方写入的那一刻转发**。
+- **C2 置顶与分叉在手动排序下的落位（v2 重写，实现定稿 A+B）**：不再观察会话快照，改为**在官方写入的那一刻转发**。实现里做成 A 优先、B 兜底两条路径，由 `register.ts` 的 `wrapViewOrderForward` 承担：
   - 挂在哪一步：官方视图实例的 `actions` 对象（`index.ts:169-171`）同时被 `UiWorkspaceService`（`index.ts:176` → `navigation.ts:204` 的 `view` 字段）和官方提示条（`index.ts:318`）持有。官方置顶走 `navigation` 的 `pinSessionOrder`，分叉走 `forkSession` 的 `onCreated` → `placeFork`（`navigation.ts:348-351, 362-371`）→ `this.view.placeForkOrder(childId, sourceId, accountKeys, source)`。
-  - 做法：复制件注册时取到这个 `actions` 对象，给 `placeForkOrder` 与 `pinSessionOrder` 各套一层转发：先用**完全相同的实参**调复制件自己 store 的同名动作，再调原函数。这样复制件的落位与官方在同一个时刻、用同一份快照参数算出来，分叉子会话直接落在源会话上方，与官方一致。两条分叉入口（会话菜单 `index.ts:292-303`、快捷键 `shortcuts.ts:98-112`）都经过 `navigation.forkSession`，一处转发全覆盖。
-  - 生命周期：转发在复制件注册作用域里安装，随 `dispose` 还原（仅当属性仍是自己的转发函数时才还原，避免覆盖别人的）；给转发函数打一个 `Symbol` 标记，重复挂载时不重复包。
-  - 入口可达性（**已核实**）：官方视图实例的 `actions` 传给 `UiWorkspaceService` 并存成实例上的普通字段（`navigation.ts:204`）；cordis 对非函数、无跟踪标记的对象原样返回，所以经 `ctx.uiWorkspace` 读到的 `view` 就是官方 `viewInstance.actions`，且是稳定对象（多次取值相等）。提示条 `showArchived` 写的是同一个对象。
-  - 退路（**实现时先验证再用**）：若实现时发现取不到或不稳定，改在 `ctx.sessions.fork`（`ClientSessions.fork`，`service.ts:483`）上做同样的转发；该入口的可写性与调用时机要先验证再采用。
+  - **路径 A（优先）**：注册时用 `(ctx.get('uiWorkspace') as unknown as { view?: { actions?: ... } }).view?.actions` 取官方 `actions`；`view` 的 `private` 只是 TypeScript 的可见性标记，运行时实例上就是普通字段（cordis 对非函数、无跟踪标记的属性原样返回）。取到且 `placeForkOrder` / `pinSessionOrder` 都在时，在**官方 actions 上**包转发：保留原函数引用，先用完全相同的实参调原函数（官方行为保留），再把同样的实参写入复制件自己的独立 store。这样复制件的落位与官方在同一时刻、用同一份快照参数算出来，分叉子会话直接落在源会话上方，与官方一致。
+  - **路径 B（兜底）**：取不到官方 `view.actions`（或上面两个方法缺失）时，改在**复制件自己的 actions** 上包转发：先调复制件原函数，再把同样的值转发到官方持久化键 `dsh.workspace.view.v5`（整份顶层 JSON 先读后只改，不凭空造键）。两份 store 始终是彼此独立的实例，互不共用同一对象，所以转发不会递归。
+  - 防重复：转发函数上打 `__threadharborForward` 标记，重复挂载不重复包。两条分叉入口（会话菜单 `index.ts:292-303`、快捷键 `shortcuts.ts:98-112`）都经过 `navigation.forkSession`，一处转发全覆盖。
+  - 测试口径：用两份真实不同的 store（`createWorkspaceViewStore` 各自 `create()`）验证——官方行为保留、复制件 store 被写入、调用次数不放大（不递归）、重复包装不叠加。
   - 默认的「按更新时间」排序下两者都不起作用（`stores.ts:135` 的 `orderBy !== 'manual'` 直接返回），行为与官方一致。
 
 ### 4.4 私有通道的连带影响与补偿
@@ -209,8 +209,8 @@ ForkSidebar（threadharbor，fork 开关开）
 | C1 | 视图状态 | 官方 store，键 `dsh.workspace.view.v5` | 独立键 + 首次种子（§4.3） | 设计定 |
 | C2 | 置顶 / 分叉在手动排序下的落位 | 官方服务写官方 `view` 动作 | 在同一个动作对象上转发到复制件 store（§4.3） | 设计定，入口可达性实现时核对 |
 | C3 | ⌘K 搜索、⌘O 添加工作区 | 官方注册还在，拨动的私有计数器没人读 | 桌面走原生键盘桥、其余走 window 冒泡监听；按 catalog 有效按键匹配；驱动复制件自己的搜索框与添加对话框 | **已定**（用户选择：加补偿） |
-| C4 | 工作区「…」菜单的重命名、删除 | 写私有请求，没人消费 | 继续用官方共用弹层；复制件的工作区头改传自有目标种类，由一条代理贡献转发官方与第三方动作，只把这两项换成打开复制件对话框 | **已定**（用户选择：复制件自带对话框，不出现两份） |
-| C5 | 行内提示条与「显示已归档」 | 帧级条目，归档提示的「显示已归档」写官方视图状态 | 复制件自带提示条面（自己的 overlay 条目与 keyed 孔）；归档过滤在官方与复制件两份视图状态之间**双向同步**（官方→复制件靠转发，复制件→官方靠复制件的 `setArchivedFilter` 写回官方原始动作），两处写入口都覆盖 | 设计定 |
+| C4 | 工作区「…」菜单的重命名、删除 | 写私有请求，没人消费 | 继续用官方共用弹层；复制件的工作区头改传自有目标种类 `threadharborWorkspace`，由一条针对该种类的贡献直接提供 rename / delete / archiveAllSessions 菜单项（沿用官方动作 id 与门控），动作打开复制件自己的对话框 | **已定**（用户选择：复制件自带对话框，不出现两份；实现按直接提供菜单项落地） |
+| C5 | 行内提示条与「显示已归档」 | 帧级条目，归档提示的「显示已归档」写官方视图状态 | 复制件自带提示条面（自己的 overlay 条目与 keyed 孔）；归档过滤在官方与复制件两份视图状态之间**双向同步**：官方 actions 可达时做内存态双向转发（`installArchivedFilterMemorySync`，复制件写与官方写都落到两个保存下来的纯写入器上，不递归），不可达时退回官方持久化键的顶层字段写回（`installArchivedFilterMirror`） | 设计定，内存态同步已实现并测试 |
 | C6 | 行内双击改名 | 官方行调注入的 `requestRename` | 复制件自带改名对话框（复制 `RenameSession.tsx`，自己的状态与 overlay 条目 id） | 设计定 |
 
 照常、不需要处理：会话行菜单六项、官方改名对话框（快捷键路径）、归档确认框、分叉与已读、导航服务、目录选择流程、行首 / 行尾 / 悬停槽里的第三方条目、`workspace.archiveAllSessions`、提示条的「撤销」「打开源会话」（都只调服务，不写视图状态）。
@@ -248,45 +248,55 @@ ForkSidebar（threadharbor，fork 开关开）
 
 **C6 的细节。** 复制 `RenameSession.tsx`，改名请求与对话框都放在复制件自己的状态里；行内双击改名与官方一样经注入的 `requestRename` 打开。快捷键 `session.rename` 走的是官方改名对话框，不依赖列表，照常。
 
-### 4.5 树形数据与推导
+### 4.5 树形数据与推导（实现定稿：注册层 → 数据源孔 → 浏览器订阅 sourcesBridge）
+
+实际接线（`session-tree/register.ts` ↔ `WorkspaceBrowser.tsx` ↔ `sources.ts`）：
+
+1. **注册层建单例**：`apply()` 里 `createSessionTreeSourcesStore()` 建一份合并快照存储 `sourcesBridge`（`{ rows, subscribe, publish }`），生命周期覆盖整个 `apply`；它作为 `sourcesBridge` 注入面传给浏览器，同时注册的孔 `threadharbor.sessionTree.sources`（list）允许 dsh-router 等生产者注册条目。
+2. **浏览器渲染数据源孔**：`WorkspaceBrowser` 在列表区渲染 `renderSlot('threadharbor.sessionTree.sources', { sourceId: SESSION_TREE_SOURCE_ID, publish: publishSourceRows })`；`publishSourceRows` 直接写 `sourcesBridge.publish(rows)`。条目组件不渲染可见内容，挂载后调用 `publish(rows)`（`null` 表示撤回）。
+3. **浏览器订阅合并存储**：`SessionTree` / `FlatList` 用 `useSyncExternalStore(sourcesBridge.subscribe, () => sourcesBridge.rows)` 订阅，生产者晚到发布时树会即时重渲染；`useRouterChildIndex(sessions, sourceRows)` 再据此推导父子索引。
+4. **合并规则（`sources.ts`）**：`publish` 按 `childSessionId` 合并，同一 id 取 `updatedAt` 大者（旧推送不覆盖新状态）；`publish(null)` 清空快照。没有生产者发布时 `rows` 为 `null`，浏览器按官方平铺列表渲染（退化、不报错）。
 
 数据源孔的契约（由树形浏览器传给条目的 props）：
 
 ```ts
-interface SessionTreeSourceProps {
+interface SessionTreeSourceEntry {
   readonly sourceId: string
-  readonly publish: (rows: readonly RouterChildRow[] | null) => void   // null = 撤回
+  readonly publish: (rows: readonly SessionTreeSourceRow[] | null) => void   // null = 撤回
 }
 
-interface RouterChildRow {
+interface SessionTreeSourceRow {
   readonly childSessionId: string
   readonly parentSessionId?: string      // 派发时已知；旧记录可能缺
-  readonly roleName: string
-  readonly workLabel: string
-  readonly createdAt: number
-  readonly updatedAt: number
+  readonly roleName?: string
+  readonly workLabel?: string
+  readonly running?: boolean
+  readonly createdAt?: number
+  readonly updatedAt?: number
 }
 ```
 
-- 所有者一侧 `sources.ts`：`Map<sourceId, readonly RouterChildRow[]>` 合并成索引 `Map<childSessionId, RouterChildRow>`，同 id 取 `updatedAt` 大者；包成快照 store。`publish(sourceId, null)` 撤回该来源。没有任何来源时索引为空，树关闭。
 - 推导 `router-children.ts`（纯函数）：
 
 ```ts
-buildRouterChildTree({ routerIndex, childrenOf, maxDepth = 8 })
+buildRouterChildTree(rows, childrenOf, maxDepth = 8)
   → { childrenByParent: Map<parentId, TreeChildNode[]>, parentOf: Map<childId, parentId> }
 ```
 
-  - 父会话的来源：优先用行里的 `parentSessionId`（Router 在派发时写入，§5.1）；行里没有时回退到会话目录 `childrenOf(sessionId)`（读法照 dsh-router 的 `src/client/session-tree.ts`，目录只增不减，§2.7）。两条路都定不出父会话的行不进树。
-  - 只保留在 `routerIndex` 里的 id；非 Router 来源的子会话即使出现在目录里也不进树。
-  - 兄弟排序：按 `createdAt` 升序，再按 id。
+  - 父会话的来源：优先用行里的 `parentSessionId`（Router 在派发时写入，§5.1）；行里没有时回退到会话目录 `childrenOf(sessionId)`（目录条目缺 `parentId` 时不算有父）。两条路都定不出父会话的行不进树，**不回退成自环**（`useRouterChildSources.ts`）。
+  - 只保留在合并索引里的 id；非 Router 来源的子会话即使出现在目录里也不进树。
+  - 兄弟排序：按 `createdAt` 升序，再按 id（`createdAt` 只用于排序，不用于新子会话判定）。
   - visited 集防环；深度超过 `maxDepth` 不再展开（Router 实际上限 2 层，8 只是保险）。
   - 同一子会话出现在两个父会话下时，按确定性顺序取第一个。
-  - 子行的标题取 `ctx.sessions.list.byId[childId].displayTitle`（目录里的子会话由 `projectList` 并进清单，§2.7）；运行状态与官方行首状态点同源（`dsh-client-ui-session-status`）；取不到按「未运行」画。
+- 子行显示口径（N4/N5）：
+  - 主标题取会话标题；取不到回退角色名，再回退会话 id；
+  - 角色名作小标签；工作状态（`workLabel`）照记录原样显示；
+  - 运行状态点以会话清单里该子会话的运行状态（`sessions.byId[childId].running`）为准；清单取不到时按工作状态「进行中」显示（`childRowRunning`）。
+- 展开判定（N3）：见 §4.6——按父会话的成员集合变化判定新子会话，不用 `createdAt > baselineAt`。
+- 显示行：在官方 `deriveFlat` / `deriveGroups` 的结果之后，把每个顶层行换成「顶层行 +（展开时）它的子树」，按 `node.id`（会话 id，不是工作区 key）挂接。子行只作为渲染片段插在父行后面，拖拽、置顶、归档仍只认顶层 id 列表。搜索态不展开，搜索结果不显展开标记。
+- `WorkspaceBrowser.tsx` 的 `SessionTree` / `FlatList` 两处渲染点都接了子行；搜索态（`SearchResults`）保持官方平铺结果，不显展开标记。父行状态点（如「n 个子智能体运行中」）与展开箭头并存，父行既有指标不变。
 
-- 显示行：在官方 `deriveFlat` / `deriveGroups` 的结果之后，把每个顶层行换成「顶层行 +（展开时）它的子树」。子行只作为渲染片段插在父行后面，拖拽、置顶、归档仍只认顶层 id 列表。搜索态不展开。
-- `WorkspaceBrowser.tsx` 里三处 `treeBody` 渲染点（685 / 753 / 884）都要接。它们若没有共用的行映射函数，先抽一个共用函数再接，只搬代码、不改行为。
-
-### 4.6 展开状态机（v2 重写，v3 补基线时刻与手动收起保留）
+### 4.6 展开状态机（v2 重写，v3 补基线规则；实现定稿改为成员变化判定）
 
 `expansion-store.ts`，纯状态机，内存里，不持久化。
 
@@ -296,40 +306,42 @@ createTreeExpansionStore(): {
   toggle(id): void
   reconcile(input: {
     selectedSessionId?: string
-    childrenByParent: ReadonlyMap<string, readonly { id: string; createdAt: number }[]>  // createdAt 用于基线比较
+    childrenByParent: ReadonlyMap<string, readonly { id: string }[]>
     parentOf: ReadonlyMap<string, string>
   }): void
   subscribe(listener): () => void
 }
 ```
 
-内部状态：`expanded`（已展开的父会话集合）、`manualCollapse`（用户手动收起的父会话集合）、`knownChildren`（每个父会话上一次见过的子会话集合）、`baselineAt`（每个父会话的基线时刻，v3 新增）、`lastSelected`。
+内部状态：`expanded`（已展开的父会话集合）、`manualCollapse`（用户手动收起的父会话集合）、`knownChildren`（每个父会话的基线成员集合：第一次见到子会话时的成员集合）、`lastSelected`。
 
 规则（这是 Router 定的默认做法，用户可推翻）：
 
-- **R0 初始与基线时刻（v3 新增）**：`reconcile` 时，对每个当前有子会话、但之前没有基线（空 → 有子会话）的父会话，把「当前时刻」记为该父会话的 `baselineAt`（基线时刻），把当时在场的子会话集合记进 `knownChildren`；这些子会话都算基线，不算新增，不触发自动展开，全部收起——包括当前选中的会话已经有子会话的情况。之后只有 `createdAt > baselineAt` 的子会话才算「新增」（`createdAt` 取自数据源行，缺失时按当前时刻）。这样能区分「数据晚到」和「真的来了新子会话」：首帧 `childrenByParent` 为空（数据源还没取到数），数据到达时该父会话是第一次从空变成有子会话，当场记基线、不展开。随后按 R2 处理首次选中。
-- **R1 选中会话下面出现新子会话（自动展开 ①）**：`reconcile` 时，对每个已有基线的父会话算出「当前子会话集合减去 `knownChildren`」，再过滤出 `createdAt > baselineAt` 的作为真正新增；若这个父会话就是当前选中的会话且真正新增非空，把它加入 `expanded`，并从 `manualCollapse` 里删掉（之前手动收起过也展开，之后保持）。其它父会话出现新子会话不展开，也不清它的 `manualCollapse`。`knownChildren` 始终更新为当前集合（缩小的也照记，下次再出现按 `createdAt > baselineAt` 判断）。
-- **父会话变空（v3 改）**：子会话集合从非空变成空（含数据源撤回 `publish(null)`、插件重载、HMR 导致集合清空）时，只清 `knownChildren`、`expanded` 与 `baselineAt` 里该父会话的条目，**保留 `manualCollapse`**；数据重新到达时按「第一次从空变成有子会话」重记基线，不触发 R1，手动收起的状态不丢。状态仍有界：`manualCollapse` 按父会话 id 保留，仅在用户手动展开或 R1 命中时删除。
-- **R2 选中会话变化（自动展开 ②）**：选中的会话 id 变化时（含首次从无到有），若新选中的会话在 `parentOf` 里（它本身是 Router 子会话），沿 `parentOf` 向上收集祖先链；只要有祖先处于收起，且**这些收起的祖先都不在 `manualCollapse` 里**，就把它们全部加入 `expanded`，让选中行可见。只要有一个收起的祖先是用户手动收起的，什么都不动。选中变化**不修改** `manualCollapse`。
+- **R0 初始与成员基线（N3 定稿）**：`reconcile` 时，对每个当前有子会话、但之前没有基线的父会话，把当时在场的子会话集合记进 `knownChildren` 作为该父会话的**基线成员集合**；这些子会话都算基线，不算新增，不触发自动展开，全部收起——包括当前选中的会话已经有子会话的情况。之后**只有不在基线集合里的新成员**才算「新增」。判定用成员集合变化，不用 `createdAt`：dsh-router 的 `createdAt` 是分工记录的时间戳（记录补写/改写会变），不是子会话创建时间，不能拿来和基线时刻比较。这样能区分「数据晚到」和「真的来了新子会话」：首帧 `childrenByParent` 为空（数据源还没取到数），数据到达时该父会话是第一次从空变成有子会话，当场记基线、不展开。随后按 R2 处理首次选中。
+- **R1 选中会话下面出现新成员（自动展开 ①）**：`reconcile` 时，对每个已有基线的父会话算出「当前子会话集合减去基线集合」作为新增成员；若这个父会话就是当前选中的会话且新增非空，把它加入 `expanded`，并从 `manualCollapse` 里删掉（之前手动收起过也展开，之后保持）。其它父会话出现新成员不展开，也不清它的 `manualCollapse`。`knownChildren` 始终更新为当前集合（缩小的也照记，下次再出现按成员是否在基线集合里判断）。
+- **父会话变空（v3 改）**：子会话集合从非空变成空（含父会话从 `childrenByParent` 消失、空数组、数据源撤回 `publish(null)`、插件重载、HMR 导致集合清空）时，只清 `knownChildren` 与 `expanded` 里该父会话的条目，**保留 `manualCollapse`**；数据重新到达时按「第一次从空变成有子会话」重记基线，不触发 R1，手动收起的状态不丢。状态仍有界：`manualCollapse` 按父会话 id 保留，仅在用户手动展开或 R1 命中时删除。
+- **R2 选中会话变化（自动展开 ②）**：**只在选中的会话 id 变化时执行**（含首次从无到有；同一选中下不重跑）。若新选中的会话在 `parentOf` 里（它本身是 Router 子会话），沿 `parentOf` 向上收集祖先链；只有当祖先链里存在收起的祖先、且**这些收起的祖先都不在 `manualCollapse` 里**时，才把收起的祖先全部加入 `expanded`，让选中行可见。**只要有一个收起的祖先是用户手动收起的，整条链什么都不动**（其它未手动收起的祖先也不打开）。选中变化**不修改** `manualCollapse`。
 - **R3 手动**：点箭头调 `toggle`。收起时从 `expanded` 删除并加入 `manualCollapse`；展开时加入 `expanded` 并从 `manualCollapse` 删除。手动收起保持到用户自己再展开，或该父会话下出现新子会话（R1 只在它是选中会话时触发；非选中父会话下的新子会话既不清手动标记、也不展开它）。
-- 补充：R1 只作用于选中会话自己，不重新打开被手动收起的祖先；R2 只在选中行真的看不见时才动手，祖先链已全部展开时无操作。
+- 补充：R1 只作用于选中会话自己，不重新打开被手动收起的祖先；R2 只在选中变化时动手，祖先链已全部展开时无操作。
 
 对应测试点：
 
 | 用例 | 期望 |
 | --- | --- |
-| 首帧：选中会话已有 3 个子会话 | 全部收起（R0：记基线，不算新增） |
-| 首帧无数据、数据晚到（选中会话下 3 个子会话） | 不展开（R0：第一次从空变成有子会话，记基线） |
-| 数据晚到之后又来新子会话（父会话是选中会话） | 展开（R1：`createdAt > baselineAt`） |
+| 首帧：选中会话已有 3 个子会话 | 全部收起（R0：记成员基线，不算新增） |
+| 首帧无数据、数据晚到（选中会话下 3 个子会话） | 不展开（R0：第一次从空变成有子会话，记成员基线） |
+| 数据晚到之后又来新成员（父会话是选中会话） | 展开（R1：成员集合变化，不看 `createdAt`） |
 | 数据源撤回再重推（父会话曾被手动收起） | 手动收起保持，不展开（变空时保留 `manualCollapse`，重推记新基线） |
 | 首帧：选中的是一个第二层子会话，祖先是根 | 根展开，第一层父展开，选中行可见（R2） |
-| 选中会话派生出第 1 个子会话 | 展开并保持（R1） |
+| 选中会话派生出第 1 个子会话 | 先记基线不展开；再来新成员展开并保持（R1） |
 | 选中会话此前手动收起，之后派生新子会话 | 展开，手动标记清掉（R1） |
 | 非选中父会话派生新子会话 | 不展开，也不清它的手动收起标记（R1） |
 | 手动收起 S，点一下别的会话再点回 S | S 仍收起（R2/R3 不清手动标记） |
 | 手动收起祖先 G，之后选中 G 下面的子会话 | G 仍收起（R2 尊重手动标记） |
+| 一个收起祖先是手动收起、另一个收起祖先不是 | 整条祖先链都不动（R2 设计口径） |
+| 同一选中下祖先因数据撤回被清掉 | R2 不重跑，祖先保持收起（只在选中变化时执行） |
 | 非手动收起的祖先 G 处于收起（如初始状态），选中 G 下面的子会话 | G 展开（R2） |
-| 父会话的子会话全部消失再出现 | 消失时清 `knownChildren` / `expanded` / `baselineAt`、保留 `manualCollapse`；再出现记新基线，不自动展开 |
+| 父会话的子会话全部消失再出现（含父会话从 map 消失/空数组） | 消失时清 `knownChildren` / `expanded`、保留 `manualCollapse`；再出现记新基线，不自动展开 |
 
 ### 4.7 子行（v2 改主标题）
 
@@ -405,19 +417,21 @@ createTreeExpansionStore(): {
 
 ## 8. 验证与测试计划
 
-threadharbor：
+threadharbor（实现已按下列测试文件落地）：
 
-| 测试 | 覆盖 |
+| 测试（文件） | 覆盖 |
 | --- | --- |
-| `router-children` 单测 | 父会话优先取契约里的 `parentSessionId`；缺省时回退目录；非 Router 子会话过滤；多层嵌套与缩进深度；防环；深度封顶；兄弟排序；父会话解析不到时不画 |
-| `expansion-store` 单测 | §4.6 的全部用例，含 v3 三个场景：首帧无数据、数据晚到 → 不展开；数据晚到之后又来新子会话 → 展开；数据源撤回再重推 → 手动收起保持 |
-| `sources` 单测 | 多来源合并与去重；撤回；没有来源时索引为空 |
-| 视图 store 单测 | 独立持久化键；首次从官方键取种子 |
-| 动作转发单测（C2、C5） | `placeForkOrder`、`pinSessionOrder`、`setArchivedFilter` 的转发：复制件 store 与原函数各收到一次同样的实参；还原后不再转发；重复安装不重复包；归档过滤双向同步：官方写一次复制件同步、复制件菜单「隐藏已归档」与离开「只看已归档」各写一次官方原始函数且不递归 |
-| 按键适配单测（C3） | 桌面桥适配：只处理 `keyboard` 种类与匹配的 `revision`，忽略 `repeat`，卸载取消订阅；网页适配：冒泡监听只处理匹配 catalog 有效按键的事件，捕获记录器不拦截、已被本地控件处理过时不触发；改键后按新键触发；网页默认键带 ⌥；输入框焦点下触发；非侧栏弹层打开时不触发；**一次按键只触发一次搜索请求**；`workspace.add` 无目录流程或目录忙时不打开 |
-| 工作区菜单单测（C4） | 代理贡献对官方解析的视图逐项照搬；`rename` / `delete` 两项写入复制件请求；其它项调用原解析的 `select`；**重命名、删除各只出现一项**；`open-in-app.workspace` 经代理仍可执行 |
-| 浏览器渲染测试（按仓内现有形态） | 有 Router 子会话才出箭头；点子行调 `open`；子行主标题是会话标题、旁边有角色名小标签与工作状态；五个官方子槽都能画出来；没有来源时与官方平铺一致；归档过滤三态与「显示已归档」 |
-| 注册与钩子测试 | 新孔声明带 `inject: SIDEBAR_SECTION_INJECT`；外壳渲染新孔时传了 `hookContext`；不传 `hookContext` 时槽位核心抛 `SlotAssemblyError`（负例）；窄轨不渲染列表、嵌入与手机布局的渲染级测试不回归 |
+| `router-children` 单测（`tests-client/session-tree-derivation.spec.ts`） | 父会话优先取契约里的 `parentSessionId`；缺省时回退目录；非 Router 子会话过滤；多层嵌套与缩进深度；防环；深度封顶；兄弟排序；父会话解析不到时不画 |
+| `expansion-store` 单测（`session-tree-expansion.spec.ts`） | §4.6 的全部用例（成员变化口径）：首帧无数据、数据晚到 → 不展开；晚到后出现新成员 → 展开；数据源撤回再重推 → 手动收起保持；R2 仅选中变化执行、有手动收起祖先时整链不动 |
+| `sources` / 数据源推导单测（`session-tree-parent-row.spec.ts`） | 数据源缺席（null/空数组）→ 空索引整树平铺；有行时按父子链接进树；目录回退只用真实 `parentId`、不回退成自环；运行点口径（清单优先、缺省按「进行中」）；工作状态原样透传；标题回退角色名再回退 id |
+| 视图 store 单测（`session-tree-view-store.spec.ts`） | 独立持久化键；首次从官方键取种子；pin/fork 排序动作 |
+| 动作转发单测（C2、C5，`session-tree-archived-sync.spec.ts`） | `placeForkOrder`、`pinSessionOrder` 的转发：复制件 store 与原函数各收到一次同样的实参；重复安装不重复包；归档过滤双向同步：**真实官方 store 实例的内存态联动**（复制件写 → 官方内存/持久化同步、官方写 → 复制件内存同步、每次写入各调一次底层写入器不递归）；持久化键回退路径保留官方其它字段、不凭空造键 |
+| 按键适配单测（C3，`session-tree-shortcuts.spec.ts`） | 桌面桥：只处理 `keyboard` 种类、核对当前配置 `revision`、忽略 `repeat`/composing、卸载取消订阅、Linux 桌面不订阅桥；网页：真实 `keydown` 派发，官方监听先 `preventDefault` 时仍执行一次，本地控件已处理时不执行，`repeat` 忽略，catalog 冲突/issue 不匹配，改键（⌥ 组合）生效，非侧栏弹层不触发，一次按键只触发一次 |
+| 工作区菜单单测（C4，`session-tree-workspace-menu.spec.ts`） | 自有种类贡献 `rename` / `delete`（门控、danger、separatorBefore、id 沿用）；门关时不贡献；官方种类上不新增注册、不重复 |
+| 浏览器挂载测试（`session-tree-browser.spec.tsx`） | 挂载真实 `WorkspaceBrowser` + 真实形状 workspaces/sessions：数据源孔收到 `{ sourceId, publish }`；父行出现展开标记、默认收起；展开后子行渲染（标题/角色标签/工作状态/运行点/缩进）；点击子行调用 `open(childId)`；父行「n 个子智能体运行中」不变；数据源缺席整树平铺；搜索结果不显展开标记、不渲染子行；窄轨不渲染行 |
+| 布局门禁测试（`session-tree-layout.spec.tsx`） | 窄轨折叠时不渲染 `threadharbor.sidebar.sessionTree` 孔（父行/子行不挂载）；看远端（嵌入远端页面）时不渲染会话树孔 |
+| 子行/父行组件测试（`session-tree-child-row.spec.ts`、`session-tree-row.spec.tsx`） | 子行标题回退角色名→id、角色标签、工作状态、缩进、点击打开、选中高亮、中英双语；父行有子会话才出箭头、展开态切换、无子会话不画箭头 |
+| 注册与钩子测试（`sidebar-fork.spec.ts`、`session-tree-overlay.spec.ts`） | 新孔声明带 `inject: SIDEBAR_SECTION_INJECT`；外壳渲染新孔时传 `hookContext`；复制件 overlay 条目 id 不与官方相撞；行提示条渲染到 `threadharbor.sessionTree.toast` |
 
 dsh-router：
 
