@@ -4,17 +4,21 @@
  * fork-order forwarding via wrapViewOrderForward, workspace menu rename/delete
  * routed to copy-owned dialogs, ⌘K/⌘O shortcut compensation, row action toast
  * on threadharbor.sessionTree.toast slot, archived-filter bidirectional mirror
- * to official key. Unrelated parts stay official-original.
+ * to official key, Router subagent tree nesting (source rows merged into a
+ * parent → children index; child rows render under their parent session rows,
+ * keyed by the parent session id, default collapsed, click opens the child).
+ * Unrelated parts stay official-original.
  *
  * The workspace/session browsing region filling the sidebar shell's
- * `sidebar.workspaces` hole: section header (title + view options + add
- * workspace), search, the grouped tree or flat list, and the workspace
- * dialogs. Wide state renders the full browser; rail state renders the two
- * region icons (search / add workspace) as 36px controls on the shell's shared
- * rail entry path, each requesting expansion through the owner share. Adding
- * is the header button's one action, so it raises the directory flow with no
- * menu in between; the flow and its error dialog live in WorkspacePicker
- * (same package — direct composition, no slot between them). A Session row's
+ * `threadharbor.sidebar.sessionTree` hole: section header (title + view
+ * options + add workspace), search, the grouped tree or flat list, and the
+ * workspace dialogs. Wide state renders the full browser; rail state renders
+ * the two region icons (search / add workspace) as 36px controls on the
+ * shell's shared rail entry path, each requesting expansion through the
+ * owner share. Adding is the header button's one action, so it raises the
+ * directory flow with no menu in between; the flow and its error dialog
+ * live in WorkspacePicker (same package — direct composition, no slot
+ * between them). A Session row's
  * "..." menu and hover buttons are the `sidebar.workspaces.session.menu.item`
  * and `sidebar.workspaces.session.row.action` lists rendered through this
  * entry's `renderSlot`; the actions in them, this package's own included,
@@ -22,7 +26,7 @@
  * action callbacks and hosts no action surface.
  */
 import {
-  type ComponentProps, type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState,
+  type ComponentProps, type CSSProperties, type ReactNode, Fragment, useCallback, useEffect, useMemo, useRef, useState,
 } from 'react'
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
@@ -53,7 +57,7 @@ import { WorkspacePickFlow } from './WorkspacePicker.tsx'
 import { createTreeExpansionStore, type ChildEntry } from './expansion-store.ts'
 import { useRouterChildIndex, type RouterChildIndex } from './useRouterChildSources.ts'
 import type { RouterChildNode } from './router-children.ts'
-import { createSessionTreeSourcesStore, type SessionTreeSourceRow } from '../sources.ts'
+import { SESSION_TREE_SOURCE_ID, type SessionTreeSourceRow } from '../sources.ts'
 import css from './WorkspaceBrowser.module.css'
 
 /**
@@ -281,18 +285,25 @@ function workspaceGroupHalf(e: { clientY: number; currentTarget: HTMLElement }):
   return e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
 }
 
+// `sourcesBridge` / `routerChildEntries` / `expansionStore` / `childTitle` /
+// `shortcuts` are browser-local handles declared in the inline shape below (not
+// Pick-ed from WorkspaceBrowserProps, whose `shortcuts` is a HostObservable).
 type SessionTreeProps = Pick<
   WorkspaceBrowserProps,
   'useSessionStatus' | 'startSession' | 'open' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'
   | 'insertWorkspaceBefore' | 't' | 'usePanelInfo'
   | 'useSessionAccess' | 'useWorkspaceAccess'
+  | 'renderSlot'
 > & PropsRenderSlots<
   | 'sidebar.workspaces.session.row.action'
   | 'sidebar.session.row.trailing'
   | 'sidebar.session.row.leading'
   | 'sidebar.session.row.hover'
+  | 'threadharbor.sessionTree.sources'
 > & {
   shortcuts: readonly import('@deepseek-ai/dsh-client-shortcuts/client').ShortcutCatalogEntry[]
+  /** The merged Router-subagent snapshot store (registration-layer singleton). */
+  sourcesBridge: ReturnType<typeof import('../sources.ts').createSessionTreeSourcesStore>
   /** Always-mounted Session list snapshot. */
   list: SessionListState
   /** Host account home for POSIX hover-path abbreviation. */
@@ -356,13 +367,14 @@ function withinGroupOf(parents: ReadonlyMap<string, WorkspaceId | undefined>, ke
 }
 
 /** One project row of the tree, bound to the group it expands and creates Sessions in. */
-function GroupProjectRow({ group, parents, dropWatermarks, setGroupExpanded, startSession, ...rest }:
+function GroupProjectRow({ group, parents, dropWatermarks, setGroupExpanded, startSession, newShortcut, ...rest }:
 Omit<ComponentProps<typeof ProjectRowItem>, 'group' | 'onToggle' | 'onCreate'> & {
   readonly group: GroupNode
   readonly parents: ReadonlyMap<string, WorkspaceId | undefined>
   readonly dropWatermarks: (drop: (key: string) => boolean) => void
   readonly setGroupExpanded: (key: string, expanded: boolean) => void
   readonly startSession: (workspaceId: WorkspaceId) => void
+  readonly newShortcut?: import('@deepseek-ai/dsh-client-shortcuts/client').ShortcutCatalogEntry | undefined
 }) {
   const toggle = useCallback((): void => {
     if (group.expanded) dropWatermarks(key => withinGroupOf(parents, key, group.key))
@@ -384,27 +396,15 @@ function SessionTree({
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
-  setSessionOrder, home, t,
-  revealSessionId, onSessionRevealed, shortcuts,
+  setSessionOrder, home, t, shortcuts,
+  revealSessionId, onSessionRevealed, sourcesBridge,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
   const current = panelActive
     ? undefined
     : currentRowSessionId(list)
-  // Router-subagent tree: merge the data-source rows into a parent → children
-  // index and drive each parent's expand/collapse through the state machine
-  // (design §4.5–§4.7). With no producer registered the index is empty and the
-  // browser renders the flat official list unchanged.
-  const [sourceRows, setSourceRows] = useState<readonly SessionTreeSourceRow[] | null>(null)
-  useEffect(() => {
-    const merged = createSessionTreeSourcesStore()
-    setSourceRows(merged.rows)
-    return merged.subscribe(() => { setSourceRows(merged.rows) })
-  }, [])
-  // The merged snapshot store lives in the registration closure (register.ts);
-  // the browser only reads it through the per-entry `publish` face each
-  // data-source entry receives when the hole is rendered.
+  const sourceRows = sourcesBridge.rows
   const routerChildIndex = useRouterChildIndex(list, sourceRows)
   const [expansionStore] = useState(createTreeExpansionStore)
   const routerChildrenByParent = routerChildIndex.childrenByParent
@@ -596,10 +596,7 @@ function SessionTree({
     const sessions = visible.rows
     for (const node of sessions) rowKeys.push(`session:${node.id}`)
     if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${group.key}`)
-    // Router-subagent children nest under their parent session row. The
-    // parent row's own expand marker (chevron slot) toggles the block; a
-    // child session id is never itself a tree parent in this design.
-    const parentChildEntries = routerChildEntries.get(group.key) ?? []
+
     const parentExpanded = expansionStore.isExpanded(group.key)
     const workspaceMarker = workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
       ? workspaceDrag.over.half
@@ -720,9 +717,16 @@ function SessionTree({
               sessionDropCommitted.current = false
             },
           }
+          // Router-subagent children nest under their parent SESSION row,
+          // keyed by the session id `node.id` (a child session id is never
+          // itself a tree parent in this design). The chevron slot toggles
+          // the block; FlatList has the same wiring keyed off `row.id`.
+          const childEntries = routerChildEntries.get(node.id) ?? []
+          const hasChildren = childEntries.length > 0
+          const childExpanded = hasChildren && expansionStore.isExpanded(node.id)
           return (
+            <Fragment key={node.id}>
             <SessionNodeItem
-              key={node.id}
               node={node}
               currentId={current}
               now={now}
@@ -736,31 +740,34 @@ function SessionTree({
               home={home}
               useSessionAccess={useSessionAccess}
               t={t}
-              onToggleExpand={parentChildEntries.length > 0 && node.id === group.key
-                ? () => { expansionStore.toggle(group.key) }
-                : undefined}
-              expanded={parentExpanded && node.id === group.key}
+              onToggleExpand={hasChildren ? () => { expansionStore.toggle(node.id) } : undefined}
+              expanded={childExpanded}
             />
+            {childExpanded && (
+              <div role="group">
+                {childEntries.map((child) => (
+                <RouterChildRow
+                  key={`router-child:${child.childSessionId}`}
+                  child={{
+                    childSessionId: child.childSessionId,
+                    running: child.running,
+                    title: childTitle(child.childSessionId),
+                    createdAt: child.createdAt,
+                    ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
+                    ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
+                  }}
+                  currentId={current ?? undefined}
+                  now={now}
+                  onOpen={(id) => open(id as SessionId)}
+                  depth={depth + 1}
+                  t={t}
+                />
+                ))}
+              </div>
+            )}
+            </Fragment>
           )
         })}
-        {parentExpanded && parentChildEntries.map((child) => (
-          <RouterChildRow
-            key={`router-child:${child.childSessionId}`}
-            child={{
-              childSessionId: child.childSessionId,
-              running: child.running,
-              title: childTitle(child.childSessionId),
-              createdAt: child.createdAt,
-              ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
-              ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
-            }}
-            currentId={current ?? undefined}
-            now={now}
-            onOpen={(id) => open(id as SessionId)}
-            depth={depth + 1}
-            t={t}
-          />
-        ))}
         {collapsed.hiddenCount > 0 && (
           <button
             type="button"
@@ -814,6 +821,7 @@ function FlatList({
   list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t,
+  sourcesBridge,
 }: Pick<
   SessionTreeProps,
   | 'useSessionStatus'
@@ -832,10 +840,9 @@ function FlatList({
   | 'onLeaveArchivedOnly'
   | 'home'
   | 't'
-> & {
-  list: SessionListState
-  sessionIds: readonly SessionId[]
-}) {
+  | 'list'
+  | 'sourcesBridge'
+> & { sessionIds: readonly SessionId[] }) {
   const revealSession = useCallback((node: SessionNode): void => { onSessionRevealed(node.id) }, [onSessionRevealed])
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
@@ -843,6 +850,16 @@ function FlatList({
     () => deriveFlat(list, sessionIds, rowState, statuses),
     [list, sessionIds, rowState, statuses],
   )
+  // Flat mode nests Router subagents the same way grouped mode does, keyed by
+  // the parent SESSION id. Derived from the registration-layer singleton.
+  const sourceRows = sourcesBridge.rows
+  const routerChildIndex = useRouterChildIndex(list, sourceRows)
+  const routerChildEntries = routerChildIndex.childrenByParent
+  const [expansionStore] = useState(createTreeExpansionStore)
+  const childTitle = useCallback((childSessionId: string): string => {
+    const node: SessionSummary | undefined = list.byId[childSessionId as SessionId]
+    return node?.title ?? (node?.blank ? t('session.new') : t('session.untitled'))
+  }, [list, t])
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
@@ -863,7 +880,14 @@ function FlatList({
         className={clsx(css.list, css.flatList)}
         role="tree"
         label={t('section.sessions')}
-        rowKeys={rows.length === 0 ? ['empty'] : rows.map(row => `session:${row.id}`)}
+        rowKeys={rows.length === 0 ? ['empty'] : rows.flatMap(row => {
+          const kids = routerChildEntries.get(row.id) ?? []
+          const keys = [`session:${row.id}`]
+          if (kids.length > 0 && expansionStore.isExpanded(row.id)) {
+            for (const child of kids) keys.push(`router-child:${child.childSessionId}`)
+          }
+          return keys
+        })}
         ready={list.phase === 'ready' && workspaceReady && drag === null}
         resetKey={animationResetKey}
       >
@@ -874,9 +898,14 @@ function FlatList({
           const active = drag !== null && drag.pinned === node.pinned
           const normalizeHalf = (half: 'before' | 'after'): 'before' | 'after' =>
             node.blank ? 'after' : half
+          // Flat mode nests Router subagents the same way grouped mode does,
+          // keyed by the parent SESSION id.
+          const childEntries = routerChildEntries.get(node.id) ?? []
+          const hasChildren = childEntries.length > 0
+          const childExpanded = hasChildren && expansionStore.isExpanded(node.id)
           return (
+            <Fragment key={node.id}>
             <SessionNodeItem
-              key={node.id}
               node={node}
               currentId={currentId}
               now={now}
@@ -910,7 +939,32 @@ function FlatList({
               }}
               home={home}
               t={t}
+              onToggleExpand={hasChildren ? () => { expansionStore.toggle(node.id) } : undefined}
+              expanded={childExpanded}
             />
+            {childExpanded && (
+              <div role="group">
+                {childEntries.map((child) => (
+                <RouterChildRow
+                  key={`router-child:${child.childSessionId}`}
+                  child={{
+                    childSessionId: child.childSessionId,
+                    running: child.running,
+                    title: childTitle(child.childSessionId),
+                    createdAt: child.createdAt,
+                    ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
+                    ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
+                  }}
+                  currentId={currentId ?? undefined}
+                  now={now}
+                  onOpen={(id) => open(id as SessionId)}
+                  depth={0}
+                  t={t}
+                />
+                ))}
+              </div>
+            )}
+            </Fragment>
           )
         })}
       </AnimatedRows>
@@ -1069,6 +1123,7 @@ export function WorkspaceBrowser({
   closeAddWorkspace,
   setDirectoryBusy,
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
+  sourcesBridge,
   t,
 }: WorkspaceBrowserProps) {
   const home = useHostInfo(info => info.home)
@@ -1078,6 +1133,37 @@ export function WorkspaceBrowser({
   const shortcutState = useWorkspaceShortcuts(state => state)
   // Ordering remains live while the rail or search replaces the list body.
   const list = useSessions(state => state)
+  // Router-subagent tree: the registration layer renders the
+  // `threadharbor.sessionTree.sources` hole and hands each registered source
+  // entry (e.g. dsh-router) the `{ sourceId, publish }` face; `publish` writes
+  // into the registration layer's merged snapshot store (`sourcesBridge`, the
+  // same singleton the browser's publish writes into) and the rows arrive here
+  // through `sourcesBridge.rows`. The browser reconciles the tree from that
+  // snapshot (design §4.5–§4.7). With no producer registered the snapshot
+  // stays null and the browser renders the flat official list unchanged.
+  //
+  // Data-source hole (design §4.5): render one occurrence per registered
+  // entry so each entry mounts, receives the shared `{ sourceId, publish }`
+  // face, and calls `publish(rows)` with the rows it fetched — writing into
+  // this registration-layer singleton (`sourcesBridge`) the browser reads via
+  // `sourceRows` above. With no producer registered the hole renders nothing
+  // and the snapshot stays null: the flat official list, the degraded path.
+  // The occurrence key is the entry id (not the rows): a list occurrence
+  // renders once per registered entry, so keying by `sourceId` keeps the
+  // entry stable across row changes and remounts only when the producer set
+  // changes.
+  // The data-source hole hands each registered producer this `publish` face;
+  // it writes into the registration-layer singleton (`sourcesBridge`) the
+  // browser reads via `sourcesBridge.rows` to reconcile the tree.
+  const publishSourceRows = useCallback(
+    (rows: import('../sources.ts').SessionTreeSourceRow[] | null) => { sourcesBridge.publish(rows) },
+    [sourcesBridge],
+  )
+  const renderSessionTreeSources = useCallback(() => (
+    <Fragment key="session-tree-sources">
+      {renderSlot('threadharbor.sessionTree.sources', { sourceId: SESSION_TREE_SOURCE_ID, publish: publishSourceRows })}
+    </Fragment>
+  ), [renderSlot, publishSourceRows])
   const storedWorkspaces = useWorkspaces(state => state.items)
   // The resolved name, not `t`, is the memo dependency: the bound seat keeps
   // its identity across a language switch.
@@ -1371,6 +1457,7 @@ export function WorkspaceBrowser({
     (owner: DirectoryFlowOwnerProps) => renderSlot('sidebar.workspaces.directoryFlow', owner),
     [renderSlot],
   )
+
   const pickWorkspace = useCallback((workspaceId: WorkspaceId): void => {
     closeAddWorkspace()
     startSession(workspaceId, { clearPreviousDraft: false })
@@ -1510,6 +1597,10 @@ export function WorkspaceBrowser({
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
       <div ref={wide ? bindScrollerRef : undefined} className={css.listArea} data-sidebar-list-area="">
+        {/* Data source hole (invisible): renders each registered source entry
+            component which receives the { sourceId, publish } inject face and
+            bridges rows into the merged store. */}
+        {renderSessionTreeSources()}
         {wide && (normalizedQuery !== ''
           ? (
             <SearchResults
@@ -1550,6 +1641,7 @@ export function WorkspaceBrowser({
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
                 t={t}
+                sourcesBridge={sourcesBridge}
               />
             )
             : (
@@ -1581,6 +1673,7 @@ export function WorkspaceBrowser({
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
                 t={t}
+                sourcesBridge={sourcesBridge}
               />
             ))}
       </div>

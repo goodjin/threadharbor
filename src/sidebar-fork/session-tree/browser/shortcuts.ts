@@ -111,15 +111,19 @@ function gestureMatches(gesture: EffectiveGesture, other: {
 function focusRegion(event: KeyboardEvent): 'terminal' | 'editable' | 'page' {
   // Walk composedPath / shadowRoot the way the host does so a focused element inside
   // a shadow tree still classifies correctly.
-  let node: Element | null = event.target instanceof Element ? event.target : null
-  const active = document.activeElement
-  const probe = node ?? active
+  let probe: Element | null = event.target instanceof Element ? event.target : null
+  if (probe === null) {
+    const active = document.activeElement
+    probe = active instanceof Element ? active : null
+  }
   while (probe !== null) {
     if (probe.classList?.contains('xterm')) return 'terminal'
-    node = probe.parentElement ?? (probe.shadowRoot?.host as Element | null) ?? null
+    const parent = probe.parentElement
+    probe = parent ?? (probe.shadowRoot?.host as Node as Element | null) ?? null
   }
-  const focus = probe ?? active
-  if (focus instanceof HTMLElement) {
+  const active = document.activeElement
+  const focus = active instanceof HTMLElement ? active : null
+  if (focus !== null) {
     const tag = focus.tagName
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
       || focus.isContentEditable) return 'editable'
@@ -162,6 +166,18 @@ interface KeyGesture {
 }
 
 /**
+ * One capture-phase note per keydown: whether any local (target-phase) handler
+ * had already called `preventDefault` by the time the event reached the window
+ * in the capture phase (design N1). The bubbling-phase listener reads ONLY this
+ * flag — never the bubbling-time `defaultPrevented` — because the official
+ * shortcut registry also runs in the bubbling phase and pre-empts before us.
+ */
+interface CaptureNote {
+  /** A local handler consumed the event before it could reach the registry. */
+  readonly consumed: boolean
+}
+
+/**
  * Install the ⌘K (session search) / ⌘O (add workspace) compensation the fork needs
  * because the official list no longer renders and its private counter-pokes go unread.
  *
@@ -201,16 +217,33 @@ export function installWorkspaceShortcutKeys(handlers: WorkspaceShortcutKeyHandl
     if (!handlers.hasDirectoryFlow() || handlers.directoryBusy()) return
     handlers.add()
   }
+  // Same gate the registry applies before dispatching: a row with an issue or a
+  // conflict, or a composing / repeat event, is never actionable.
+  const actionable = (repeat: boolean, composing: boolean): boolean => {
+    if (repeat || composing) return false
+    return gestureFor('session.search') !== null || gestureFor('workspace.add') !== null
+  }
 
   if (runtime === 'desktop' && bridge !== undefined) {
+    // The desktop bridge also carries `menu` / `webview` / `iframe` messages
+    // (native keyboard + UI plumbing); only `keyboard` reaches us, and each
+    // message carries a `revision` so a stale replay after re-subscribe is
+    // dropped. Subscribing again yields a fresh unsubscribe.
+    let lastRevision: string | undefined
     const off = bridge.subscribe((message: unknown) => {
-      const msg = message as Partial<KeyGesture> & { kind?: string; repeat?: boolean }
+      const msg = message as Partial<KeyGesture> & {
+        kind?: string; repeat?: boolean; revision?: string; composing?: boolean
+      }
       if (msg.kind !== 'keyboard' || typeof msg.code !== 'string') return
-      if (msg.repeat) return
+      if (msg.revision !== undefined) {
+        if (msg.revision === lastRevision) return
+        lastRevision = msg.revision
+      }
       const gesture: KeyGesture = {
         code: msg.code, control: msg.control === true, alt: msg.alt === true,
         shift: msg.shift === true, meta: msg.meta === true,
       }
+      if (!actionable(msg.repeat === true, msg.composing === true)) return
       const search = gestureFor('session.search')
       if (search !== null && gestureMatches(search, gesture)) { run('search'); return }
       const add = gestureFor('workspace.add')
@@ -220,8 +253,18 @@ export function installWorkspaceShortcutKeys(handlers: WorkspaceShortcutKeyHandl
   }
 
   if (typeof window === 'undefined') return () => { }
+  // Capture-phase recorder (design N1): the official registry runs in the
+  // bubbling phase and preventDefaults before us, so the bubbling-time
+  // `defaultPrevented` is useless. Record at capture (before any target
+  // handler) whether the event was already consumed, then decide in the
+  // bubbling phase from that record only.
+  let captureConsumed = false
+  const onCapture = (event: KeyboardEvent): void => {
+    captureConsumed = event.defaultPrevented
+  }
   const onKey = (event: KeyboardEvent): void => {
-    if (event.repeat || event.defaultPrevented || event.isComposing) return
+    if (event.repeat || event.isComposing) return
+    if (captureConsumed) return
     if (focusRegion(event) === 'terminal') return
     const modal = topModal()
     if (modal !== null && (modal as HTMLElement).dataset.shortcutModal !== 'sidebar') return
@@ -235,6 +278,10 @@ export function installWorkspaceShortcutKeys(handlers: WorkspaceShortcutKeyHandl
     if (add !== null && gestureMatches(add, gesture)) { event.preventDefault(); run('add') }
   }
   // Bubbling phase, same as the registry: never pre-empts other shortcuts.
+  window.addEventListener('keydown', onCapture, true)
   window.addEventListener('keydown', onKey)
-  return () => { window.removeEventListener('keydown', onKey) }
+  return () => {
+    window.removeEventListener('keydown', onCapture, true)
+    window.removeEventListener('keydown', onKey)
+  }
 }

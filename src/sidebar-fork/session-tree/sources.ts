@@ -26,8 +26,11 @@
 export interface SessionTreeSourceRow {
   /** Child session id (Router worker session or any nested child). */
   childSessionId: string
-  /** Parent session id the child nests under; always present. */
-  parentSessionId: string
+  /** Parent session id the child nests under. Optional: when absent the
+   * derivation falls back to the session directory's parent, and a child
+   * whose parent resolves to neither is not drawn (Router's dispatch always
+   * knows it and supplies it; the host aggregator may omit it). */
+  parentSessionId?: string
   /** Role display name for the small role tag beside the child title. */
   roleName?: string
   /** Coarse work state shown on the row (e.g. running / idle / done). */

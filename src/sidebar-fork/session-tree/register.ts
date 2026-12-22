@@ -18,8 +18,15 @@
  * (it is part of the `dsh-web-app` bundle, not disabled by the fork), so
  * the apply-layer contributions it owns — the Session menu, the workspace
  * context-menu actions, the row-leading/hover/trailing slot occupants, the
- * archive/pin row-action buttons, and the shell-overlay rename/archive/toast
- * surfaces — keep working unchanged and MUST NOT be re-registered here.
+ * archive/pin row-action buttons — keep working unchanged and MUST NOT be
+ * re-registered here. The shell-overlay rename/archive surfaces likewise
+ * stay in charge of the official (unloaded) list. The row-action toast is
+ * the one exception: the fork dispatches its own copy notices through its
+ * own overlay entry (`threadharbor.row-toast`) rendering the copied
+ * RowActionToast, because the fork never renders the official keyed toast
+ * hole (`workspace.toast`) and the official overlay entry's keyed renderer
+ * would never mount. The two overlay entries carry distinct ids, so both
+ * can register side by side.
  *
  * Local changes relative to the official `apply` (@deepseek-ai/dsh-client-ui-workspace
  * 0.3.0-rc.2 src/client/index.ts):
@@ -53,13 +60,16 @@ import { UiWorkspaceService } from './browser/navigation.ts'
 import { createWorkspaceViewStore } from './browser/stores.ts'
 import type { WorkspaceViewStoreActions } from './browser/stores.ts'
 import { WorkspaceBrowser } from './browser/WorkspaceBrowser.tsx'
+import { RowActionToast } from './browser/RowActionToast.tsx'
 import { registerToasts } from './browser/toast/register.ts'
 import { SessionRenameDialog } from './browser/RenameSession.tsx'
 import { SessionArchiveConfirmDialog } from './browser/session-actions/ArchiveSession.tsx'
-import {
-  createSessionTreeSourcesStore, SESSION_TREE_SOURCE_ID,
-  type SessionTreeSourceEntry, type SessionTreeSourceRow,
-} from './sources.ts'
+// The data-source hole (threadharbor.sessionTree.sources) is declared as a
+// child of the browser registration below; producers register entries into
+// it and the browser renders the hole with the { sourceId, publish } face.
+// The merged store lives here in the registration layer and is injected into
+// the browser as the `sourceRows` prop.
+import { createSessionTreeSourcesStore, SESSION_TREE_SOURCE_ID } from './sources.ts'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId, WorkspaceArchiveError, SessionActivity } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -156,15 +166,16 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   const workspaces = ctx.get('workspaces') as IWorkspaces
 
   // ---- Data source hole: a merged snapshot store producers publish into. ----
-  // registerFactory's second argument is a component (the factory renders a
-  // component per occurrence through renderFactorySlot), not the entry shape;
-  // the entry itself is the inject face producers receive. The merged store
-  // lives in this closure and is handed to every registered entry.
-  const sources = createSessionTreeSourcesStore()
-  ctx.slots.inject(SESSION_TREE_SOURCES_SLOT, () => ctx.slots.registerFactory(
-    { name: SESSION_TREE_SOURCES_SLOT, scope: 'root' },
-    function SessionTreeSourcesEntry() { return null },
-  ))
+  // The hole (`threadharbor.sessionTree.sources`) is declared as a `list` child
+  // of the browser registration below. Producers (e.g. dsh-router) register a
+  // component into it; the browser renders the hole with `renderSlot(name,
+  // { sourceId, publish })`, and the slot core hands that object to each
+  // registered entry as props. The entry calls `publish(rows)` to write into
+  // this shared merged store, and the browser receives the same store as an
+  // injected `sourceRows` prop to reconcile the tree. One store instance lives
+  // for the whole apply() so the registration layer's publish face and the
+  // browser's subscription stay connected.
+  const sourcesBridge = createSessionTreeSourcesStore()
 
   // ---- View state under this fork's own key, seeded once from the official. ----
   seedPersistedKeyFromOfficial()
@@ -326,6 +337,19 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     yield ctx.slots.register({
       name: 'shell.overlay', id: 'threadharbor.session-archive', locale: NS, inject: archiveConfirmInjected,
     }, SessionArchiveConfirmDialog)
+    // The row-action notices (copy-owned; the official overlay's keyed toast
+    // hole `workspace.toast` is never rendered because the fork unloads the
+    // official list, so the official `workspace.row-toast` entry would never
+    // mount). The entry id is threadharbor-prefixed so it never collides
+    // with the official overlay registrations. The component declares
+    // `PropsRenderSlots<'threadharbor.sessionTree.toast'>`, so the framework
+    // hands it `renderSlot`; the inject face only carries the notice store's
+    // dismissal + hooks.
+    yield ctx.slots.register({
+      name: 'shell.overlay', id: 'threadharbor.row-toast', locale: NS,
+      inject: rowToastInjected,
+      children: { 'threadharbor.sessionTree.toast': { kind: 'keyed', scope: 'root' } },
+    }, RowActionToast)
   })
   const forkInjected = (): ForkSessionInjected => ({
     forkSession: (sessionId) => {
@@ -414,12 +438,11 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   // into SESSION_TREE_SOURCES_SLOT receive this face and publish rows into the
   // merged store; the browser reads the store directly. The entry registers
   // nothing visible — the browser merges rows from the store handle.
-  const sourceEntryInjected = (): SessionTreeSourceEntry => ({
-    sourceId: SESSION_TREE_SOURCE_ID,
-    publish: (rows: SessionTreeSourceRow[] | null) => { sources.publish(rows) },
-  })
   const browserInjected = (): WorkspaceBrowserInjected => ({
     settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
+    // Row-action notices (copy-owned, design §4.4 C6): render the copy's own
+    // RowActionToast from the browser region. The toast store and its overlay
+    // entry live for the whole apply, so the region can dispatch any time.
     startSession: (workspaceId, options) => { uiWorkspace.startSession(workspaceId, options) },
     open: openSession,
     searchSessions,
@@ -441,6 +464,7 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
       contextMenuOpener: { getSnapshot: () => ctx.contextMenus.opener, subscribe: (l: () => void) => ctx.on('context-menu/opener', l) } as unknown as import('@deepseek-ai/dsh-client-ui-slots/client').HostObservable<string | null>,
     },
     writeBackOfficialArchivedFilter: (filter) => { officialViewActions.setArchivedFilter(filter) },
+    sourcesBridge,
   })
   ctx.slots.inject(SESSION_TREE_SLOT, () => ctx.slots.register(
     {

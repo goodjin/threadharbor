@@ -30,7 +30,7 @@ import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/d
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { ArchivedFilter } from '../tree.ts'
-import type { SessionTreeSourceEntry } from '../../sources.ts'
+import type { SessionTreeSourceEntry, SessionTreeSourceRow } from '../../sources.ts'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
 import type { StartSessionOptions } from '../navigation.ts'
 import type {} from './toast.ts'
@@ -358,6 +358,15 @@ export type WorkspaceBrowserInjected = {
    * `setArchivedFilter` on the injected `actions`, which mirrors here.
    */
   writeBackOfficialArchivedFilter: (filter: ArchivedFilter) => void
+  /**
+   * Router-subagent data-source snapshot store (design §4.5). The
+   * registration layer renders `threadharbor.sessionTree.sources` and hands
+   * each registered entry this store's `publish` face; the browser reads
+   * `rows` and subscribes to reconcile the tree. Null rows means no producer
+   * has pushed (or all retracted) — the flat official list, the degraded
+   * no-error behavior.
+   */
+  sourcesBridge: ReturnType<typeof import('../../sources.ts').createSessionTreeSourcesStore>
 }
 
 /** The browser's declared viewing store handle, shared with the row actions that write view state. */
@@ -550,9 +559,15 @@ export type SessionArchiveConfirmProps =
   & Omit<SessionArchiveConfirmInjected, 'hooks'>
   & PropsHooks<SessionArchiveConfirmInjected['hooks']>
 
-/** Props of the existing overlay's keyed notice dispatcher. */
+/**
+ * Props of the existing overlay's keyed notice dispatcher. The browser
+ * renders it through the `threadharbor.sessionTree.toast` hole it declares
+ * via `PropsRenderSlots`, the same way the official copy dispatches through
+ * `workspace.toast`; the fork owns the hole and its content entries so the
+ * official keyed toast hole is never rendered.
+ */
 export type RowToastProps =
-  PropsRuntime<'shell.overlay'>
+  & PropsRuntime<'shell.overlay'>
   & PropsRenderSlots<'threadharbor.sessionTree.toast'>
   & Pick<RowToastInjected, 'dismissToast'>
   & PropsHooks<RowToastInjected['hooks']>
@@ -570,6 +585,7 @@ export type WorkspaceBrowserProps =
     | 'sidebar.session.row.trailing'
     | 'sidebar.session.row.leading'
     | 'sidebar.session.row.hover'
+    | 'threadharbor.sessionTree.sources'
   >
   & PropsStore<WorkspaceViewStoreHandle>
   & Omit<WorkspaceBrowserInjected, 'hooks'>
