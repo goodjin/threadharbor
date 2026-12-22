@@ -224,7 +224,7 @@ function ProjectRow({
       onClick={onToggle}
       {...getTriggerProps(workspaceMenuTarget === undefined
         ? undefined
-        : { kind: 'workspace', value: { ...workspaceMenuTarget, displayTitle: label } }, undefined, menuOpener)}
+        : { kind: 'threadharborWorkspace', value: { ...workspaceMenuTarget, displayTitle: label } }, undefined, menuOpener)}
       draggable={drag !== undefined}
       onDragStart={drag === undefined
         ? undefined
@@ -248,7 +248,7 @@ function ProjectRow({
       <span className={css.rowActions}>
         {workspaceMenuTarget !== undefined && (
           renderFactorySlot('contextMenu.button', {
-            target: { kind: 'workspace', value: { ...workspaceMenuTarget, displayTitle: label } },
+            target: { kind: 'threadharborWorkspace', value: { ...workspaceMenuTarget, displayTitle: label } },
             label: t('actions.workspace.aria', { name: label }),
             size: 'row',
             opener: menuOpener,

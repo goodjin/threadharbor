@@ -40,6 +40,8 @@ declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   interface ContextMenuTargetMap {
     /** Registered Workspace header; path and title belong to the clicked row. */
     workspace: { readonly workspaceId: WorkspaceId; readonly path: string; readonly displayTitle: string }
+    /** Fork-owned Workspace header (C4 proxy); same shape as `workspace`. */
+    threadharborWorkspace: { readonly workspaceId: WorkspaceId; readonly path: string; readonly displayTitle: string }
   }
 }
 

@@ -404,24 +404,35 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     if (workspace === undefined || !ctx.remoteAccess.source('workspace', workspaceId, `workspace/${action}`).getSnapshot()) return
     workspaceActionRequest.set({ action, workspaceId, displayTitle, storedTitle: workspace.title })
   }
+  // ---- C4: Workspace context-menu proxy contribution ----
+  // The copied browser uses its own context-menu target kind
+  // (`threadharborWorkspace`) so the shared official menu does not surface
+  // the official rename/delete items (whose targets no longer resolve under
+  // this fork). This contribution resolves the official `workspace` menu,
+  // waits for it to be ready, then proxies all its actions with the original
+  // ids — except rename/delete which route to the copy's own dialogs.
   ctx.effect(() => ctx.contextMenus.register({
-    id: 'workspace.rename', target: 'workspace', order: 100,
-    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => resolveWorkspaceMenuItems({
-      kind: 'rename', workspaceId, displayTitle,
-      label: ctx.locale.bind(NS)('rename'),
-      canRun: ctx.remoteAccess.source('workspace', workspaceId, 'workspace/rename').getSnapshot(),
-      run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'rename') },
-    }),
-  }), 'workspace: rename menu action')
-  ctx.effect(() => ctx.contextMenus.register({
-    id: 'workspace.delete', target: 'workspace', order: 300,
-    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => resolveWorkspaceMenuItems({
-      kind: 'delete', workspaceId, displayTitle,
-      label: ctx.locale.bind(NS)('delete.workspace'),
-      canRun: ctx.remoteAccess.source('workspace', workspaceId, 'workspace/delete').getSnapshot(),
-      run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') },
-    }),
-  }), 'workspace: delete menu action')
+    id: 'threadharbor.workspace.proxy', target: 'threadharborWorkspace', order: 0,
+    resolve: ({ workspaceId, displayTitle }: { workspaceId: WorkspaceId; displayTitle: string }) => {
+      const officialResolve = ctx.contextMenus.resolve({
+        kind: 'workspace',
+        value: { workspaceId, path: '', displayTitle },
+      })
+      return officialResolve.then((official) => {
+        const actions = official.source.getSnapshot().actions
+        return actions.map((action) => {
+          const isRename = action.id === 'workspace.rename' || action.id === 'rename'
+          const isDelete = action.id === 'workspace.delete' || action.id === 'delete'
+          return {
+            ...action,
+            run: (isRename || isDelete)
+              ? () => { requestWorkspaceAction(workspaceId, displayTitle, isRename ? 'rename' : 'delete') }
+              : () => { official.select(action.id) },
+          }
+        })
+      })
+    },
+  }), 'threadharbor: workspace menu proxy')
   const archiveAllSessions = (workspaceId: WorkspaceId): void => {
     uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
       notify({ kind: 'workspaceSessionsArchived', count: archived.length })
@@ -433,18 +444,6 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
       notify({ kind: 'workspaceSessionsArchiveFailed' })
     })
   }
-  ctx.effect(() => ctx.contextMenus.register({
-    id: 'workspace.archiveAllSessions', target: 'workspace', order: 250,
-    resolve: ({ workspaceId }: { workspaceId: WorkspaceId }) => {
-      if (!ctx.remoteAccess.source('workspace', workspaceId, 'workspace/archiveAllSessions').getSnapshot()) return []
-      const snapshot = workspaces.list.getSnapshot()
-      const archived = new Set(snapshot.archivedSessionIds)
-      const members = snapshot.items.find(row => row.workspaceId === workspaceId)?.sessionIds ?? []
-      return [{ id: 'archiveAllSessions', label: ctx.locale.bind(NS)('menu.archiveAllSessions'),
-        icon: { key: 'workspace.archive' }, disabled: members.every(id => archived.has(id)),
-        run: () => { archiveAllSessions(workspaceId) } }]
-    },
-  }), 'workspace: archive sessions menu action')
   // The data source entry the copied browser consumes: producers registered
   // into SESSION_TREE_SOURCES_SLOT receive this face and publish rows into the
   // merged store; the browser reads the store directly. The entry registers
