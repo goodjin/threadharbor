@@ -382,7 +382,7 @@ createTreeExpansionStore(): {
 - `ctx.slots.inject('threadharbor.sessionTree.sources', () => ctx.slots.register({ name: 'threadharbor.sessionTree.sources', id: 'dsh-router' }, RouterSessionTreeSource))`。slots 不可用时警告并跳过，写法照 `applyWorkbench` 现有的守卫。
 - 组件不渲染可见内容。挂载时开始取数并 `publish(rows)`，数据变化时再推，卸载时停表并 `publish(null)`。
 - 推送前补父会话：行里没有 `parentSessionId` 时（派发本功能上线前的旧记录），用会话清单 `ctx.sessions.list.byId[childId]?.parentId` 补上（`projectList` 给目录里的子会话带了这个字段，§2.7）；补不到就不补，由树形浏览器回退到目录推导。
-- 取数策略：挂载即拉一次；之后每 4 秒一次，页面不可见时暂停、恢复可见时立即拉一次；会话列表快照变化时去抖 250ms 立即拉一次，这样派发后不用等轮询。同一时刻只有一个在途请求，卸载后丢弃响应。失败时保留上一次的好数据、记一次 warn，间隔退避到最长 30 秒后恢复。
+- 取数与门控：先按官方会话清单快照（`ctx.sessions.list` 的 `byId`）判断有没有 `origin === 'subagent'` 的子会话——没有就不拉取、不轮询，只订阅清单（清单变化时回调，不靠轮询判断）；清单里出现 subagent 子会话后去抖 250ms 拉一次。有子会话才拉取并 `publish(rows)`；拉到的行非空时每 4 秒轮询（接住 `workLabel` 这类只改记录、不改会话清单的变化），拉到 0 行时停止轮询、回到等清单变化的待命状态（比如存在的只是非 Router 来源的子智能体）。清单里已经没有 subagent 子会话时撤回已发布的行（`publish([])`）并停轮询。其余不变：页面不可见时暂停、恢复可见时立即拉一次；会话列表快照变化时去抖 250ms 拉一次，这样派发后不用等轮询。同一时刻只有一个在途请求，卸载后丢弃响应。失败时保留上一次的好数据、记一次 warn，间隔退避到最长 30 秒后恢复。
 - 复用 `createCollaborationApi` 的同源 fetch 写法。
 - 契约文本同时写进两仓文档。dsh-router 只依赖孔名和 props 形状（字符串常量），不依赖 threadharbor 包。
 
