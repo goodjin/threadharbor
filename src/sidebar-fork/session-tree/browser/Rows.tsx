@@ -1,9 +1,10 @@
 /**
  * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
  * 0.3.0-rc.2): tree integration — Router-subagent child rows nested under
- * parent session rows, expand/collapse markers on parent rows, child row
- * rendering with role-name tag, status, and indentation. Unrelated parts
- * stay official-original.
+ * parent session rows, expand/collapse markers on parent rows (the row's own
+ * status dots, e.g. "n 个子智能体运行中", stay alongside the marker), child
+ * row rendering with role-name tag, verbatim work label, running dot and
+ * indentation. Unrelated parts stay official-original.
  *
  * Workspace browser tree row components (figma Cell set 14:3080): pure presentational —
  * all data and callbacks arrive via props. Hover swaps (folder->chevron,
@@ -654,10 +655,11 @@ export function SessionNodeItem({
           and clears after the visible content is acknowledged. Archived rows keep the slot
           blank — the grayed row carries the archived look — and their live
           status stays on the hover card only. A session with Router-subagent
-          children shows the expand chevron here instead (design §4.7); a
-          child block never carries a status dot of its own. */}
+          children shows the expand chevron here (design §4.7); its own status
+          dots (e.g. "n 个子智能体运行中") stay alongside the chevron so the
+          parent row's official indicator is unchanged. */}
       <span className={css.slot}>
-        {onToggleExpand !== undefined ? (
+        {onToggleExpand !== undefined && (
           <button
             type="button"
             className={clsx(css.treeChevron, css.chevron, expanded && css.arrowOpen)}
@@ -668,9 +670,10 @@ export function SessionNodeItem({
           >
             <IconTriangleRightFillRegular />
           </button>
-        ) : !row.archived && !row.blank && (showStatus
-            ? <SessionStatusDots statuses={statuses} />
-            : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
+        )}
+        {!row.archived && !row.blank && (showStatus
+          ? <SessionStatusDots statuses={statuses} />
+          : onToggleExpand === undefined ? renderSlot('sidebar.session.row.leading', { sessionId: node.id }) : null)}
       </span>
       <MarqueeText
         ref={titleRef}

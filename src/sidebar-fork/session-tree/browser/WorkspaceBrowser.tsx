@@ -3,11 +3,18 @@
  * 0.3.0-rc.2): independent view-state key with first-seed from official,
  * fork-order forwarding via wrapViewOrderForward, workspace menu rename/delete
  * routed to copy-owned dialogs, ⌘K/⌘O shortcut compensation, row action toast
- * on threadharbor.sessionTree.toast slot, archived-filter bidirectional mirror
- * to official key, Router subagent tree nesting (source rows merged into a
- * parent → children index; child rows render under their parent session rows,
- * keyed by the parent session id, default collapsed, click opens the child).
- * Unrelated parts stay official-original.
+ * on threadharbor.sessionTree.toast slot, archived-filter bidirectional sync
+ * with the official store (memory state when reachable, persisted-key
+ * fallback), Router subagent tree nesting: the browser renders the data-source
+ * hole `threadharbor.sessionTree.sources` with `{ sourceId, publish }`,
+ * subscribes the registration layer's merged `sourcesBridge` store, and
+ * derives a parent → children index keyed by the parent SESSION id. Child rows
+ * render under their parent session rows (default collapsed; the selected
+ * session's new members auto-expand by membership change, not timestamps);
+ * clicking a child opens it. The child title falls back to the role name and
+ * then the session id; the running dot follows the session list's running
+ * state, falling back to the record's work state "进行中". Unrelated parts
+ * stay official-original.
  *
  * The workspace/session browsing region filling the sidebar shell's
  * `threadharbor.sidebar.sessionTree` hole: section header (title + view
@@ -27,6 +34,7 @@
  */
 import {
   type ComponentProps, type CSSProperties, type ReactNode, Fragment, useCallback, useEffect, useMemo, useRef, useState,
+  useSyncExternalStore,
 } from 'react'
 import clsx from 'clsx'
 import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
@@ -404,7 +412,10 @@ function SessionTree({
   const current = panelActive
     ? undefined
     : currentRowSessionId(list)
-  const sourceRows = sourcesBridge.rows
+  // Subscribe to the registration-layer snapshot store: the data source
+  // producer publishes asynchronously after mount, so reading `.rows` once
+  // without subscribing would never re-render the tree (design §4.5).
+  const sourceRows = useSyncExternalStore(sourcesBridge.subscribe, () => sourcesBridge.rows)
   const routerChildIndex = useRouterChildIndex(list, sourceRows)
   const [expansionStore] = useState(createTreeExpansionStore)
   const routerChildrenByParent = routerChildIndex.childrenByParent
@@ -421,6 +432,8 @@ function SessionTree({
   // the same pass (a new child on the selected parent expands it; a hidden
   // selection opens its non-manually-collapsed ancestors).
   const [, forceExpand] = useState(0)
+  // Re-render whenever the expansion store changes (manual toggle, R1/R2).
+  useEffect(() => expansionStore.subscribe(() => { forceExpand(v => v + 1) }), [expansionStore])
   useEffect(() => {
     expansionStore.reconcile({ selectedSessionId, childrenByParent: childEntries, parentOf })
     forceExpand(v => v + 1)
@@ -856,8 +869,9 @@ function FlatList({
     [list, sessionIds, rowState, statuses],
   )
   // Flat mode nests Router subagents the same way grouped mode does, keyed by
-  // the parent SESSION id. Derived from the registration-layer singleton.
-  const sourceRows = sourcesBridge.rows
+  // the parent SESSION id. Derived from the registration-layer singleton;
+  // subscribing re-renders when the producer publishes after mount.
+  const sourceRows = useSyncExternalStore(sourcesBridge.subscribe, () => sourcesBridge.rows)
   const routerChildIndex = useRouterChildIndex(list, sourceRows)
   const routerChildEntries = routerChildIndex.childrenByParent
   const [expansionStore] = useState(createTreeExpansionStore)
@@ -869,12 +883,28 @@ function FlatList({
     if (roleName !== undefined && roleName !== '') return roleName
     return childSessionId
   }, [list])
-  const [drag, setDrag] = useState<DragState | null>(null)
-  const dropCommitted = useRef(false)
-  useNativeDragAcceptance(drag !== null)
+  const [, forceExpand] = useState(0)
+  const childEntries = useMemo(
+    () => new Map([...routerChildEntries].map(([parentId, nodes]) =>
+      [parentId, nodes.map(node => ({ id: node.childSessionId }))])),
+    [routerChildEntries],
+  )
   const currentId = panelActive
     ? undefined
     : currentRowSessionId(list)
+  const selectedSessionId: string | undefined = currentId ?? revealSessionId
+  useEffect(() => expansionStore.subscribe(() => { forceExpand(v => v + 1) }), [expansionStore])
+  useEffect(() => {
+    expansionStore.reconcile({
+      selectedSessionId,
+      childrenByParent: childEntries,
+      parentOf: routerChildIndex.parentOf,
+    })
+    forceExpand(v => v + 1)
+  }, [expansionStore, childEntries, routerChildIndex.parentOf, selectedSessionId])
+  const [drag, setDrag] = useState<DragState | null>(null)
+  const dropCommitted = useRef(false)
+  useNativeDragAcceptance(drag !== null)
   const commitDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
     if (dropCommitted.current) return
     dropCommitted.current = true

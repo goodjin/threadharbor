@@ -1,0 +1,332 @@
+/**
+ * Real `WorkspaceBrowser` mount with real-shaped data (design §4.5 / §4.7 / §8).
+ *
+ * The browser is mounted with the same props the slot renderer hands it in
+ * production (store handle, injected actions, hooks, the data-source hole) and
+ * real-shaped Workspace / Session snapshots. The data source producer sits in
+ * the browser's own `threadharbor.sessionTree.sources` hole and publishes rows
+ * through the injected `publish` face, so this also covers the registration →
+ * hole → sourcesBridge → browser wiring end to end.
+ *
+ * Covered:
+ * - parent row shows the expand marker only when Router children exist;
+ * - default collapsed; clicking the marker renders the child rows (title, role
+ *   tag, work label, running dot, indentation);
+ * - clicking a child row calls `open` with the child session id;
+ * - the parent row's "n 个子智能体运行中" indicator is unchanged;
+ * - without a data source the whole tree stays flat (no markers/child rows);
+ * - the narrow rail renders neither parent nor child rows.
+ *
+ * @vitest-environment jsdom
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, createElement, useEffect, useSyncExternalStore } from 'react'
+import { createRoot } from 'react-dom/client'
+import type { Root } from 'react-dom/client'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => await import('./stubs/ui-primitives-browser.ts'))
+import { WorkspaceBrowser } from '../src/sidebar-fork/session-tree/browser/WorkspaceBrowser.tsx'
+import { createWorkspaceViewStore } from '../src/sidebar-fork/session-tree/browser/stores.ts'
+import { createSessionTreeSourcesStore, SESSION_TREE_SOURCE_ID } from '../src/sidebar-fork/session-tree/sources.ts'
+import type { SessionTreeSourceRow } from '../src/sidebar-fork/session-tree/sources.ts'
+import { zh } from '../src/sidebar-fork/session-tree/browser/locales.ts'
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+
+function t(key: string, params?: Record<string, unknown>): string {
+  const raw = (zh[key as keyof typeof zh] ?? key) as string
+  return raw.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? `{${name}}`))
+}
+
+type Summary = {
+  id: string
+  title: string
+  blank: boolean
+  pinned?: boolean
+  archived?: boolean
+  running: boolean
+  completed: boolean
+  failed: boolean
+  updatedAt: number
+  createdAt: number
+  origin: 'user' | 'subagent' | 'side'
+  parentId?: string
+  retainedBy: { mainView: number }
+}
+
+function summary(id: string, overrides: Partial<Summary> = {}): Summary {
+  return {
+    id,
+    title: id,
+    blank: false,
+    running: false,
+    completed: false,
+    failed: false,
+    updatedAt: 1_000,
+    createdAt: 500,
+    origin: 'user',
+    retainedBy: { mainView: 0 },
+    ...overrides,
+  }
+}
+
+/** Real-shaped session list: parent (current), child-1 (titled), child-2 (untitled), solo (ordinary). */
+function sessionList(): SessionListState {
+  const parent = summary('parent', {
+    title: '总任务', updatedAt: 5_000, retainedBy: { mainView: 1 },
+  })
+  const child1 = summary('child-1', {
+    title: '实现登录页', origin: 'subagent', parentId: 'parent', running: true, updatedAt: 4_000,
+  })
+  const child2 = summary('child-2', {
+    title: '', origin: 'subagent', parentId: 'parent', running: true, updatedAt: 3_000,
+  })
+  const solo = summary('solo', { title: '独立会话', updatedAt: 2_000 })
+  return {
+    ids: ['parent', 'child-1', 'child-2', 'solo'] as SessionId[],
+    byId: {
+      parent: parent as never,
+      'child-1': child1 as never,
+      'child-2': child2 as never,
+      solo: solo as never,
+    },
+    phase: 'ready',
+    projectionsBySession: {
+      parent: { values: { subagentCatalog: [{ id: 'child-1', running: true }, { id: 'child-2', running: true }] } },
+    },
+  } as unknown as SessionListState
+}
+
+function workspaces(): WorkspaceView[] {
+  return [{
+    workspaceId: 'ws-1',
+    title: '项目A',
+    path: '/tmp/ws-1',
+    sessionIds: ['parent', 'solo'] as SessionId[],
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0).toISOString(),
+  } as unknown as WorkspaceView]
+}
+
+const SOURCE_ROWS: SessionTreeSourceRow[] = [
+  { childSessionId: 'child-1', parentSessionId: 'parent', roleName: '前端程序员', workLabel: '进行中', createdAt: 100 },
+  { childSessionId: 'child-2', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '待处理', createdAt: 200 },
+  // Not in the session list: title falls back to the role name; idle (no dot).
+  { childSessionId: 'child-3', parentSessionId: 'parent', roleName: '调研员', workLabel: '待处理', createdAt: 300 },
+  // Not in the session list: running falls back to workLabel "进行中".
+  { childSessionId: 'child-4', parentSessionId: 'parent', roleName: '评审员', workLabel: '进行中', createdAt: 400 },
+]
+
+type Mounted = {
+  container: HTMLDivElement
+  root: Root
+  open: ReturnType<typeof vi.fn>
+  sourceProps: { sourceId: string; publish: (rows: SessionTreeSourceRow[] | null) => void } | undefined
+  sourcesBridge: ReturnType<typeof createSessionTreeSourcesStore>
+}
+
+/** A tiny hook over a fixed snapshot value (re-renders come from the store/holes). */
+function hookOf<T>(value: T): <V>(selector: (snapshot: T) => V) => V {
+  return <V,>(selector: (snapshot: T) => V): V => selector(value)
+}
+
+async function mountBrowser(options: {
+  withSource?: boolean
+  wide?: boolean
+} = {}): Promise<Mounted> {
+  const withSource = options.withSource ?? true
+  const wide = options.wide ?? true
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const open = vi.fn()
+  const viewStore = createWorkspaceViewStore('test.browser.view').create()
+  const sourcesBridge = createSessionTreeSourcesStore()
+  const list = sessionList()
+  const workspacesValue = {
+    items: workspaces(),
+    phase: 'ready',
+    state: 'ready',
+    archivedSessionIds: [],
+    pinnedSessionIds: [],
+  }
+  const state = {
+    sourceProps: undefined as Mounted['sourceProps'],
+  }
+  const useStore = <V,>(selector: (snapshot: ReturnType<typeof viewStore.getSnapshot>) => V): V =>
+    useSyncExternalStore(viewStore.subscribe, () => selector(viewStore.getSnapshot()))
+  const useSessions = hookOf(list)
+  const useSessionStatus = hookOf(new Map())
+  const useWorkspaces = hookOf(workspacesValue)
+  const useWorkspaceShortcuts = hookOf({ searchRequest: 0, addRequested: false, directoryBusy: false, renameTarget: null })
+  const useHostInfo = hookOf({ home: '/home/test' })
+  const useShortcuts = hookOf([] as never[])
+  const useContextMenuOpener = hookOf(null as string | null)
+  const useWorkspaceActionRequest = hookOf(null)
+  const useDirectoryFlow = hookOf(false)
+  const usePanelInfo = hookOf({ activePanelId: null })
+
+  function SourceProducer({ publish }: { publish: (rows: SessionTreeSourceRow[] | null) => void }) {
+    useEffect(() => { publish(SOURCE_ROWS) }, [publish])
+    return null
+  }
+
+  const props = {
+    wide,
+    expandSidebar: vi.fn(),
+    usePanelInfo,
+    useSectionScroller: () => ({ bindScrollerRef: () => {} }),
+    useSessions,
+    useSessionStatus,
+    useSessionAccess: () => true,
+    useWorkspaceAccess: () => true,
+    useWorkspaces,
+    useStore,
+    actions: viewStore.actions,
+    startSession: vi.fn(),
+    open,
+    requestSessionRename: vi.fn(),
+    notifyArchivedNotOpenable: vi.fn(),
+    renameWorkspace: vi.fn().mockResolvedValue(undefined),
+    deleteWorkspace: vi.fn().mockResolvedValue(undefined),
+    insertWorkspaceBefore: vi.fn().mockResolvedValue(undefined),
+    unarchiveSession: vi.fn().mockResolvedValue(undefined),
+    createWorkspace: vi.fn(),
+    searchSessions: vi.fn().mockResolvedValue({ items: [], hasMore: false }),
+    searchResultLimit: 50,
+    useDirectoryFlow,
+    useHostInfo,
+    useShortcuts,
+    useWorkspaceShortcuts,
+    requestSearch: vi.fn(),
+    requestAddWorkspace: vi.fn(),
+    closeAddWorkspace: vi.fn(),
+    setDirectoryBusy: vi.fn(),
+    useWorkspaceActionRequest,
+    settleWorkspaceAction: vi.fn(),
+    useContextMenuOpener,
+    useContextMenu: () => ({ getTriggerProps: () => ({}) }),
+    renderFactorySlot: () => null,
+    renderSlot: (name: string, slotProps: unknown) => {
+      if (name === 'threadharbor.sessionTree.sources') {
+        const face = slotProps as { sourceId: string; publish: (rows: SessionTreeSourceRow[] | null) => void }
+        state.sourceProps = face
+        return withSource ? createElement(SourceProducer, { publish: face.publish }) : null
+      }
+      return null
+    },
+    sourcesBridge,
+    t,
+  }
+  await act(async () => {
+    root.render(createElement(WorkspaceBrowser, props as never))
+  })
+  // The group expansion effect + data source publish settle in a follow-up act.
+  await act(async () => { await Promise.resolve() })
+  return { container, root, open, get sourceProps() { return state.sourceProps }, sourcesBridge }
+}
+
+function row(container: HTMLElement, key: string): HTMLElement | null {
+  return container.querySelector<HTMLElement>(`[data-row-key="${key}"]`)
+}
+
+beforeEach(() => {
+  window.localStorage.clear()
+  document.body.innerHTML = ''
+})
+
+afterEach(() => {
+  document.body.innerHTML = ''
+})
+
+describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）', () => {
+  it('父行出现展开标记、默认收起不渲染子行；展开后子行渲染且点击子行调用 open', async () => {
+    const mounted = await mountBrowser()
+    // The data-source hole received the { sourceId, publish } face.
+    expect(mounted.sourceProps?.sourceId).toBe(SESSION_TREE_SOURCE_ID)
+    // Workspace group expanded for the current session; parent + solo rows render.
+    const parentRow = row(mounted.container, 'session:parent')
+    expect(parentRow).not.toBeNull()
+    expect(row(mounted.container, 'session:solo')).not.toBeNull()
+    // Parent has Router children → expand marker present, default collapsed.
+    const toggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
+    expect(toggle).not.toBeNull()
+    expect(toggle!.getAttribute('aria-expanded')).toBe('false')
+    expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).toBeNull()
+    // Parent row's "n 个子智能体运行中" indicator is the official projection count.
+    expect(parentRow!.textContent).toContain(t('status.subagentsRunning.other', { n: 2 }))
+
+    // Expand → child rows render under the parent.
+    await act(async () => { toggle!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const child1 = row(mounted.container, 'router-child:child-1')
+    const child2 = row(mounted.container, 'router-child:child-2')
+    const child3 = row(mounted.container, 'router-child:child-3')
+    const child4 = row(mounted.container, 'router-child:child-4')
+    expect(child1).not.toBeNull()
+    expect(child2).not.toBeNull()
+    expect(child3).not.toBeNull()
+    expect(child4).not.toBeNull()
+    // child-1: title, role tag, work label, running dot (session list running=true).
+    expect(child1!.textContent).toContain('实现登录页')
+    expect(child1!.textContent).toContain('前端程序员')
+    expect(child1!.textContent).toContain('进行中')
+    expect(child1!.querySelector('[data-state-dot="ongoing"]')).not.toBeNull()
+    // child-2: untitled → role name fallback; work label verbatim; running from list.
+    expect(child2!.textContent).toContain('测试工程师')
+    expect(child2!.textContent).toContain('待处理')
+    expect(child2!.querySelector('[data-state-dot="ongoing"]')).not.toBeNull()
+    // child-3: absent from the session list → workLabel "待处理" means idle (no dot);
+    // no session title → role name is the title fallback.
+    expect(child3!.textContent).toContain('调研员')
+    expect(child3!.querySelector('[data-state-dot]')).toBeNull()
+    // child-4: absent from the session list → workLabel "进行中" shows the running dot.
+    expect(child4!.textContent).toContain('评审员')
+    expect(child4!.querySelector('[data-state-dot="ongoing"]')).not.toBeNull()
+
+    // Clicking the child row opens that child session.
+    await act(async () => { child1!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(mounted.open).toHaveBeenCalledWith('child-1')
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('数据源缺席：整树平铺（父行无展开标记、无子行）', async () => {
+    const mounted = await mountBrowser({ withSource: false })
+    const parentRow = row(mounted.container, 'session:parent')
+    expect(parentRow).not.toBeNull()
+    expect(row(mounted.container, 'session:solo')).not.toBeNull()
+    expect(parentRow!.querySelector('button[data-tree-toggle]')).toBeNull()
+    expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).toBeNull()
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('搜索结果里父行不显展开标记、不渲染子行', async () => {
+    const mounted = await mountBrowser()
+    // Expand first so the tree had child rows before searching.
+    const toggle = mounted.container.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!
+    await act(async () => { toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).not.toBeNull()
+    // Type a query into the browser's search input (React controlled input).
+    const input = mounted.container.querySelector<HTMLInputElement>(`input[placeholder="${t('search.placeholder')}"]`)!
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(input, '总任务')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    // Search results replace the tree; the debounce settles the remote search.
+    await act(async () => { await new Promise(resolve => { setTimeout(resolve, 300) }) })
+    expect(mounted.container.querySelector('[class*="searchResultRow"]')).not.toBeNull()
+    expect(mounted.container.querySelector('button[data-tree-toggle]')).toBeNull()
+    expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).toBeNull()
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('窄轨（wide=false）：不渲染父行与子行', async () => {
+    const mounted = await mountBrowser({ wide: false })
+    expect(mounted.container.querySelector('[data-row-key]')).toBeNull()
+    expect(mounted.container.querySelector('button[data-tree-toggle]')).toBeNull()
+    await act(async () => { mounted.root.unmount() })
+  })
+})
