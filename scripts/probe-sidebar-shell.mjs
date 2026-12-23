@@ -11,14 +11,16 @@
  * right sidebar) survived the re-copy.
  *
  * Run against an ISOLATED instance (the recipe is in probe-session-navigation.mjs),
- * with one addition: a third-party panel registered into `sidebar.panellist` —
- * a throwaway package (kept outside every repo) whose client entry registers
- * `{ name: 'main', key: 'probe-panel' }`, a `sidebar.panellist` entry with
- * `id: 'probe-panel'` and `label: '验证面板'` whose component renders
- * `<svg data-probe-icon>`, and a `sidebar.panellist.trailing` entry rendering
- * `<span data-probe-trailing>3</span>`. Without it every registered panel is one
- * of the four this fork moved to the right sidebar, the left column has no panel
- * row, and the panel / More / pin checks below report SKIP.
+ * with one addition: a third-party panel registered into `sidebar.panellist`. The
+ * fixture package is `scripts/probe-panel/` (never installed into a real profile):
+ * its client entry registers `{ name: 'main', key: 'probe-panel' }`, a
+ * `sidebar.panellist` entry with `id: 'probe-panel'` and `label: '验证面板'` whose
+ * component renders `<svg data-probe-icon>`, and a `sidebar.panellist.trailing`
+ * entry rendering `<span data-probe-trailing>3</span>`. Copy that directory out of
+ * the repo (e.g. to `<isolated DSH_HOME>/plugins/probe-panel`), add the copy to the
+ * isolated profile (`dsh plugin --profile <name> add <copy>`), then boot. Without it
+ * every registered panel is one of the four this fork moved to the right sidebar,
+ * the left column has no panel row, and the panel / More / pin checks report SKIP.
  *
  *   DSH_PROBE_BASE=http://127.0.0.1:<port> node scripts/probe-sidebar-shell.mjs <token> [--shots <dir>]
  *

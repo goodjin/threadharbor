@@ -1,0 +1,25 @@
+{
+  "name": "probe-panel",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Fixture for scripts/probe-sidebar-shell.mjs: a third-party main panel with a left-sidebar row and a trailing count. Install into isolated instances only.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ],
+      "platform": "web"
+    }
+  }
+}

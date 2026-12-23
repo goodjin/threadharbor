@@ -1,0 +1,5 @@
+# scripts/probe-sidebar-shell.mjs 的配套夹具：一个第三方面板，让左栏有面板行、角标与「更多」可测。
+# 只往隔离实例里装（拷到仓库外再 plugin add），不进任何真实 profile。
+- insert:
+    - id: probe-panel
+      name: 'probe-panel'
