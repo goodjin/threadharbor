@@ -85,7 +85,7 @@ ThreadHarbor 是 DeepSeek Harness 的独立 Web 插件，把外部 agent 接进 
 - **子行**：主标题取会话标题，取不到回退角色名，再回退会话 id；角色名作小标签，工作状态标签照记录原样；运行状态点以会话清单里该子会话的运行状态为准，取不到时按工作状态「进行中」显示；点击子行在中间整页打开该子会话。子行不拖拽、不置顶、不归档、不进搜索。
 - **退化**：dsh-router 未安装（或没有数据源往孔里发布）时，`sourcesBridge` 保持为空，浏览器按官方平铺列表显示，不报错。
 - **窄轨与看远端**：侧栏折叠成窄轨、或正在看远端主机（嵌入远端页面）时不渲染会话树。
-- **回到官方左栏（两步，缺一不可）**：先把浏览器 localStorage 里的 `threadharbor.sidebarFork` 设为 `off`（ForkSidebar 不再注册，两个自有孔都不声明）；再去掉 profile 覆盖层里官方 `ui-sidebar` 那行的 `disabled: true`，让官方 `sidebar` 行恢复并声明 `sidebar.workspaces`。只做第二步会出现两个同名 `sidebar` 注册，启动即失败。
+- **回到官方左栏（两步，缺一不可）**：本包的 `cordis.patch.yml` 里停用了官方 `ui-sidebar`（左列改由 ForkSidebar 接管，两个同名 `sidebar` 注册会冲突）。回滚时先把浏览器 localStorage 里的 `threadharbor.sidebarFork` 设为 `off`（ForkSidebar 不再注册，两个自有孔都不声明）；再在 profile 覆盖层写一条 `- id: ui-sidebar` 并设 `disabled: false`，覆盖掉本包 patch 里的停用，让官方 `sidebar` 行恢复并声明 `sidebar.workspaces`。只做第二步会出现两个同名 `sidebar` 注册，启动即失败。
 
 ## 插件清单
 

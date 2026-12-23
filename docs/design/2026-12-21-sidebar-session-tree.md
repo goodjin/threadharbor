@@ -45,7 +45,7 @@ v2 相对初稿改了五处做法，都是源码核对后发现初稿行不通�
 - `ctx.slots.inject(key, cb)` 在孔没被声明时**静默等待**，不报错（ui-renderer `registry.ts:228–289`）；回调抛错则这条注入永久作废。
 - 条目只能渲染自己在 `children` 里声明过的子槽（`scoped-slots.tsx:72–90`，否则 `SlotOwnershipError`）。所以遮蔽官方条目行不通：遮住它，就没人能画它的子槽。
 - 条目的 `store` 是自带座位，所有者渲染时不传（官方 `SidebarRoot.tsx:427` 的 `renderSlot` 只传 props 和 `hookContext`）。
-- 官方只有 `ui-sidebar` 声明并渲染 `sidebar.workspaces`（`ui-sidebar/src/client/index.ts:105`、`SidebarRoot.tsx:427`）。桌面 profile 里这一行被覆盖层关掉，当前实际声明者是 ForkSidebar。已装的第三方插件产物里没有声明这五个子槽的（grep 无命中）。
+- 官方只有 `ui-sidebar` 声明并渲染 `sidebar.workspaces`（`ui-sidebar/src/client/index.ts:105`、`SidebarRoot.tsx:427`）。这一行由本包 `cordis.patch.yml` 停用（`disabled: true`），当前实际声明者是 ForkSidebar。已装的第三方插件产物里没有声明这五个子槽的（grep 无命中）。
 
 ### 2.2 钩子随孔传递的机制（v2 新增）
 
@@ -357,7 +357,7 @@ createTreeExpansionStore(): {
 - 外层契约不变（`wide`、`expandSidebar`、section scroller 钩子），所以窄轨（不渲染列表）、嵌入（同一个 ForkSidebar 跑在 iframe 里）、手机布局都不受影响。快照查看器用自己的列表，不接树。
 - 回滚（现状是**两步**，缺一不可）：
   1. localStorage 里把 `threadharbor.sidebarFork` 设为 `off`，ForkSidebar 不再注册（`register.ts:12-16, 146-154`），两个新孔都不声明。
-  2. 去掉 profile 覆盖层里官方 `ui-sidebar` 那行的 `disabled: true`，官方 `sidebar` 行恢复后声明 `sidebar.workspaces`，官方浏览器照旧注册并渲染。
+  2. 官方 `ui-sidebar` 的停用写在本包 `cordis.patch.yml`（`- id: ui-sidebar` / `disabled: true`，随插件分发）；回滚时在 profile 覆盖层写一条同 id、`disabled: false` 的补丁覆盖它，官方 `sidebar` 行恢复后声明 `sidebar.workspaces`，官方浏览器照旧注册并渲染。
   只做第 2 步不做第 1 步会出现两个 `sidebar` 注册，启动即失败。回滚后 dsh-router 往 `threadharbor.sessionTree.sources` 的注入因为没有声明者而静默等待，不取数、不报错。
 - 生命周期：数据源条目随树形浏览器挂载、卸载；`sources` store 在浏览器注册作用域里创建，随 `dispose` 清空；C2 / C5 的动作转发随同一个作用域安装与还原；C3 的监听随浏览器组件挂载与卸载；HMR 下注入寿命跟随声明者。
 
