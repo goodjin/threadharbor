@@ -27,7 +27,8 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { abbreviateHomePath } from '@deepseek-ai/dsh-util-workspace-path'
+// Vendored copy of a non-client util package (see ../vendor/README.md).
+import { abbreviateHomePath } from '../vendor/workspace-path.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionDragType, WorkspaceBrowserProps } from './contract/slots.ts'
 import type { GroupNode, SearchResultNode, SessionNode } from './tree.ts'

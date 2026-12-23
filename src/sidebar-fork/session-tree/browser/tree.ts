@@ -18,9 +18,12 @@ import type {
   SessionStatusSnapshot,
 } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { TextSearchIndex, type SearchKeys } from '@deepseek-ai/dsh-util-text-search'
-import { assertNever } from '@deepseek-ai/dsh-util-values'
-import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
+// Vendored copies of three non-client util packages (neither is a client module
+// nor carries `dsh.client`, so the host browser module table cannot resolve a
+// require() against them). See ./vendor/README.md for provenance.
+import { TextSearchIndex, type SearchKeys } from '../vendor/text-search.ts'
+import { assertNever } from '../vendor/values.ts'
+import { workspaceTitleOf } from '../vendor/workspace-path.ts'
 
 /** Group key for Sessions outside every Workspace. */
 export const UNGROUPED_KEY = ''

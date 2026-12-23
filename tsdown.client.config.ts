@@ -11,6 +11,15 @@ const id = '@goodjin2/dsh-threadharbor'
 const root = fileURLToPath(new URL('.', import.meta.url))
 const cssPrefix = '\0threadharbor-css:'
 const cssSuffix = '.mjs'
+// The host browser module table (dsh-client-modules `resolveModuleId`) resolves
+// only three kinds of specifier: the static baseline (react / react-dom / ...),
+// modules `provides` seeds (dsh-client-store, seeded by ui-primitives), and
+// client-module packages — those carrying a `dsh.client` field — whose
+// `/client` suffix is stripped to the package name for the lookup. Every other
+// `@deepseek-ai/*` (util packages, `default-workspace` subpaths, `/types`
+// shims) is NOT in the table, so a `require()` against one takes the page down
+// at materialization ("missed the module table"). Those are vendored under
+// ./vendor/ and inlined; the set here must stay exactly the table's contents.
 const externals = new Set([
   'react',
   'react/jsx-runtime',
@@ -29,9 +38,18 @@ const externals = new Set([
   'zustand/vanilla',
   'zustand/middleware',
   'zustand/shallow',
-  '@deepseek-ai/dsh-client-runtime/client',
-  '@deepseek-ai/dsh-client-ui-layout/client',
+  // cordis is the framework DI container the host injects our factory with;
+  // it is a baseline peer dependency the host provides, not a client module.
+  '@deepseek-ai/cordis',
+  // dsh-client-store is `provides`-seeded by ui-primitives (it is NOT a
+  // client-module package and has no `dsh.client` of its own), so it is in the
+  // module table without being listed in any bundle's inject.
+  '@deepseek-ai/dsh-client-store',
+  // ui-primitives is the seed client-module package (dsh.client with empty
+  // inject) that also provides the store; both the bare package and its
+  // `/client` entry are in the table.
   '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
 ])
 
 // Packages whose PUBLISHED main entry resolves Node-first must ship their own
@@ -67,44 +85,48 @@ export default defineConfig([
     sourcemap: true,
     minify: true,
     clean: false,
-    // DSH Web only materializes the platform allowlist below. Workspace
-    // packages such as @threadharbor/protocol are production deps and would
-    // otherwise stay as require() against a missing module-table entry.
-    //
-    // Every `@deepseek-ai/*` specifier — including subpaths (`.../client`,
-    // `.../default-workspace`, ...) and transitive deps pulled in by an
-    // externalized official package (e.g. dsh-api-workspace-controller
-    // requiring dsh-api-session-controller) — must stay a require() against
-    // the host's client module table. Rollup's `noExternal` only fires for
-    // entry-point deps; a transitive node_modules dep slips past it and gets
-    // inlined, which crashes at boot ("Class extends value undefined") when
-    // the inlined copy meets the host-installed one. A function `external`
-    // is consulted for every resolved id, transitive included.
+    // DSH Web only materializes the host module table (the `externals` set
+    // above): the static baseline, `provides`-seeded modules, and client-module
+    // packages. Anything else must be inlined, not required. Rollup's
+    // `noExternal` only fires for entry-point deps; a transitive node_modules
+    // dep slips past it and gets inlined, which is the desired behavior for a
+    // non-client `@deepseek-ai/*` dep but a boot crash ("Class extends value
+    // undefined") for a client-module one — so a function `external` is
+    // consulted for every resolved id, transitive included, and externalizes
+    // exactly the table's contents.
     external: (id: string, _parent: string | undefined, isResolved: boolean) => {
       if (id.startsWith('\0threadharbor-css:')) return true
       if (externals.has(id)) return true
-      // Bare `@deepseek-ai/...` specifier, whether resolved to a path or not.
-      // Rollup resolves transitive node_modules deps to an absolute path before
-      // consulting `external`; match the package scope in that form too.
-      if (id.startsWith('@deepseek-ai/')) return true
+      // A resolved transitive path under node_modules: externalize it only when
+      // its owning package is in the table (externals holds the bare package
+      // names and the `/client` entries the table keys on). Every other
+      // `@deepseek-ai/*` path — util packages, `default-workspace`, `/types`
+      // shims — is inlined.
       if (isResolved) {
         const norm = id.replaceAll('\\', '/')
-        if (norm.includes('/node_modules/@deepseek-ai/')) return true
+        const marker = '/node_modules/'
+        const at = norm.indexOf(marker)
+        if (at >= 0) {
+          const tail = norm.slice(at + marker.length)
+          // tail is `<pkg-or-scoped-pkg>/...`; externals keys on the package
+          // root and the `/client` subpath, so match the longest external
+          // prefix that tail starts with.
+          for (const ext of externals) {
+            if (tail === ext || tail.startsWith(`${ext}/`)) return true
+          }
+        }
       }
       return false
     },
-    // Any `@deepseek-ai/*` specifier is external: the copied official workspace
-    // browser (src/sidebar-fork/session-tree/) imports host client packages by
-    // subpath (e.g. `dsh-api-session-controller/client/directories`,
-    // `dsh-api-workspace-controller/default-workspace`, `dsh-util-*`), all of
-    // which are seeded into the host's client module table and must stay as
-    // require()s rather than be inlined. Inlining them would emit requires
-    // against packages that are not installed in this plugin's own
-    // node_modules, taking the page down at materialization ("missed the
-    // module table"). The host lists the entry packages in `dsh.client.inject`
-    // (package.json); subpaths resolve through the same package entry.
-    noExternal: (specifier: string) =>
-      !externals.has(specifier) && !specifier.startsWith('@deepseek-ai/'),
+    // Everything not in the host module table is inlined — including every
+    // `@deepseek-ai/*` package that is not a client-module/provided/baseline
+    // entry (the vendored util packages, `default-workspace`, `/types` shims)
+    // and production deps like @threadharbor/protocol. Inlining a non-client
+    // `@deepseek-ai/*` is required: a require() against it misses the table and
+    // takes the page down at materialization. Client-module packages stay
+    // external via the `external` function above (noExternal only decides for
+    // entry-point deps; a client-module subpath is not an entry point here).
+    noExternal: (specifier: string) => !externals.has(specifier),
     alias: browserEntries,
     plugins: [{
       name: 'threadharbor-css-modules',

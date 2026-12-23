@@ -17,9 +17,11 @@ import {
 import type {
   WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
+// Vendored copy of a non-client subpath (see ../vendor/README.md).
+import { workspaceDisplayTitle } from '../vendor/default-workspace.ts'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
+// Vendored copy of a non-client util package (see ../vendor/README.md).
+import { TextSearchIndex } from '../vendor/text-search.ts'
 import type { DirectoryFlowOwnerProps, WorkspacePickerFactoryProps, WorkspacePickerProps } from './contract/slots.ts'
 import { distinguishingPathSuffixes } from './path-suffix.ts'
 import css from './WorkspacePicker.module.css'
