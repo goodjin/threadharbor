@@ -1,15 +1,17 @@
 /**
- * E 项：复制件自带的两个 shell.overlay 对话框（行内双击改名、停止并归档确认）
- * 与复制件自己的行提示条（设计 §4.4 C5/C6）。
+ * E 项：复制件自带的一个 shell.overlay 对话框（行内双击改名）与复制件自己的
+ * 行提示条（设计 §4.4 C5/C6）。
  *
  * 钉住三件事：
- * 1. 复制件行内动作触发的对话框从复制件自己的 store 弹出（改名对话框读
- *    shortcutControls.renameRequest、归档确认读 archiveRequest），而不是官方
- *    overlay 的那份——两条通道各自独立，不会互相弹出对方的框；
+ * 1. 复制件行内动作触发的改名对话框从复制件自己的 store 弹出（读
+ *    shortcutControls.renameRequest），而不是官方 overlay 的那份——两条通道
+ *    各自独立，不会互相弹出对方的框；
  * 2. 行提示条经复制件 rowToast store 渲染到 `threadharbor.sessionTree.toast`
- *    孔，复制件注册的 overlay 条目 id 用 threadharbor 前缀，与官方
- *    `workspace.session-rename` / `workspace.session-archive` / `workspace.row-toast`
- *    不撞 id（官方那三个由官方 apply 注册，本复制件不重复注册）。
+ * 孔，复制件注册的 overlay 条目 id 用 threadharbor 前缀，与官方
+ * `workspace.session-rename` / `workspace.session-archive` / `workspace.row-toast`
+ * 不撞 id（官方那三个由官方 apply 注册，本复制件不重复注册）；
+ * 3. 停止并归档确认框只有官方那一份：复制件没有任何会发起归档的回调，
+ *    所以不复制、不注册官方的归档确认框（见 session-tree-navigation.spec）。
  *
  * @vitest-environment jsdom
  */
@@ -20,7 +22,7 @@ import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
 // The real `/client` entry self-bootstraps through `window.__ModuleLoader__.load`
 // and dies in node — mock it away so the imports resolve without the host
-// bundle. This spec mounts the two shell.overlay dialogs, so it needs the
+// bundle. This spec mounts the shell.overlay rename dialog, so it needs the
 // Modal/Button stub that renders its children (ui-primitives-dialog.ts), not
 // the null-returning one the other specs use — otherwise the dialog's title
 // and confirm/cancel buttons never appear.
@@ -29,10 +31,8 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import {
   SessionRenameDialog,
 } from '../src/sidebar-fork/session-tree/browser/RenameSession.tsx'
-import { SessionArchiveConfirmDialog } from '../src/sidebar-fork/session-tree/browser/session-actions/ArchiveSession.tsx'
 import { RowActionToast } from '../src/sidebar-fork/session-tree/browser/RowActionToast.tsx'
 import type { RowToast } from '../src/sidebar-fork/session-tree/browser/contract/slots.ts'
-import type { SessionArchiveConfirmDialogProps } from '../src/sidebar-fork/session-tree/browser/contract/slots.ts'
 // register.ts 常量：复制件的 overlay 条目 id 与官方的不撞。
 import { SESSION_TREE_SLOT, SESSION_TREE_SOURCES_SLOT } from '../src/sidebar-fork/session-tree/register.ts'
 // 复制件浏览器用的是 workspace namespace 的词典
@@ -106,7 +106,8 @@ describe('行内改名对话框（§4.4 C6）', () => {
     await act(async () => { renameRequest.set({ sessionId: 's1', currentTitle: '旧标题' }) })
     await flushFrame()
     expect(container.textContent).toContain(t('rename.session.title'))
-    // Confirming calls the copy's own rename hop.
+    // Confirming renames through the injected hop (the official `renameSession`:
+    // one workspaceOperation retain around session.rename).
     const confirm = Array.from(container.querySelectorAll('button')).find(b => b.textContent === t('rename'))!
     await act(async () => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     expect(renameSession).toHaveBeenCalledWith('s1', '旧标题')
@@ -124,56 +125,6 @@ describe('行内改名对话框（§4.4 C6）', () => {
     // The copy writes its own store; the official store stays untouched → no dialog.
     await act(async () => { officialRequest.set(null) })
     expect(container.textContent).toBe('')
-    await act(async () => { root.unmount() })
-  })
-})
-
-describe('停止并归档确认框（§4.4 C5）', () => {
-  it('复制件 archiveRequest 收到请求时弹出确认框，确认走复制件 stopAndArchiveSession', async () => {
-    const archiveRequest = createSnapshotStore<{
-      sessionId: string; displayTitle: string; activity: readonly { kind: string; items?: { id: string; label?: string }[] }[]
-    } | null>(null)
-    const stopAndArchiveSession = vi.fn().mockResolvedValue(undefined)
-    const settleSessionArchive = vi.fn()
-    const { container, root } = await mount(createElement(SessionArchiveConfirmDialog, {
-      useArchiveRequest: observeStore(archiveRequest) as unknown as SessionArchiveConfirmDialogProps['useArchiveRequest'],
-      settleSessionArchive,
-      stopAndArchiveSession,
-      t,
-    }))
-    expect(container.textContent).toBe('')
-    await act(async () => {
-      archiveRequest.set({ sessionId: 's1', displayTitle: '跑着的任务', activity: [{ kind: 'turn' }] })
-    })
-    await flushFrame()
-    expect(container.textContent).toContain(t('archive.confirm.title'))
-    // Confirming calls the copy's own stop-and-archive hop.
-    const confirm = Array.from(container.querySelectorAll('button')).find(b => b.textContent === t('archive.confirm.action'))!
-    await act(async () => { confirm.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-    expect(stopAndArchiveSession).toHaveBeenCalledWith('s1')
-    await act(async () => { root.unmount() })
-  })
-
-  it('cancel 只关闭对话框，不触发归档', async () => {
-    const archiveRequest = createSnapshotStore<{
-      sessionId: string; displayTitle: string; activity: readonly { kind: string }[]
-    } | null>(null)
-    const stopAndArchiveSession = vi.fn()
-    const settleSessionArchive = vi.fn()
-    const { container, root } = await mount(createElement(SessionArchiveConfirmDialog, {
-      useArchiveRequest: observeStore(archiveRequest) as unknown as SessionArchiveConfirmDialogProps['useArchiveRequest'],
-      settleSessionArchive,
-      stopAndArchiveSession,
-      t,
-    }))
-    await act(async () => {
-      archiveRequest.set({ sessionId: 's1', displayTitle: '跑着的任务', activity: [] })
-    })
-    await flushFrame()
-    const cancel = Array.from(container.querySelectorAll('button')).find(b => b.textContent === t('cancel'))!
-    await act(async () => { cancel.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-    expect(stopAndArchiveSession).not.toHaveBeenCalled()
-    expect(settleSessionArchive).toHaveBeenCalledOnce()
     await act(async () => { root.unmount() })
   })
 })
@@ -218,7 +169,7 @@ describe('行提示条渲染到复制件自己的孔（§4.4）', () => {
     const officialIds = new Set([
       'workspace.session-rename', 'workspace.session-archive', 'workspace.row-toast',
     ])
-    const copyOverlayIds = ['threadharbor.session-rename', 'threadharbor.session-archive']
+    const copyOverlayIds = ['threadharbor.session-rename']
     for (const id of copyOverlayIds) {
       expect(officialIds.has(id), `复制件 overlay 条目 id 撞了官方 id: ${id}`).toBe(false)
     }

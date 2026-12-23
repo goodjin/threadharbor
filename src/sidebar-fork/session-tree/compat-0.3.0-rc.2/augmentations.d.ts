@@ -224,7 +224,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 }
 
 /* ------------------------------------------------------------------ *
- * 0.3.0-rc.2 dsh-agent-preset-registry/types 的 Remote 错误码（navigation.ts 读取）
+ * 0.3.0-rc.2 dsh-agent-preset-registry/types 的 Remote 错误码（原 navigation.ts 读取，
+ * 该文件 2026-12-23 起不再复制；声明保留）
  * ------------------------------------------------------------------ */
 
 declare module '@deepseek-ai/dsh-typert-protocol' {

@@ -1,10 +1,12 @@
 /**
  * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
  * 0.3.0-rc.2): registration moved from official sidebar.workspaces hole to
- * fork's own threadharbor.sidebar.sessionTree hole; independent view-state
- * key with first-seed from official; fork-order forwarding; workspace menu
- * rename/delete via copy dialogs; ⌘K/⌘O shortcut compensation; archived-filter
- * bidirectional mirror to official key. Unrelated parts stay official-original.
+ * fork's own threadharbor.sidebar.sessionTree hole; navigation goes through the
+ * official `uiWorkspace` service (never a second instance); independent
+ * view-state key with first-seed from official; fork-order forwarding; workspace
+ * menu rename/delete via copy dialogs; ⌘K/⌘O shortcut compensation;
+ * archived-filter bidirectional mirror to official key. Unrelated parts stay
+ * official-original.
  *
  * Registration entry for the session-tree sidebar browser.
  *
@@ -19,14 +21,23 @@
  * the apply-layer contributions it owns — the Session menu, the workspace
  * context-menu actions, the row-leading/hover/trailing slot occupants, the
  * archive/pin row-action buttons — keep working unchanged and MUST NOT be
- * re-registered here. The shell-overlay rename/archive surfaces likewise
- * stay in charge of the official (unloaded) list. The row-action toast is
- * the one exception: the fork dispatches its own copy notices through its
- * own overlay entry (`threadharbor.row-toast`) rendering the copied
- * RowActionToast, because the fork never renders the official keyed toast
- * hole (`workspace.toast`) and the official overlay entry's keyed renderer
- * would never mount. The two overlay entries carry distinct ids, so both
- * can register side by side.
+ * re-registered here. The archive confirmation surface likewise stays in
+ * charge of the official apply. Two overlay entries are the exceptions, each
+ * under its own threadharbor-prefixed id so both sides register side by side:
+ * the row double-click rename dialog (it opens from the copy's own request
+ * store, design §4.4 C6) and the row-action toast (`threadharbor.row-toast`),
+ * through which the fork dispatches the few notices its own callbacks raise.
+ *
+ * Navigation is the official service's (design §4.4 C7). Every session /
+ * workspace operation the tree starts — open, new session, unarchive — calls
+ * `ctx.get('uiWorkspace')`: the one `UiWorkspaceService` the official apply
+ * registers as the cordis service. The tree never constructs its own instance.
+ * The main view follows `retainedBy.mainView` reference counts
+ * (dsh-client-ui-session `publishMain`): the current Session stays current
+ * while any main-view reference to it remains, and a second service instance
+ * would hold a second reference on the Session it restored at startup that
+ * only its own `openSession` ever releases — so no click through the copy
+ * could switch the main view (2026-12-23 现场).
  *
  * Local changes relative to the official `apply` (@deepseek-ai/dsh-client-ui-workspace
  * 0.3.0-rc.2 src/client/index.ts):
@@ -53,17 +64,14 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { ISessions, SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ISessions, SessionTarget } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { IWorkspaces, WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
-  DirectoryFlowSlotName, ForkSessionInjected, PinSessionInjected,
-  ArchiveSessionInjected, RowToast, RowToastInjected, RowToastState, SessionArchiveConfirmInjected,
-  RenameSessionInjected, SessionRenameDialogInjected, WorkspaceBrowserInjected,
+  DirectoryFlowSlotName, RowToast, RowToastInjected, RowToastState,
+  SessionRenameDialogInjected, WorkspaceBrowserInjected,
 } from './browser/contract/slots.ts'
-import type { WorkspaceBrowserProps } from './browser/contract/slots.ts'
+import type { StartSessionOptions, WorkspaceBrowserProps } from './browser/contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcutKeys } from './browser/shortcuts.ts'
-import { UiWorkspaceService } from './browser/navigation.ts'
 import { createWorkspaceViewStore } from './browser/stores.ts'
 import { reconcileManualOrder } from './browser/tree.ts'
 import type { WorkspaceViewStoreActions } from './browser/stores.ts'
@@ -71,20 +79,16 @@ import { WorkspaceBrowser } from './browser/WorkspaceBrowser.tsx'
 import { RowActionToast } from './browser/RowActionToast.tsx'
 import { registerToasts } from './browser/toast/register.ts'
 import { SessionRenameDialog } from './browser/RenameSession.tsx'
-import { SessionArchiveConfirmDialog } from './browser/session-actions/ArchiveSession.tsx'
 // The data-source hole (threadharbor.sessionTree.sources) is declared as a
 // child of the browser registration below; producers register entries into
 // it and the browser renders the hole with the { sourceId, publish } face.
 // The merged store lives here in the registration layer and is injected into
 // the browser as the `sourceRows` prop.
 import { createSessionTreeSourcesStore, SESSION_TREE_SOURCE_ID } from './sources.ts'
-import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { WorkspaceId, WorkspaceArchiveError, SessionActivity } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { SessionArchiveConfirmRequest, WorkspaceActionRequest } from './browser/contract/slots.ts'
+import type { WorkspaceActionRequest } from './browser/contract/slots.ts'
 import { zh, en, ja, es, fr, de, ru, pt } from './browser/locales.ts'
-import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
-import type { PinSessionInjected as PinInjected2, RenameSessionInjected as RenameInjected2 } from './browser/contract/slots.ts'
 // Pull in the official ui-workspace module augmentations (cordis Events/Context
 // merges for workspace/*, ctx.contextMenus, GlobalStandardProps, LocaleNamespaceMap, etc.)
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -102,6 +106,20 @@ const OFFICIAL_VIEW_PERSIST_KEY = 'dsh.workspace.view.v5'
 
 /** Dictionary namespace owned by the copied browser (reuses the `workspace` copy). */
 const NS = 'workspace'
+
+/**
+ * The official `uiWorkspace` service as this tree uses it: the navigation the
+ * official `UiWorkspace` interface declares for the operations the list starts,
+ * plus the runtime `view` property C2 / C5 reach the official view actions
+ * through. Structural on purpose — the service itself belongs to the official
+ * plugin, which is the only party that constructs it.
+ */
+interface OfficialUiWorkspace {
+  openSession(target: SessionTarget): void
+  startSession(workspaceId?: WorkspaceId, options?: StartSessionOptions): void
+  unarchiveSession(sessionId: SessionId): Promise<void>
+  view?: { actions?: WorkspaceViewStoreActions }
+}
 
 /**
  * One-time seed of this fork's view key from the official blob. First run
@@ -205,9 +223,8 @@ export function installArchivedFilterMemorySync(
  * client entry's `apply` next to the fork sidebar registration, only when the
  * fork switch is on.
  * @param ctx - client root context.
- * @param config - Host-synced navigation configuration.
  */
-export function apply(ctx: Context, config?: { readonly recentViewLimit: ObservableSnapshot<number | undefined> }): void {
+export function apply(ctx: Context): void {
   const sessions = ctx.get('sessions') as ISessions
   const workspaces = ctx.get('workspaces') as IWorkspaces
 
@@ -233,19 +250,22 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
 
-  // ---- Official view actions (C2 A/B + C5 memory sync) ----
-  // The private `view` field is a plain runtime property on the uiWorkspace
-  // service instance (cordis returns non-function untracked fields verbatim),
-  // so read it through ctx.get. When present, C2 forwards manual-order
-  // fork/pin from the official actions into the copy store (path A) and C5
-  // syncs the archived filter between the two live stores in memory; when it
-  // is absent, C2 falls back to wrapping the copy's actions with persisted-key
-  // forwarding (path B) and C5 falls back to patching the official persisted
-  // key.
-  const officialUiWorkspace = ctx.get('uiWorkspace') as unknown as {
-    view?: { actions?: WorkspaceViewStoreActions }
-  } | undefined
-  const officialViewActions = officialUiWorkspace?.view?.actions
+  // ---- The official `uiWorkspace` service (C7 navigation; C2 path A + C5 memory sync) ----
+  // The official apply registers exactly one `UiWorkspaceService` as the cordis
+  // service and restores the startup selection through it, so it must be the
+  // only party holding a main-view reference on behalf of this list: every
+  // navigation the copy starts goes to it (open / startSession / unarchive).
+  // Its private `view` field is a plain runtime property on the instance
+  // (cordis returns non-function untracked fields verbatim), so C2 / C5 reach
+  // the official view actions through the same object; when those actions are
+  // absent, C2 falls back to persisted-key forwarding (path B) and C5 to
+  // patching the official persisted key.
+  const officialUiWorkspace = ctx.get('uiWorkspace') as unknown as OfficialUiWorkspace | undefined
+  if (officialUiWorkspace === undefined) {
+    throw new Error('session-tree: the official uiWorkspace service is required — it owns session navigation')
+  }
+  const uiWorkspace = officialUiWorkspace
+  const officialViewActions = uiWorkspace.view?.actions
   const hasOfficialOrderActions = typeof officialViewActions?.placeForkOrder === 'function'
     && typeof officialViewActions?.pinSessionOrder === 'function'
   const hasOfficialArchivedActions = typeof officialViewActions?.setArchivedFilter === 'function'
@@ -266,14 +286,6 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
   // A (preferred): wrap the official actions to also write the copy's store.
   // B (fallback): wrap the copy's actions to also write the official persisted
   // key. Both paths use two separate store instances to avoid recursion.
-
-  // The compat ClientRemote adds the desktop directory picker (0.3.0-rc.2) on
-  // top of the installed 0.2.0-rc.2 remote; the runtime desktop build provides it.
-  const compatRemote = ctx.remote as unknown as ClientRemote
-  const uiWorkspace = new UiWorkspaceService(
-    ctx, compatRemote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config?.recentViewLimit,
-  )
-
   ctx.effect(() => hasOfficialOrderActions && officialViewActions
     ? wrapViewOrderForward(officialViewActions, copyActions)
     : wrapViewOrderForward(copyActions, null, OFFICIAL_VIEW_PERSIST_KEY), 'session-tree: order forward')
@@ -329,66 +341,31 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     subscribe: (listener: () => void) => ctx.on('connection/reset', listener),
   }
   const openSession: WorkspaceBrowserInjected['open'] = (sessionId) => { uiWorkspace.openSession(sessionId) }
-  // Registry-global sets (the same source the row actions drive): membership is
-  // read through the Workspace Controller snapshot so pin/archive of any row
-  // (this browser or the official apply-layer service) is reflected.
-  const pinnedSet = createSnapshotStore<ReadonlySet<SessionId>>(new Set(workspaces.list.getSnapshot().pinnedSessionIds))
-  const archivedSet = createSnapshotStore<ReadonlySet<SessionId>>(new Set(workspaces.list.getSnapshot().archivedSessionIds))
-  const markSession = (sessionId: SessionId, unread: boolean): void => {
-    ctx.uiSession.sessionStatus.mark(sessionId, unread).catch(() => { notify({ kind: 'readingFailed' }) })
-  }
   const renameRequest = shortcutControls.renameRequest
-  const archiveRequest = createSnapshotStore<SessionArchiveConfirmRequest | null>(null)
   const requestSessionRename = shortcutControls.rename
   // The row's double-click rename writes the copy's own request store
-  // (shortcutControls.state.renameTarget), so the copy's rename dialog — not
-  // the official overlay's — opens; the dialog confirms through the copy's
-  // UiWorkspaceService.renameSession hop.
+  // (shortcutControls.renameRequest), so the copy's rename dialog — not the
+  // official overlay's — opens. Confirming renames exactly as the official
+  // dialog does (ui-workspace index.ts `renameSession`): one `workspaceOperation`
+  // retain around `session.rename`. That is a stateless Host call — no service
+  // state to share, and nothing here holds a Session reference afterwards.
+  const renameSession: SessionRenameDialogInjected['renameSession'] = async (sessionId, title) => {
+    const result = await sessions.using(
+      sessionId,
+      { source: 'workspaceOperation' },
+      reference => reference.binding.session.rename(title),
+    )
+    if (!result.ok) throw new Error(result.error.message)
+  }
   const renameDialogInjected = (): SessionRenameDialogInjected => ({
     hooks: { renameRequest },
     settleSessionRename: () => { shortcutControls.closeRename() },
-    renameSession: (sessionId, title) => uiWorkspace.renameSession(sessionId, title),
+    renameSession,
   })
-  const unarchiveSession = async (sessionId: SessionId): Promise<void> => {
-    try { await uiWorkspace.unarchiveSession(sessionId) } catch (reason: unknown) { console.warn('session unarchive rejected:', reason) }
+  // Unarchive rejections stay console-only, as in the official apply.
+  const unarchiveSession = (sessionId: SessionId): void => {
+    uiWorkspace.unarchiveSession(sessionId).catch((reason: unknown) => { console.warn('session unarchive rejected:', reason) })
   }
-  const pinInjected = (): PinSessionInjected => ({
-    hooks: { pinned: pinnedSet, archived: archivedSet },
-    pinSession: (sessionId) => { uiWorkspace.pinSession(sessionId).catch(() => { notify({ kind: 'pinFailed' }) }) },
-    unpinSession: (sessionId) => { uiWorkspace.unpinSession(sessionId).catch(() => { notify({ kind: 'unpinFailed' }) }) },
-  })
-  ctx.on('workspace/archive-followup-failed', (sessionId: unknown, text: unknown) => {
-    if (typeof sessionId === 'string' && archivedSet.getSnapshot().has(sessionId as SessionId)) {
-      notify({ kind: 'archived', sessionId: sessionId as SessionId, ...(typeof text === 'string' ? { message: text } : {}), tone: 'warning' })
-    }
-  })
-  ctx.on('workspace/archive-followup-settled', (sessionId: unknown) => {
-    if (typeof sessionId === 'string' && archivedSet.getSnapshot().has(sessionId as SessionId)) notify({ kind: 'archived', sessionId: sessionId as SessionId })
-  })
-  const archiveNotice = async (sessionId: SessionId, kind: 'archived' | 'stoppedAndArchived'): Promise<void> => {
-    let message: ArchiveNotice | undefined
-    try {
-      const result = await (ctx as unknown as {
-        waterfall: <T>(event: string, sessionId: SessionId, next: () => Promise<T | undefined>) => Promise<T | undefined>
-      }).waterfall('workspace/archive-notice', sessionId, () => Promise.resolve(undefined))
-      if (result !== undefined) message = result
-    } catch (error) {
-      console.warn('session archive notice unavailable:', error)
-    }
-    notify({ kind, sessionId, ...(message === undefined ? {} : { message: message.text, tone: message.tone }) })
-  }
-  const archiveInjected = (): ArchiveSessionInjected => ({
-    hooks: { archived: archivedSet },
-    archiveSession: (sessionId) => {
-      uiWorkspace.archiveSession(sessionId).then(() => archiveNotice(sessionId, 'archived')).catch((reason: unknown) => {
-        const activity = activeSessionRefusal(reason)
-        if (activity === undefined) { console.warn('session archive rejected:', reason); return }
-        const displayTitle = sessions.list.getSnapshot().byId[sessionId]?.displayTitle ?? sessionId
-        archiveRequest.set({ sessionId, displayTitle, activity })
-      })
-    },
-    unarchiveSession,
-  })
   // C3 compensation: the fork no longer renders the official list, so the official
   // `session.search` / `workspace.add` registrations' counter-pokes go unread. Drive the
   // copy's own search / add-workspace controls from the effective catalog bindings
@@ -404,34 +381,24 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
       return typeof snapshot?.revision === 'string' ? snapshot.revision : undefined
     },
   }), 'session-tree: shortcut keys')
-  const archiveConfirmInjected = (): SessionArchiveConfirmInjected => ({
-    hooks: { archiveRequest },
-    settleSessionArchive: () => { archiveRequest.set(null) },
-    stopAndArchiveSession: async (sessionId) => {
-      await uiWorkspace.archiveSession(sessionId, { stopActivity: true })
-      await archiveNotice(sessionId, 'stoppedAndArchived')
-    },
-  })
   const rowToastInjected = (): RowToastInjected => ({
     hooks: { toast: rowToast },
     dismissToast: () => { rowToast.set(null) },
   })
 
-  // The surfaces the copy's row actions raise live in the frame-wide shell
-  // overlay: they must outlive the row menu the action sat in. Each entry is
+  // The two surfaces the copy raises itself live in the frame-wide shell
+  // overlay: they must outlive the row that asked for them. Each entry is
   // namespaced `threadharbor.*` so it never collides with the official
-  // ui-workspace apply's `workspace.*` overlay entries, which stay in charge of
-  // the official (unloaded) list. Registering them here is safe precisely
-  // because the fork's slot never renders: the official registrations' keyed
-  // hole (`workspace.toast`) goes unwired, so the copy dispatches its own
-  // notices through `threadharbor.sessionTree.toast` instead.
+  // ui-workspace apply's `workspace.*` overlay entries, which stay in charge
+  // of everything the official row buttons, Session menu and shortcuts raise
+  // (rename by shortcut, the stop-and-archive confirmation, the notices of
+  // official actions). The copy registers no archive confirmation: no copy
+  // callback archives a Session, so the official dialog is the only one that
+  // can ever be asked to confirm.
   ctx.slots.inject('shell.overlay', function* () {
     yield ctx.slots.register({
       name: 'shell.overlay', id: 'threadharbor.session-rename', locale: NS, inject: renameDialogInjected,
     }, SessionRenameDialog)
-    yield ctx.slots.register({
-      name: 'shell.overlay', id: 'threadharbor.session-archive', locale: NS, inject: archiveConfirmInjected,
-    }, SessionArchiveConfirmDialog)
     // The row-action notices (copy-owned; the official overlay's keyed toast
     // hole `workspace.toast` is never rendered because the fork unloads the
     // official list, so the official `workspace.row-toast` entry would never
@@ -445,23 +412,6 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
       inject: rowToastInjected,
       children: { 'threadharbor.sessionTree.toast': { kind: 'keyed', scope: 'root' } },
     }, RowActionToast)
-  })
-  const forkInjected = (): ForkSessionInjected => ({
-    forkSession: (sessionId) => {
-      uiWorkspace.forkSession(sessionId, (childId) => {
-        ctx.get('productAnalytics')?.track('branch_session_click', { session_id: childId, parent_session_id: sessionId, click_position: 'sidebar' })
-      }, { allowMigration: false }).catch((error: unknown) => {
-        if (error instanceof Error && error.name === 'SessionForkError' && (error as SessionForkError).rpcError.code === ('session/migration-required' as string)) {
-          notify({ kind: 'forkRequiresOpen', sessionId })
-        }
-      })
-    },
-  })
-  const sessionIdInjected = (): { copySessionId: (sessionId: SessionId) => Promise<void> } => ({
-    copySessionId: async (sessionId) => {
-      const copied = await writeClipboard(sessionId)
-      notify({ kind: copied ? 'sessionIdCopied' : 'sessionIdCopyFailed' })
-    },
   })
   const toastActions = {
     undoArchive: unarchiveSession,
@@ -501,17 +451,6 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
       signal,
     ),
   } as never), 'threadharbor: workspace menu proxy')
-  const archiveAllSessions = (workspaceId: WorkspaceId): void => {
-    uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
-      notify({ kind: 'workspaceSessionsArchived', count: archived.length })
-      if (archived.length > 0) ctx.emit('workspace/sessions-archived', archived)
-    }).catch((reason: unknown) => {
-      const failure = reason instanceof Error && reason.name === 'WorkspaceArchiveError' ? (reason as WorkspaceArchiveError).rpcError : undefined
-      if (failure?.code === 'workspace/sessions-active') { notify({ kind: 'workspaceSessionsActive', count: failure.details.sessions.length }); return }
-      console.warn('workspace sessions archive rejected:', reason)
-      notify({ kind: 'workspaceSessionsArchiveFailed' })
-    })
-  }
   // The data source entry the copied browser consumes: producers registered
   // into SESSION_TREE_SOURCES_SLOT receive this face and publish rows into the
   // merged store; the browser reads the store directly. The entry registers
@@ -563,11 +502,14 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     },
     WorkspaceBrowser,
   ))
-  // The Session menu, the contextMenu.icon contributions, the archive/pin
-  // row-action buttons, and the shell.overlay rename/archive/toast surfaces
-  // are registered by the official ui-workspace apply (still active in the
-  // dsh-web-app bundle). Re-declaring them here would double-register and
-  // throw, so this fork registers only the browser slot above.
+  // Everything else stays with the official ui-workspace apply (still active in
+  // the dsh-web-app bundle): the `uiWorkspace` navigation service, the seven
+  // workspace shortcuts, the Session menu and its actions, the archive/pin
+  // row-action buttons, the stop-and-archive confirmation, and the notices of
+  // official actions. Re-declaring any of them here would double-register and
+  // throw; re-implementing the service would split session navigation in two.
+  // This fork registers only the browser slot above, its rename / toast
+  // overlay entries and the workspace menu proxy.
 }
 
 /** Persisted official view blob shape (dsh-client-store persists the whole state). */
@@ -790,36 +732,3 @@ export async function resolveWorkspaceMenuProxy(
     return []
   }
 }
-
-/**
- * The activity a Host `workspace/session-active` refusal reported, or nothing
- * for any other failure. The class identity check goes by name: client plugin
- * bundles do not share error-class identity.
- */
-function activeSessionRefusal(reason: unknown): readonly SessionActivity[] | undefined {
-  if (!(reason instanceof Error) || reason.name !== 'WorkspaceArchiveError') return undefined
-  const { rpcError } = reason as WorkspaceArchiveError
-  return rpcError.code === 'workspace/session-active' ? rpcError.details.activity : undefined
-}
-
-/** Localized follow-up text for the existing archive notice. */
-interface ArchiveNotice {
-  readonly text: string
-  readonly tone: 'success' | 'warning'
-}
-
-/**
- * Clipboard write helper referenced by the copied official pieces (the
- * session-id "copy" row action). Imported from the package MAIN entry, not the
- * `/client` subpath: the installed `@deepseek-ai/dsh-client-ui-primitives
- * @0.2.0-rc.2` ships no `./client` export, so importing the subpath fails to
- * resolve under vitest's node environment (the client typecheck only passes
- * because tsconfig.client paths remap the subpath to the local compat
- * declaration, which vitest does not read). The main entry is present at
- * runtime and exports `writeClipboard`. The icons the official index pulls from
- * the same subpath are intentionally NOT imported here: this copy references
- * them only by their string slot key, never as a runtime value, so importing
- * them would be dead weight (and the two `IconMail*` glyphs are absent from the
- * installed main entry anyway).
- */
-import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'

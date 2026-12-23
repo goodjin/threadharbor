@@ -108,12 +108,15 @@ import type { RightSidebarEntrySlots, RightSidebarTabRegistry } from '../right-s
  *   等官方目标种类，官方 ui-workspace 声明了它）；
  * - `remoteAccess`：按工作区 id 探测 `workspace/rename` 等能力，决定菜单项
  *   画不画（官方 ui-workspace 声明了它）；
- * - `remote.directoryPicker`：工作区选择器的目录选择命名空间（`register.ts`
- *   构造 UiWorkspaceService 时读 `ctx.remote.directoryPicker`，官方 ui-workspace
- *   声明了它）；
- * - `uiSession` 与 `uiSession.sessionStatus`：复制件在 `register.ts` 的
- *   `markSession` 与 `navigation.ts` 的 `RecentSessionViews` 里读
- *   `ctx.uiSession.sessionStatus`（官方 ui-workspace 声明了它）。
+ * - `remote.directoryPicker`：工作区目录选择流程的命名空间。复制件不自己构造
+ *   导航服务（导航走官方 `uiWorkspace`），这条声明与官方 ui-workspace 保持一致：
+ *   目录流占用者与选择器在渲染期的读取会按 traceable 落到本入口头上；
+ * - `uiSession` 与 `uiSession.sessionStatus`：复制件的会话行与子行经根标准钩子
+ *   读会话状态，读取同样按 traceable 落在本入口头上（官方 ui-workspace 也
+ *   声明了它们）；
+ * - `uiWorkspace`：会话树发起的导航（打开 / 新建 / 取消归档）全部走官方这个
+ *   服务，复制件不构造第二个实例——主区按 main-view 引用计数判定当前会话，
+ *   第二个实例会让任何点击都切不过去（设计 §4.4 C7，2026-12-23 现场）。
  */
 export const inject = ['slots', 'layout', 'remote', 'remote.settings', 'remote.session', 'remote.workspaceFiles', 'remote.directoryPicker', 'uiConversation', 'uiWorkspace', 'sessions', 'workspaces', 'shortcuts', 'contextMenus', 'remoteAccess', 'uiSession', 'uiSession.sessionStatus', 'locale']
 

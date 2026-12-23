@@ -1,6 +1,7 @@
 /**
  * 转发声明（编译期兼容层）：@deepseek-ai/dsh-api-remotes@0.2.0-rc.2 已装，但它的 `/client`
- * 入口缺 0.3.0-rc.2 的 `DirectoryListing`（navigation.ts 用到），且 `ClientRemote` 上缺
+ * 入口缺 0.3.0-rc.2 的 `DirectoryListing`（原 navigation.ts 用到，该文件 2026-12-23 起
+ * 不再复制，声明保留给目录流相关类型），且 `ClientRemote` 上缺
  * 0.3.0-rc.2 的 `directoryPicker` 命名空间。这里转发已装包的真实声明，再补上新增部分。
  * 由 tsconfig.client.json 的 paths 把 `@deepseek-ai/dsh-api-remotes/client` 指到本文件。
  * 来源：0.3.0-rc.2 的 dsh-api-workspace-controller/src/types.ts、dsh-host-directory-picker/src/types.ts、
@@ -37,7 +38,7 @@ export interface DirectoryListing {
   truncated: boolean
 }
 
-/** 0.3.0-rc.2 `ctx.remote.directoryPicker` namespace (the subset navigation.ts calls). */
+/** 0.3.0-rc.2 `ctx.remote.directoryPicker` namespace (kept for directory-flow typings; the copy no longer calls it itself). */
 export interface DirectoryPickerRemote {
   pick(signal?: AbortSignal): Promise<RemoteResult<string | null>>
   list(path: string | undefined, signal?: AbortSignal): Promise<RemoteResult<DirectoryListing>>

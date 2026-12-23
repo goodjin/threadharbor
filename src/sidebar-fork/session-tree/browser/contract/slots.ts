@@ -10,7 +10,11 @@
  *   `SessionRowScheduleOwnerProps` seat type (the fork does not re-register
  *   the conversation empty-state picker or the schedule seats);
  * - added `threadharbor.sidebar.sessionTree` / `threadharbor.sessionTree.sources`
- *   declarations (owned by the fork, declared by the fork's shell registration).
+ *   declarations (owned by the fork, declared by the fork's shell registration);
+ * - `StartSessionOptions` is declared here instead of imported from
+ *   `navigation.ts`: the official service file is not copied (navigation is the
+ *   official `uiWorkspace` service's), so the type travels with its one local
+ *   consumer. Shape unchanged from the official file.
  * Upgrade note: diff against the installed `dsh-client-ui-workspace` version
  * when DSH moves; the slot core rejects redeclaring an existing child key.
  * */
@@ -22,7 +26,7 @@ import type {
 // Type-only: pull the owner SlotMap merges into programs that resolve the
 // runtime shares below.
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { DraftInitializationOptions, EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
@@ -32,9 +36,14 @@ import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/cli
 import type { ArchivedFilter } from '../tree.ts'
 import type { SessionTreeSourceEntry, SessionTreeSourceRow } from '../../sources.ts'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
-import type { StartSessionOptions } from '../navigation.ts'
 import type {} from './toast.ts'
 import type { createWorkspaceViewStore } from '../stores.ts'
+
+/** Content preparation and Agent preset for the Session a Workspace flow opens. */
+export interface StartSessionOptions extends DraftInitializationOptions {
+  /** Agent preset the Session runs; the Host default when omitted. */
+  readonly agentPreset?: string
+}
 
 declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   interface ContextMenuTargetMap {

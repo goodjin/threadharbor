@@ -187,8 +187,8 @@ ForkSidebar（threadharbor，fork 开关开）
 - 来源是已装 0.3.0-rc.2 的解包源码，不用 reference 目录。
 - 放在 `src/sidebar-fork/session-tree/browser/`，文件名、组件名、CSS 模块类名都不改，减少对照成本。
 - 每个文件头写注释：来源包与版本、解包日期、本地改动逐条、升级时怎么对照。
-- 不复制：`index.ts`（换成 fork 的 register）、`navigation.ts`（只有 `shortcuts.ts` 用它的类型）、`shortcuts.ts`（不能重注册）、`context-menus.tsx`、`SessionMenu.tsx`（apply 层官方注册，保留）。
-- `ArchiveSession.tsx`、`PinSession.tsx`：行尾按钮是官方 apply 层条目，照常渲染进复制件的 row.action 槽，不复制。
+- 不复制：`index.ts`（换成 fork 的 register）、`navigation.ts`（只有 `contract/slots.ts` 用它的 `StartSessionOptions` 类型，该类型在复制件的 contract 里就地声明）、`recent-views.ts`（只有 `navigation.ts` 用）、`shortcuts.ts`（不能重注册）、`context-menus.tsx`、`SessionMenu.tsx`（apply 层官方注册，保留）。
+- `ArchiveSession.tsx`、`PinSession.tsx`：行尾按钮是官方 apply 层条目，照常渲染进复制件的 row.action 槽，不复制；归档确认框同理——复制件没有任何会发起归档的回调，官方那一份是唯一会弹的，不复制。
 - **类型漂移（已定做法）**：threadharbor 的 `@deepseek-ai/*` 构建依赖钉在 0.2.0-rc.2，已装是 0.3.0-rc.2。复制件仍以 0.3.0-rc.2 为准；运行时缺的模块都由宿主提供，**不 vendor 任何运行时代码**，构建时当作外部模块（核对 tsdown 客户端配置里 `@deepseek-ai/*` 的外部化规则是否覆盖这些包与子路径，没覆盖就补）；类型只在复制件目录下建一层明确标注的兼容声明目录 `src/sidebar-fork/session-tree/compat-0.3.0-rc.2/`（整包缺失的用 `declare module`，已装但形状不同的用 `paths` 指到转发声明，`Context` 新增属性用接口扩展）。该目录只是编译期的类型兼容层，threadharbor 的构建依赖升到 0.3.0-rc.2 之后应整目录删除。宿主的客户端模块图若要求先到的包声明（`package.json` 的 `dsh.client.inject`），把复制件运行时真正 import 的宿主客户端包加进去。不升级依赖版本、不动 lockfile。
 
 ### 4.3 视图状态与手动排序下的落位
@@ -211,9 +211,14 @@ ForkSidebar（threadharbor，fork 开关开）
 | C3 | ⌘K 搜索、⌘O 添加工作区 | 官方注册还在，拨动的私有计数器没人读 | 桌面走原生键盘桥、其余走 window 冒泡监听；按 catalog 有效按键匹配；驱动复制件自己的搜索框与添加对话框 | **已定**（用户选择：加补偿） |
 | C4 | 工作区「…」菜单的重命名、删除 | 写私有请求，没人消费 | 继续用官方共用弹层；复制件的工作区头改传自有目标种类 `threadharborWorkspace`，该种类上只注册**一条代理贡献**：用 `ctx.contextMenus.resolve` 解析官方 `workspace` 目标并逐项转发（id 沿用原视图 id），官方的 `open-in-app.workspace`、归档与第三方贡献全部保留；只有 rename / delete 两项的 `run` 换成打开复制件自己的对话框 | **已定**（用户选择：复制件自带对话框，不出现两份；实现按代理转发落地） |
 | C5 | 行内提示条与「显示已归档」 | 帧级条目，归档提示的「显示已归档」写官方视图状态 | 复制件自带提示条面（自己的 overlay 条目与 keyed 孔）；归档过滤在官方与复制件两份视图状态之间**双向同步**：官方 actions 可达时做内存态双向转发（`installArchivedFilterMemorySync`，复制件写与官方写都落到两个保存下来的纯写入器上，不递归），不可达时退回官方持久化键的顶层字段写回（`installArchivedFilterMirror`） | 设计定，内存态同步已实现并测试 |
-| C6 | 行内双击改名 | 官方行调注入的 `requestRename` | 复制件自带改名对话框（复制 `RenameSession.tsx`，自己的状态与 overlay 条目 id） | 设计定 |
+| C6 | 行内双击改名 | 官方行调注入的 `requestRename` | 复制件自带改名对话框（复制 `RenameSession.tsx`，自己的状态与 overlay 条目 id）；确认时照官方 `renameSession` 的写法调一次 `sessions.using(…, { source: 'workspaceOperation' }, …)` | 设计定 |
+| C7 | 导航服务：打开、新建、取消归档（归档当前会话、分叉、置顶则全部经官方原件发起） | 官方 apply 构造**唯一**的 `UiWorkspaceService`（`super(ctx, 'uiWorkspace')`），启动恢复时由它持有当前会话的 main-view 引用 | 复制件只调 `ctx.get('uiWorkspace')`，**不构造第二个实例**；官方服务缺席时注册层直接报错，不退回私有实例 | **已修**（2026-12-23 现场，见下） |
 
-照常、不需要处理：会话行菜单六项、官方改名对话框（快捷键路径）、归档确认框、分叉与已读、导航服务、目录选择流程、行首 / 行尾 / 悬停槽里的第三方条目、`workspace.archiveAllSessions`、提示条的「撤销」「打开源会话」（都只调服务，不写视图状态）。
+照常、不需要处理：会话行菜单六项、官方改名对话框（快捷键路径）、归档确认框、分叉与已读、目录选择流程、行首 / 行尾 / 悬停槽里的第三方条目、`workspace.archiveAllSessions`、提示条的「撤销」「打开源会话」（都只调官方服务，不写视图状态）。
+
+**C7 的来由（2026-12-23 现场）。** 实现曾偏离本节：复制了 `navigation.ts` 并在注册层 `new` 了一份不继承 `Service` 的 `UiWorkspaceService`，行的打开 / 新建 / 取消归档都走它。主区显示哪个会话由 `dsh-client-ui-session` 的 `publishMain()` 按 `retainedBy.mainView` **引用计数**判定——当前会话只要还剩一份 main-view 引用就不换。两个服务实例各自启动恢复：持久化的「当前会话」是**真实会话**时，两边都走同步的 `replaceMain(saved)`，各攥一份引用；点 B 时复制件只放掉自己那份 A，官方那份 A 永远在，A、B 各剩一份，主区钉死在 A——此后点任何会话都切不过去，归档当前会话也清不掉主区。全新数据目录里不复现：没有持久化选择时两边的恢复都走 `beginNavigation()`，后到的把先到的取消，只剩一个持有者，所以只看「DOM 里出现了孔」的检查和全新 profile 上的手点都是绿的。
+
+**C7 的纪律。** 复制件相对官方只多「父子树形」这层展示；凡是改变状态的动作，一律调官方已经注册好的服务或原件，不再起任何与官方并行的逻辑实例。交付和 DSH 升级后必须跑 `scripts/probe-session-navigation.mjs`（隔离实例里真实点击：先点一次让「当前会话」成为真实会话，刷新，再点另一行，主区必须换过去）。
 
 **C3 的细节（⌘K / ⌘O）。**
 
@@ -433,6 +438,7 @@ threadharbor（实现已按下列测试文件落地）：
 | 布局门禁测试（`session-tree-layout.spec.tsx`） | 窄轨折叠时不渲染 `threadharbor.sidebar.sessionTree` 孔（父行/子行不挂载）；看远端（嵌入远端页面）时不渲染会话树孔 |
 | 子行/父行组件测试（`session-tree-child-row.spec.ts`、`session-tree-row.spec.tsx`） | 子行标题回退角色名→id、角色标签、工作状态、缩进、点击打开、选中高亮、中英双语；父行有子会话才出箭头、展开态切换、无子会话不画箭头；父行同时渲染展开箭头与行首槽（`sidebar.session.row.leading` 不被箭头吞掉，箭头在独立格） |
 | 注册与钩子测试（`sidebar-fork.spec.ts`、`session-tree-overlay.spec.ts`） | 新孔声明带 `inject: SIDEBAR_SECTION_INJECT`；外壳渲染新孔时传 `hookContext`；复制件 overlay 条目 id 不与官方相撞；行提示条渲染到 `threadharbor.sessionTree.toast` |
+| 导航走官方服务（C7，`session-tree-navigation.spec.ts`） | 注册期不调用 `sessions.retain`（没有第二个 main-view 持有者）；点击 / 新建 / 取消归档逐个落到官方 `uiWorkspace` 的同名方法、实参原样透传；行内改名确认 = 一次 `workspaceOperation` retain 包住 `session.rename`、Host 拒绝时抛错；官方服务缺席时报错不退回私有实例；只注册改名与提示条两个 overlay |
 
 dsh-router：
 
@@ -443,7 +449,7 @@ dsh-router：
 | 派发单测 | 派发写分工记录时带上 `parentSessionId` |
 | 浏览器数据源单测 | 孔没声明时不注册；挂载推送、卸载撤回；缺 `parentSessionId` 的行用会话清单补；页面不可见时暂停；失败保留旧数据 |
 
-门禁：两仓各自按自己的 README / AGENTS.md 跑类型检查、测试、构建。实机验收由用户重启桌面版后走 §6 的路径，并逐条对照验收 1–7；网页版另走一遍 ⌘K / ⌘O。
+门禁：两仓各自按自己的 README / AGENTS.md 跑类型检查、测试、构建。实机验收走两步：先在隔离实例里跑 `scripts/probe-session-navigation.mjs`（真实点击 24 项，含「上次查看的是真实会话」后的切换、官方新建 / 归档当前会话 / 撤销 / 置顶、复制件改名、⌘K，步骤见文件头；2026-12-23 修复时同一脚本在旧代码上 21/24、新代码 24/24），再由用户重启桌面版后走 §6 的路径，并逐条对照验收 1–7；网页版另走一遍 ⌘K / ⌘O。
 
 ## 9. 风险与未验证项
 
