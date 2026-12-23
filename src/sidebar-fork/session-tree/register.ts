@@ -278,18 +278,40 @@ export function apply(ctx: Context, config?: { readonly recentViewLimit: Observa
     ? wrapViewOrderForward(officialViewActions, copyActions)
     : wrapViewOrderForward(copyActions, null, OFFICIAL_VIEW_PERSIST_KEY), 'session-tree: order forward')
 
-  ctx.slots.provideRoot({
-    hooks: { workspaces: workspaces.list },
-    keyedHooks: {
-      // KeyedStandardSource returns a HostObservable per (key, member); the
-      // installed 0.2.0-rc.2 type is exactly that resolver.
-      workspaceAccess: ((workspaceId: WorkspaceId, action: string) => {
-        const snap = ctx.remoteAccess.source('workspace', workspaceId, action)
-        return { getSnapshot: () => snap.getSnapshot(), subscribe: (l: () => void) => snap.subscribe(l) }
-      }) as never,
-    },
-  })
-  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'session-tree: dictionaries')
+  // The `workspaces` standard hook and the `workspaceAccess` keyed hook are
+  // root contributions the official `@deepseek-ai/dsh-client-ui-workspace`
+  // already provides from its own `apply` (it is a hard dependency of
+  // dsh-web-app, so its apply always runs). Re-providing them here throws
+  // `duplicate root standard hook 'workspaces'` from the slot core's
+  // `copyUnique`, which `safeRegister` swallows — the whole session tree then
+  // fails to register and the official flat list stays on screen. The tree
+  // reads the same `workspaces` service via `ctx.get('workspaces')` and its
+  // `WorkspaceBrowser` consumes the hooks off the root binding the official
+  // publishes, so nothing is lost by not re-providing. (The design doc §3.3
+  // rejected `provideRoot` as a registration path for the entry's own hooks; the
+  // root hooks here are the official's to publish, not ours to duplicate.)
+  //
+  // The `workspace` locale namespace is the same one the official
+  // `@deepseek-ai/dsh-client-ui-workspace` registers from its own `apply`
+  // (it is a hard dependency of dsh-web-app, so it always runs first). These
+  // dictionaries are a verbatim copy of the official's, so re-registering
+  // throws `locale namespace "workspace" already has locale "zh"` — which
+  // `safeRegister` swallows and the whole tree fails to mount. Register
+  // tolerantly: if the official already published `workspace`, keep its
+  // dictionaries; otherwise publish our copy so the tree is self-contained
+  // when the official is absent.
+  ctx.effect(() => {
+    try {
+      return ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt })
+    } catch (error) {
+      // The official `@deepseek-ai/dsh-client-ui-workspace` already published
+      // the `workspace` namespace (its apply always runs first); these
+      // dictionaries are a verbatim copy, so the duplicate registration is a
+      // no-op we can safely ignore. Any other error rethrows.
+      if (!(error instanceof Error && error.message.includes('already has locale'))) throw error
+      return () => {}
+    }
+  }, 'session-tree: dictionaries')
   const shortcutControls = createWorkspaceShortcutControls()
 
   const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {

@@ -25,10 +25,17 @@
 # gateway, mesh federation sync, Tailscale bridge and SSH deploy surfaces are
 # gone (the center node replaces them).
 #
-# ui-sidebar is deliberately NOT disabled any more. It used to be, because the
-# hostd-backed sidebar replaced it; now that the ACP sessions are ordinary DSH
-# sessions, the stock sidebar is the correct surface, and this plugin only adds
-# the cross-host view beside it.
+# ui-sidebar IS disabled again (2026-12-23): the left-column session-tree fork
+# (src/sidebar-fork/) registers its own `sidebar` entry, and the slot core
+# rejects a second `single` registration at the same priority
+# ("single slot "sidebar" already has a registration") — with the stock sidebar
+# active the fork loses, `threadharbor.sidebar.sessionTree` never mounts and
+# the flat official list stays on screen. The fork switch
+# (`threadharbor.sidebarFork=off`) is the rollback: turn it off and re-enable
+# this row (design doc §4.8, both steps required).
+
+- id: ui-sidebar
+  disabled: true
 
 - insert:
     # 主机侧的设置槽：登记簿与本机默认身份经 remote.settings 存进这份
