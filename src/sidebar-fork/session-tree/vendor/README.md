@@ -41,6 +41,15 @@ primitives / client-store / cordis）。本目录做同样的事：把这些包�
 
 所有复制件保持与官方**逐字一致的行为**，只改 import 指向本地文件。
 
+## 构建期注意：纯 JS 复制件要手工拷进 lib/types
+
+`tsc` 未开 `allowJs`，`vendor/fuzzysort.js`（上游逐字节拷贝的纯 JS）不会被编译
+输出到 `lib/types/`；而 tsdown 是**从 `lib/types/` 打包**的，text-search 按
+相对路径引它，缺了就 `UNRESOLVED_IMPORT: Could not resolve './fuzzysort.js'`。
+`scripts/build.sh` 在两条 tsc 之后把 `src/.../vendor/*.js` 原样拷到
+`lib/types/.../vendor/`——新增纯 JS 复制件时无需额外配置，但要保持 `.js`
+后缀（`.ts` 会被 tsc 严格类型检查，上游无类型注定红）。
+
 ## 何时删除
 
 当 threadharbor 的浏览器半边不再从这 4 个包 import 任何东西（例如树形功能下线、
