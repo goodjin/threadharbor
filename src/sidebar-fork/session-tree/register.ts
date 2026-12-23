@@ -92,6 +92,20 @@ import { zh, en, ja, es, fr, de, ru, pt } from './browser/locales.ts'
 // Pull in the official ui-workspace module augmentations (cordis Events/Context
 // merges for workspace/*, ctx.contextMenus, GlobalStandardProps, LocaleNamespaceMap, etc.)
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+// The same type-only pulls the official ui-workspace entry makes (index.ts):
+// each line loads one host package's declaration merges into this program.
+// Type-only: pulls the Controller service merges.
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-api-workspace-controller/client'
+// Type-only: pulls the locale plugin's Context merge (ctx.locale).
+import type {} from '@deepseek-ai/dsh-client-locale/client'
+// Type-only: pulls the SlotRegistry service merge (ctx.slots).
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+// Type-only: pulls the Session root standard-hook merge.
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+// Type-only: pulls the useSessionStatus root standard-hook merge.
+import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 
 /** Slot the copied browser registers under (this fork's own hole). */
 export const SESSION_TREE_SLOT = 'threadharbor.sidebar.sessionTree'

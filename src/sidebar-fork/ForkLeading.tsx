@@ -2,22 +2,24 @@
  * Fork of DSH's window-chrome controls for the fully hidden sidebar
  * (the frame's `shell.leading` seat).
  *
- * Source: `@deepseek-ai/dsh-client-ui-sidebar` 0.2.0-rc.2,
- * `packages/client/ui-sidebar/src/client/HeaderLeadingControls.tsx`
- * (reference checkout under `reference/deepseek-harness/packages/client/ui-sidebar/`).
+ * Source: `@deepseek-ai/dsh-client-ui-sidebar` 0.3.0-rc.2,
+ * `src/client/HeaderLeadingControls.tsx` (the published package ships its
+ * sources).
  * Only the component name and the stylesheet name changed; the slot name and
- * toggle action are upstream's. The New Session control is intentionally omitted.
- * The seat exists
- * because macOS desktop hides the collapsed column entirely, so the official
- * sidebar registers this occupant in the same `apply` — the fork must register
- * it too, or the controls disappear with the row that owned them.
+ * toggle action are upstream's, and so is the `data-sidebar-opener` mark the
+ * drawer's focus restore looks for. The New Session control is intentionally
+ * omitted (user decision 2026-12-18), together with the `session/create`
+ * access check and the key hint that served only it.
+ * The seat exists because macOS desktop hides the collapsed column entirely
+ * and a narrow viewport turns it into a drawer, so the official sidebar
+ * registers this occupant in the same `apply` — the fork must register it
+ * too, or the controls disappear with the row that owned them.
  */
-import { IconPanelLeftOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconPanelLeftOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: pulls the frame's shell.leading slot declaration.
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-// Type-only, from the sidecar package (0.2.0-rc.2, `src/client/contract/slots.ts`):
-// the injected face is the shell's, unchanged.
+// Type-only, from the sidecar package: the injected face is the shell's, unchanged.
 import type { SidebarRootInjected } from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { RuntimeT } from '../locales.ts'
 import css from './ForkLeading.module.css'
@@ -45,6 +47,7 @@ export function ForkLeading({ toggleSidebar, useShortcuts, t }: ForkLeadingProps
     <div className={css.controls}>
       <Tooltip label={t('toggle.open')} shortcutKeys={shortcut?.keys} delayMs={500}>
         <button
+          data-sidebar-opener
           type="button"
           className={css.iconButton}
           aria-label={t('toggle.open')}

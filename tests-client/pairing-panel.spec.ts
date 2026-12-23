@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { realSlotCore } from './helpers/host-client-module.ts'
 import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import {
@@ -26,6 +26,9 @@ import type { SidebarRightTabDefinition } from '@deepseek-ai/dsh-client-ui-sideb
 import type { RightSidebarTabRegistry } from '../src/right-sidebar-entries.tsx'
 import { zh } from '../src/locales.ts'
 import type { ClientLocaleKey } from '../src/locales.ts'
+
+/** The real slot registry core, loaded the way the host loads it (see the helper). */
+const SlotCore = realSlotCore()
 
 /** 源语言 t：和框架合成的座位同一个替换规则（{name} 占位符）。 */
 function zhT(key: ClientLocaleKey, params?: Record<string, unknown>): string {

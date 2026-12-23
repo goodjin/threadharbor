@@ -1,6 +1,6 @@
 # 左侧会话列表树形化：Router 子会话嵌套在父会话下（实施方案）
 
-- 日期：2026-12-21（初稿）；2026-12-21 修订稿 v4（按复审记录 `da7389dc-2114-423e-8a4d-e20dfa0ab6bd` / `d0c0ac50-7225-4bef-ba6f-216a8356e761` 修订：§4.3 路径 B 按官方语义真正写入持久化键并加还原、§4.4 C4 改为单条代理贡献、§4.7 多层递归与父行箭头独立格、§8 测试口径同步）；2026-12-21 修订稿 v2（按设计找茬报告 `fc5218a1-8152-44a3-b97b-e710138638f9` 修订，五处阻断 B1–B5 与五项非阻断 N1–N5 全部处理，见附录 A）；2026-12-21 修订稿 v3（按设计复核记录 `8710557a-f10c-433f-8baf-d05be36a274e` 修订：§4.6 基线时刻与手动收起保留、§4.4 C5 双向同步、§5.1 写入路径保留 `parentSessionId`、§10 D5 口径、§4.3 C2 已核实、§4.4 C3 / C4 实现注意、§4.1 客户端服务声明补齐）
+- 日期：2026-12-21（初稿）；2026-12-21 修订稿 v4（按复审记录 `da7389dc-2114-423e-8a4d-e20dfa0ab6bd` / `d0c0ac50-7225-4bef-ba6f-216a8356e761` 修订：§4.3 路径 B 按官方语义真正写入持久化键并加还原、§4.4 C4 改为单条代理贡献、§4.7 多层递归与父行箭头独立格、§8 测试口径同步）；2026-12-21 修订稿 v2（按设计找茬报告 `fc5218a1-8152-44a3-b97b-e710138638f9` 修订，五处阻断 B1–B5 与五项非阻断 N1–N5 全部处理，见附录 A）；2026-12-21 修订稿 v3（按设计复核记录 `8710557a-f10c-433f-8baf-d05be36a274e` 修订：§4.6 基线时刻与手动收起保留、§4.4 C5 双向同步、§5.1 写入路径保留 `parentSessionId`、§10 D5 口径、§4.3 C2 已核实、§4.4 C3 / C4 实现注意、§4.1 客户端服务声明补齐）；2026-12-24 补记 v5（左栏外壳按官方 `ui-sidebar` 0.3.0-rc.2 重新复制：§4.2 类型依赖升级、兼容层删除，§4.8 外壳的复制范围与设计差异、窄屏浮层与官方抽屉的分工，§8 / §9 同步）
 - 角色：架构设计工程师
 - 任务记录：`d32cc046-a250-4fb2-a874-f1acf0bccecd`
 - 事实依据：桌面版已装 DSH 的客户端包源码（`@deepseek-ai/dsh-client-ui-workspace`、`ui-slots`、`ui-renderer`、`ui-context-menu`、`shortcuts`、`ui-sidebar`、`dsh-api-session-controller`，均为 0.3.0-rc.2），以及桌面主进程 `app.asar/lib/main.js`、预加载 `lib/preload-app.cjs`。v2 的行号是 2026-12-21 用只读方式直接从 `app.asar` 解出后核对的（与 `/tmp/dsh-asar-src` 的解包结果逐文件一致）。`threadharbor` main `313bad8`，dsh-router 当前工作区。
@@ -189,7 +189,7 @@ ForkSidebar（threadharbor，fork 开关开）
 - 每个文件头写注释：来源包与版本、解包日期、本地改动逐条、升级时怎么对照。
 - 不复制：`index.ts`（换成 fork 的 register）、`navigation.ts`（只有 `contract/slots.ts` 用它的 `StartSessionOptions` 类型，该类型在复制件的 contract 里就地声明）、`recent-views.ts`（只有 `navigation.ts` 用）、`shortcuts.ts`（不能重注册）、`context-menus.tsx`、`SessionMenu.tsx`（apply 层官方注册，保留）。
 - `ArchiveSession.tsx`、`PinSession.tsx`：行尾按钮是官方 apply 层条目，照常渲染进复制件的 row.action 槽，不复制；归档确认框同理——复制件没有任何会发起归档的回调，官方那一份是唯一会弹的，不复制。
-- **类型漂移（已定做法）**：threadharbor 的 `@deepseek-ai/*` 构建依赖钉在 0.2.0-rc.2，已装是 0.3.0-rc.2。复制件仍以 0.3.0-rc.2 为准；运行时缺的模块都由宿主提供，**不 vendor 任何运行时代码**，构建时当作外部模块（核对 tsdown 客户端配置里 `@deepseek-ai/*` 的外部化规则是否覆盖这些包与子路径，没覆盖就补）；类型只在复制件目录下建一层明确标注的兼容声明目录 `src/sidebar-fork/session-tree/compat-0.3.0-rc.2/`（整包缺失的用 `declare module`，已装但形状不同的用 `paths` 指到转发声明，`Context` 新增属性用接口扩展）。该目录只是编译期的类型兼容层，threadharbor 的构建依赖升到 0.3.0-rc.2 之后应整目录删除。宿主的客户端模块图若要求先到的包声明（`package.json` 的 `dsh.client.inject`），把复制件运行时真正 import 的宿主客户端包加进去。不升级依赖版本、不动 lockfile。
+- **类型依赖（2026-12-24 已升级）**：threadharbor 的 `@deepseek-ai/*` 开发依赖原先钉在 0.2.0-rc.2、落后于已装的 0.3.0-rc.2，初版靠 `src/sidebar-fork/session-tree/compat-0.3.0-rc.2/` 这层编译期声明桥接。现已全部升到 0.3.0-rc.2（开发依赖写精确版本，`engines.dsh` 与 peers 收成 `>=0.3.0-rc.2 <0.4`），兼容层整目录删除，`tsconfig.client.json` 的 `paths` 一并撤掉，复制件与外壳直接用官方类型。0.3.0 的包入口约定：包根是宿主装载入口（空 `apply`），浏览器代码在 `/client` 子路径，根的类型也指向客户端声明——所以**运行时**一律从 `@deepseek-ai/<包>/client` 取，只取类型时根与 `/client` 都行。仍然**不 vendor 任何运行时代码**：客户端产物只把 react / react-dom / immer / zustand / cordis / `dsh-client-store` / `dsh-client-ui-primitives`（根与 `/client`）留作外部模块，由宿主的模块表提供。宿主的客户端模块图若要求先到的包声明（`package.json` 的 `dsh.client.inject`），把复制件运行时真正 import 的宿主客户端包加进去。
 
 ### 4.3 视图状态与手动排序下的落位
 
@@ -359,9 +359,11 @@ createTreeExpansionStore(): {
 
 ### 4.8 布局、回滚、生命周期
 
-- 外层契约不变（`wide`、`expandSidebar`、section scroller 钩子），所以窄轨（不渲染列表）、嵌入（同一个 ForkSidebar 跑在 iframe 里）、手机布局都不受影响。快照查看器用自己的列表，不接树。
+- 外层契约不变（`wide`、`expandSidebar`、section scroller 钩子），所以窄轨（不渲染列表）、嵌入（同一个 ForkSidebar 跑在 iframe 里）、手机布局都不受影响。快照查看器用自己的列表，不接树。官方抽屉模式（0.3.0-rc.2 起，视口窄于帧的 768px 断点）下外壳同样是 `wide`，会话树照常渲染在抽屉里；在抽屉里点会话行之后，官方帧自己把抽屉收起。
+- **外壳的来源（2026-12-24 重做）**：`ForkSidebar.tsx`、`ForkSidebar.module.css`、`ForkLeading.tsx`、`scroll-handoff.ts`、`panel-pins.ts`、`PanelIcon.tsx` 是官方 `ui-sidebar` 0.3.0-rc.2 的 `SidebarRoot` / `HeaderLeadingControls` 及其依赖的逐字复制件（样式前 918 行与官方逐字节一致），本地改动一律标 `threadharbor:`。与官方的差异只有设计上定下的几条：主机行是列的第一块（macOS 桌面版在标题栏条之后）、不渲染品牌行、没有「新会话」按钮、`plugins` / `schedules` / `dsh-context` / `threadharbor-pairing` 四个入口留在右侧边栏（`RIGHT_SIDEBAR_PANEL_IDS`，不进左栏面板行）。孔与工厂照官方：外壳声明官方 `sidebar` 注册的八个孔（`threadharbor.sidebar.sessionTree` 顶替 `sidebar.workspaces`），并注册 `sidebar.panel.icon`、`sidebar.panel.trailing` 两个工厂，由工厂声明 `sidebar.panellist` 与 `sidebar.panellist.trailing`；`sidebar.panellist.actions` 由官方入口定制插件注册，所以左栏有面板行时面板区末尾会出现官方的「更多」（取消固定的入口、浏览插件、创建插件）。由此补齐的官方行为：抽屉模式（`role=dialog`、`aria-modal`、`data-shortcut-modal`、遮罩、焦点落位与交还）、面板固定 / 取消固定、「更多」菜单、面板行的图标与角标工厂、滚轮接力与拖拽边缘滚动、四个侧栏几何变量（`--dsh-sidebar-inline-padding` 等；会话区的行内边距读它们，旧外壳没给，取到的是空值）。
+- **窄屏浮层与官方抽屉的分工**：`src/mobile-layout.ts` 是本包自己的模块，只在帧的抽屉断点（768px）之上、1024px 之下接手——那里官方帧仍把侧栏当作第一列，本包让侧栏浮在页面上，点遮罩或点导航之后替用户按一下官方的收起按钮。窄于 768px 时官方帧自己就是抽屉，本模块整个让位：不加样式、不拦点击。它按外壳的标记（`data-threadharbor-sidebar`、`data-sidebar-toggle`、`data-sidebar-scrollport`）认侧栏列，**不按「帧的第一个子元素」认**——抽屉模式下排在最前的是官方遮罩，2026-12-24 之前因此抽屉里点会话行、点收起按钮都没有响应。
 - 回滚（现状是**两步**，缺一不可）：
-  1. localStorage 里把 `threadharbor.sidebarFork` 设为 `off`，ForkSidebar 不再注册（`register.ts:12-16, 146-154`），两个新孔都不声明。
+  1. localStorage 里把 `threadharbor.sidebarFork` 设为 `off`，ForkSidebar 不再注册（开关在 `src/sidebar-fork/register.ts`，读 `SIDEBAR_FORK_STORAGE_KEY`），八个孔与两个工厂都不声明。
   2. 官方 `ui-sidebar` 的停用写在本包 `cordis.patch.yml`（`- id: ui-sidebar` / `disabled: true`，随插件分发）；回滚时在 profile 覆盖层写一条同 id、`disabled: false` 的补丁覆盖它，官方 `sidebar` 行恢复后声明 `sidebar.workspaces`，官方浏览器照旧注册并渲染。
   只做第 2 步不做第 1 步会出现两个 `sidebar` 注册，启动即失败。回滚后 dsh-router 往 `threadharbor.sessionTree.sources` 的注入因为没有声明者而静默等待，不取数、不报错。
 - 生命周期：数据源条目随树形浏览器挂载、卸载；`sources` store 在浏览器注册作用域里创建，随 `dispose` 清空；C2 / C5 的动作转发随同一个作用域安装与还原；C3 的监听随浏览器组件挂载与卸载；HMR 下注入寿命跟随声明者。
@@ -439,6 +441,9 @@ threadharbor（实现已按下列测试文件落地）：
 | 子行/父行组件测试（`session-tree-child-row.spec.ts`、`session-tree-row.spec.tsx`） | 子行标题回退角色名→id、角色标签、工作状态、缩进、点击打开、选中高亮、中英双语；父行有子会话才出箭头、展开态切换、无子会话不画箭头；父行同时渲染展开箭头与行首槽（`sidebar.session.row.leading` 不被箭头吞掉，箭头在独立格） |
 | 注册与钩子测试（`sidebar-fork.spec.ts`、`session-tree-overlay.spec.ts`） | 新孔声明带 `inject: SIDEBAR_SECTION_INJECT`；外壳渲染新孔时传 `hookContext`；复制件 overlay 条目 id 不与官方相撞；行提示条渲染到 `threadharbor.sessionTree.toast` |
 | 导航走官方服务（C7，`session-tree-navigation.spec.ts`） | 注册期不调用 `sessions.retain`（没有第二个 main-view 持有者）；点击 / 新建 / 取消归档逐个落到官方 `uiWorkspace` 的同名方法、实参原样透传；行内改名确认 = 一次 `workspaceOperation` retain 包住 `session.rename`、Host 拒绝时抛错；官方服务缺席时报错不退回私有实例；只注册改名与提示条两个 overlay |
+| 外壳注册与渲染（`sidebar-fork.spec.ts`、`sidebar-fork-render.spec.ts`） | 注册顺序与官方一致（两个工厂先于 `sidebar`，随后 `shell.leading`）；八个孔与两个工厂的子孔声明；注入面与官方 `SidebarRootInjected` 同键（`startSession` / `toggleSidebar` / `selectPanel` / `setPinned` / `trackEntryClick` / hooks）；埋点走 `sidebar_menu_click`；设计：主机行在首、无品牌行、无「新会话」、四个入口不进左栏面板行；面板行经工厂渲染图标与角标、「更多」菜单、取消固定与固定回去、`plugins` 不可取消固定；`data-sidebar-*` 标记；抽屉属性（`role=dialog`、`aria-modal`、可访问名、`data-shortcut-modal`）与焦点交还；`ForkLeading` 的打开按钮带 `data-sidebar-opener` |
+| 窄屏布局（`mobile-layout.spec.ts`） | 浮层标记；点遮罩不透给主列并收起；点导航后收起；桌面宽度不插手；壳晚挂载补标记；dispose。官方抽屉模式下让位：不标记、不加样式、抽屉里的点击原样放行、进出抽屉模式时标记撤掉与补回 |
+| 真实槽位核心（`panel-mount.spec.ts`、`pairing-panel.spec.ts`，加载器 `tests-client/helpers/host-client-module.ts`） | 用宿主的模块表加载器加载已装 `dsh-client-ui-slots` 的真实 `SlotCore`，断言工厂与孔在真实核心里登记成功——`/client` 入口与模块表格式的问题，替身核心测不出来 |
 
 dsh-router：
 
@@ -449,16 +454,16 @@ dsh-router：
 | 派发单测 | 派发写分工记录时带上 `parentSessionId` |
 | 浏览器数据源单测 | 孔没声明时不注册；挂载推送、卸载撤回；缺 `parentSessionId` 的行用会话清单补；页面不可见时暂停；失败保留旧数据 |
 
-门禁：两仓各自按自己的 README / AGENTS.md 跑类型检查、测试、构建。实机验收走两步：先在隔离实例里跑 `scripts/probe-session-navigation.mjs`（真实点击 24 项，含「上次查看的是真实会话」后的切换、官方新建 / 归档当前会话 / 撤销 / 置顶、复制件改名、⌘K，步骤见文件头；2026-12-23 修复时同一脚本在旧代码上 21/24、新代码 24/24），再由用户重启桌面版后走 §6 的路径，并逐条对照验收 1–7；网页版另走一遍 ⌘K / ⌘O。
+门禁：两仓各自按自己的 README / AGENTS.md 跑类型检查、测试、构建。实机验收走两步：先在隔离实例里跑 `scripts/probe-session-navigation.mjs`（真实点击 24 项，含「上次查看的是真实会话」后的切换、官方新建 / 归档当前会话 / 撤销 / 置顶、复制件改名、⌘K，步骤见文件头；2026-12-23 修复时同一脚本在旧代码上 21/24、新代码 24/24）；左栏外壳另有 `scripts/probe-sidebar-shell.mjs`（真实浏览器 40 项：设计、几何变量、面板行 /「更多」/ 取消固定、窄轨、抽屉、768–1023px 浮层、模拟 macOS 分支，步骤见文件头；2026-12-24 重做外壳时，旧外壳在同一脚本里恰好只在官方行为那几项上失败——几何变量为空、没有滚动视口、没有工厂图标与角标、没有「更多」、没有 `data-sidebar-opener`——并复现抽屉里点击无响应）；再由用户重启桌面版后走 §6 的路径，并逐条对照验收 1–7；网页版另走一遍 ⌘K / ⌘O。
 
 ## 9. 风险与未验证项
 
 1. **动作转发的入口可达性**（C2、C5）：**已核实**——`ctx.uiWorkspace.view` 是运行时的普通字段（官方视图实例的 `actions` 传给 `UiWorkspaceService` 存成普通字段），cordis 对非函数、无跟踪标记的对象原样返回，`actions` 是稳定对象（§4.3 C2）；退路（在 `ctx.sessions.fork` 上包装）仍要在实现时先验证再用。
 2. **桌面键盘桥是产品内部接口**（C3）：`window.dshDesktop.keyboard` 的消息形状来自预加载脚本，DSH 升级可能变；变了的表现是桌面上 ⌘K / ⌘O 重新失效，不影响其它功能。
 3. **工作区菜单代理的失败文案**（C4）：被代理的第三方动作失败时只显示通用提示（原动作的 `failureLabel` 不在视图里）。
-4. **类型兼容层**：`compat-0.3.0-rc.2/` 只是编译期的声明，与运行时 0.3.0-rc.2 的真实形状是否一致靠实机验证；threadharbor 的 `@deepseek-ai/*` 构建依赖仍是 0.2.0-rc.2、落后于桌面版的 0.3.0-rc.2，**需要另行升级**，升级后整目录删除。
+4. **类型依赖随 DSH 漂移**：2026-12-24 已把 `@deepseek-ai/*` 开发依赖升到 0.3.0-rc.2、删掉 `compat-0.3.0-rc.2/`，复制件与外壳直接用官方类型（§4.2）。残留的风险是 DSH 下一次升级后同样的漂移再来一遍；信号是两套类型检查报错与探针失败，届时升级依赖并重新对照复制件，不再加兼容层。
 5. **别的声明者**：五个子槽在已装客户端包里的其它声明者，实现第一步全量核对（§4.1）。
-6. **ForkSidebar 与已装 ui-sidebar 的九孔漂移**：沿用现状，本次未重新核对。
+6. **外壳与已装 ui-sidebar 的漂移**：2026-12-24 已解决——外壳按 0.3.0-rc.2 的 `SidebarRoot` 重新复制，缺的官方行为（抽屉、面板固定与「更多」、图标 / 角标工厂、滚轮接力与拖拽边缘滚动、焦点管理、`data-sidebar-*` 标记、几何变量）全部补齐，设计差异见 §4.8。尚未在真机验证的：macOS 桌面版的标题栏条与窗口角座位只在网页里模拟过（把 `data-platform` 标成 `darwin`），窗口半透明材质与红黄绿按钮属于 Electron 外壳；Windows 标题栏分支只有类型检查与替身单测覆盖。外壳连同样式约 2200 行，DSH 每次升级都要与官方重新对照（对照办法见容器 `docs/EXPERIENCE.md`）。
 7. **复制件的升级成本**：约 6700 行，DSH 每次升级要重新对照；本方案额外依赖了三处官方内部位置（§2.4 的 `placeFork`、§2.5 的键盘桥、§2.6 的动作 id 拼法），升级时要一并对照。
 8. **轮询**：4 秒一次的小请求，宿主侧靠 mtime 缓存兜住；没有事件通道可换。
 

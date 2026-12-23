@@ -1,30 +1,10 @@
-import { existsSync } from 'node:fs'
 import { defineConfig } from 'vitest/config'
 
-// Two `@deepseek-ai` packages the session-tree browser copy imports are not
-// installed in this worktree's node_modules (`dsh-util-text-search` for
-// TextSearchIndex, `dsh-util-values` for assertNever, `dsh-util-workspace-path`
-// for workspaceTitleOf), so vitest's node resolver cannot find them. All three
-// are provided by the host at 0.3.0-rc.2; for the test run we point the bare
-// specifiers at that host package's ESM entry. This is test-only — it does not
-// touch dependencies, the lockfile, or the shipped bundle (which resolves the
-// packages from the installed node_modules at build/runtime). Remove the
-// aliases once the devDependencies are installed.
-// Host package directory from the unpacked desktop app. Override with
-// DSH_HOST_NODE_MODULES (the `@deepseek-ai` directory) when it lives elsewhere;
-// when the directory is absent the aliases are skipped (the specs that mock
-// these packages keep working, and collection does not fail on a fresh machine).
-const HOST_PKGS = process.env.DSH_HOST_NODE_MODULES ?? '/tmp/dsh-asar/dsh/node_modules/@deepseek-ai'
-const hostPkg = (path: string): string => `${HOST_PKGS}/${path}`
-const hostAliases = existsSync(HOST_PKGS)
-  ? [
-      { find: /^@deepseek-ai\/dsh-client-ui-primitives\/client$/, replacement: hostPkg('dsh-client-ui-primitives/lib/client.js') },
-      { find: /^@deepseek-ai\/dsh-api-workspace-controller\/default-workspace$/, replacement: hostPkg('dsh-api-workspace-controller/lib/types/default-workspace.js') },
-      { find: /^@deepseek-ai\/dsh-util-text-search$/, replacement: hostPkg('dsh-util-text-search/lib/index.js') },
-      { find: /^@deepseek-ai\/dsh-util-values$/, replacement: hostPkg('dsh-util-values/lib/index.js') },
-      { find: /^@deepseek-ai\/dsh-util-workspace-path$/, replacement: hostPkg('dsh-util-workspace-path/lib/index.js') },
-    ]
-  : []
+// The official packages the specs load for real (`@deepseek-ai/dsh-client-ui-*`
+// 0.3.0-rc.2) are devDependencies of this repo, pinned to the version the
+// desktop app ships, so the node resolver finds them in node_modules. Browser
+// code lives under each package's `/client` entry; the package root is the
+// host-loader entry and exports no component (0.3.0 package layout).
 
 export default defineConfig({
   esbuild: {
@@ -34,9 +14,6 @@ export default defineConfig({
     // — without it the classic transform emits bare `React.createElement` and the
     // renderer dies with "React is not defined".
     jsx: 'automatic',
-  },
-  resolve: {
-    alias: hostAliases,
   },
   plugins: [
     // The session-tree browser copy (verbatim from the official ui-workspace)

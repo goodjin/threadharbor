@@ -32,6 +32,12 @@ export const zh = {
   'toggle.collapse': '收起侧边栏',
   /** 全局面板列表的 aria 标签。 */
   'panels.label': '全局面板',
+  /** 窄窗口把左栏变成抽屉时整列的 aria 标签。 */
+  'navigation.label': '导航',
+  /** 面板列表的「更多」按钮，以及把一行从左栏取消固定的文案。 */
+  'panels.more': '更多',
+  'panels.unpin': '从侧边栏取消固定{name}',
+  'panels.unpinTooltip': '从左侧栏取消固定',
   /** 侧栏主机行：入口与列表的可访问名、当前页标记、离线与切换文案。 */
   'hostRow.label': '切换主机',
   'hostRow.triggerLabel': '多主机管理',
@@ -451,6 +457,10 @@ export const en = {
   'toggle.open': 'Open sidebar',
   'toggle.collapse': 'Collapse sidebar',
   'panels.label': 'Global panels',
+  'navigation.label': 'Navigation',
+  'panels.more': 'More',
+  'panels.unpin': 'Unpin {name} from sidebar',
+  'panels.unpinTooltip': 'Unpin from left sidebar',
   'hostRow.label': 'Switch host',
   'hostRow.triggerLabel': 'Multi-host',
   'hostRow.listLabel': 'Hosts',

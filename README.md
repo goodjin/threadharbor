@@ -82,12 +82,13 @@ ThreadHarbor 是 DeepSeek Harness 的独立 Web 插件，把外部 agent 接进 
 
 - **怎么工作**：复制改造的官方工作区浏览器注册在 `threadharbor.sidebar.sessionTree` 孔里。数据源孔 `threadharbor.sessionTree.sources` 由注册层渲染，给每个已注册的数据源条目传入 `{ sourceId, publish }`；dsh-router 的条目取到子会话后调用 `publish(rows)`，写进注册层的合并存储 `sourcesBridge`，浏览器订阅该存储并据此推导父子树。非 Router 来源的子会话不进树。
 - **只加展示，不加逻辑**：会话树相对官方只多出「父子树形」这一层展示，凡会改变状态的动作都走官方已经注册好的那一套。打开、新建、取消归档调官方 `uiWorkspace` 服务——本包不构造第二个实例：主区按 main-view 引用计数判定当前会话，第二个实例会让「上次查看的是真实会话」之后的所有点击都切不过去（2026-12-23 现场）。行内的归档/置顶按钮、右键菜单、工作区快捷键、归档确认框、官方动作的提示条，都是官方 `ui-workspace` 注册的原件。本包自己只留三类视图副本：行内双击改名的对话框、自有通知的提示条、工作区重命名/删除对话框（经菜单代理接入）。
-- **验证**：交付或 DSH 升级后跑 `scripts/probe-session-navigation.mjs`（隔离实例里真实点击一行、确认主区换成那个会话，步骤见文件头）。只看「DOM 里出现了会话树的孔」不够——2026-12-23 的故障在那种检查下一直是绿的。
+- **左栏外壳**：`ForkSidebar` 是官方 `ui-sidebar` 0.3.0-rc.2 `SidebarRoot` 的逐字复制件，官方行为照旧（抽屉模式、面板固定与「更多」菜单、面板行的图标与角标、滚轮接力与拖拽边缘滚动、焦点管理），只保留本包的设计：主机行在最上、不显示品牌行、没有「新会话」按钮、`plugins` / `schedules` / `dsh-context` / `threadharbor-pairing` 四个入口留在右侧边栏。左栏有面板行时，面板区末尾会出现官方的「更多」。
+- **验证**：交付或 DSH 升级后跑 `scripts/probe-session-navigation.mjs`（隔离实例里真实点击一行、确认主区换成那个会话）和 `scripts/probe-sidebar-shell.mjs`（外壳的官方行为与本包设计，40 项），步骤见各自文件头。只看「DOM 里出现了会话树的孔」不够——2026-12-23 的故障在那种检查下一直是绿的。
 - **展开规则**：默认收起。父行有子会话时行首出现展开箭头；当前选中的会话下出现新成员时自动展开（按成员集合变化判定，不依赖记录时间戳），用户手动收起后保持收起，直到用户再展开或该会话下又出现新成员；选中变化时若祖先链里有手动收起的祖先则整条链不动。
 - **子行**：主标题取会话标题，取不到回退角色名，再回退会话 id；角色名作小标签，工作状态标签照记录原样；运行状态点以会话清单里该子会话的运行状态为准，取不到时按工作状态「进行中」显示；点击子行在中间整页打开该子会话。子行不拖拽、不置顶、不归档、不进搜索。
 - **退化**：dsh-router 未安装（或没有数据源往孔里发布）时，`sourcesBridge` 保持为空，浏览器按官方平铺列表显示，不报错。
-- **窄轨与看远端**：侧栏折叠成窄轨、或正在看远端主机（嵌入远端页面）时不渲染会话树。
-- **回到官方左栏（两步，缺一不可）**：本包的 `cordis.patch.yml` 里停用了官方 `ui-sidebar`（左列改由 ForkSidebar 接管，两个同名 `sidebar` 注册会冲突）。回滚时先把浏览器 localStorage 里的 `threadharbor.sidebarFork` 设为 `off`（ForkSidebar 不再注册，两个自有孔都不声明）；再在 profile 覆盖层写一条 `- id: ui-sidebar` 并设 `disabled: false`，覆盖掉本包 patch 里的停用，让官方 `sidebar` 行恢复并声明 `sidebar.workspaces`。只做第二步会出现两个同名 `sidebar` 注册，启动即失败。
+- **窄轨与看远端**：侧栏折叠成窄轨、或正在看远端主机（嵌入远端页面）时不渲染会话树。窄窗口的官方抽屉里照常渲染，点会话行后抽屉自动收起；抽屉断点之上、1024px 以下由本包的窄屏浮层接手（`src/mobile-layout.ts`）。
+- **回到官方左栏（两步，缺一不可）**：本包的 `cordis.patch.yml` 里停用了官方 `ui-sidebar`（左列改由 ForkSidebar 接管，两个同名 `sidebar` 注册会冲突）。回滚时先把浏览器 localStorage 里的 `threadharbor.sidebarFork` 设为 `off`（ForkSidebar 不再注册，它声明的孔与工厂都不再声明）；再在 profile 覆盖层写一条 `- id: ui-sidebar` 并设 `disabled: false`，覆盖掉本包 patch 里的停用，让官方 `sidebar` 行恢复并声明 `sidebar.workspaces`。只做第二步会出现两个同名 `sidebar` 注册，启动即失败。
 
 ## 插件清单
 

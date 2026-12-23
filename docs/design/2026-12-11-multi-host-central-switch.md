@@ -515,6 +515,8 @@ dsh --profile <profile> --port 3080 --no-open \
 
 主机行是新文件 `src/sidebar-fork/HostRow.tsx`，不往官方文件里缝逻辑。官方文件只改「在新建会话和面板行之间插入 HostRow」这一处，方便以后对照 diff。
 
+> 2026-12-24 更新：上表的复制源已换成已装的官方 0.3.0-rc.2（`SidebarRoot.tsx`、`SidebarRoot.module.css`、`HeaderLeadingControls.tsx`、`scroll-handoff.ts`、`panel-pins.ts`、`PanelIcon.tsx`），逐字复制、本地差异带 `threadharbor:` 标记；本包不渲染「新建会话」按钮，HostRow 是列的第一块。「不要 `import` 官方侧栏的运行时符号」仍然成立（类型从 `@deepseek-ai/dsh-client-ui-sidebar/client` 取）；复制件运行时 import 的是 `@deepseek-ai/dsh-client-ui-primitives/client`，与官方外壳相同。现行口径见 `2026-12-21-sidebar-session-tree.md` §4.8。
+
 文案走本仓词典。不要在组件里写死中文或英文句子。
 
 ### 7.4 回滚

@@ -68,7 +68,7 @@ import type { ClientLocaleKey, RuntimeT } from '../locales.ts'
 import { forkSidebarEnabled, registerForkSidebar } from '../sidebar-fork/register.ts'
 import { apply as applySessionTree } from '../sidebar-fork/session-tree/register.ts'
 import type { Context as SessionTreeContext } from '@deepseek-ai/cordis'
-import type { ForkShortcutRow, ForkSidebarFace, ForkSlotEntry, ForkSlotHost, ForkSnapshot } from '../sidebar-fork/register.ts'
+import type { ForkShortcutRow, ForkSidebarFace, ForkSlotEntry, ForkSlotHost, ForkSlotReads, ForkSnapshot } from '../sidebar-fork/register.ts'
 import { registerRightSidebarEntries } from '../right-sidebar-entries.tsx'
 import type { RightSidebarEntrySlots, RightSidebarTabRegistry } from '../right-sidebar-entries.tsx'
 
@@ -425,8 +425,9 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
   safeRegister('panel slots', () => registerPanelSlots(ctx.slots, face, () => t('panel.label')), message => log.warn(message))
 
   // 侧栏整列替换的第一步（设计文档 §7）：官方外壳 fork 进场，占同名槽
-  // `sidebar`（七个洞同名同 kind）与 `shell.leading`，注入面照官方接。
-  // 官方那一行由 profile 覆盖层 `disabled: true` 关掉；本步只做到「注册进来、
+  // `sidebar`（八个洞同名同 kind，另加官方 0.3.0 的两个面板图标/角标工厂）
+  // 与 `shell.leading`，注入面照官方接。
+  // 官方那一行由本包 bundle 补丁 `disabled: true` 关掉；本步只做到「注册进来、
   // 编译与构建通过」，主机行、连接页、删除旧注册都是后面两步（所以旧的主机
   // 面板/跨机会树/HostSwitcher 注册原样留着）。
   // 回滚开关默认开：`threadharbor.sidebarFork` = `off` 时这里什么都不注册，
@@ -551,12 +552,15 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
  * (design doc §7.2: the inject callbacks follow the official wiring).
  *
  * `layout` is the column's own service — the toggle and main-panel selection.
- * `uiWorkspace` owns the New Session action. `shortcuts.catalog` supplies key
+ * `uiWorkspace` owns the New Session action (the official wiring; the fork's
+ * shell itself draws no such control). `shortcuts.catalog` supplies key
  * hints; it is read optionally (an absent service means the controls render
  * without hints, which upstream already handles) so a composition without the
  * shortcuts package never keeps this whole client half from applying.
  * `sidebar.panellist` is read through the slot core, so the panel rows follow
- * registrations, and the locale service re-reads their label thunks on a
+ * registrations, and `sidebar.panellist.actions` the same way: while it has
+ * registrations (the host's entry-customization rows), the shell shows the
+ * panel list's More menu. The locale service re-reads label thunks on a
  * language switch.
  * @param ctx - the browser plugin context.
  * @param log - where the fork reports what it registered.
@@ -570,6 +574,10 @@ function forkSidebarFace(ctx: ClientPanelContext, log: { info(message: string): 
     entriesOfSlot?(key: string): readonly ForkSlotEntry[]
     subscribe?(key: string, listener: () => void): () => void
   }
+  const slotReads = (key: string): ForkSlotReads => ({
+    entries: () => slotCore.entriesOfSlot?.(key) ?? [],
+    subscribe: listener => slotCore.subscribe === undefined ? () => {} : slotCore.subscribe(key, listener),
+  })
   // Read now, and again once the optional service mounts: the shell's inject
   // face re-reads this getter whenever it is bound, so a late-arriving catalog
   // still reaches the controls.
@@ -583,9 +591,6 @@ function forkSidebarFace(ctx: ClientPanelContext, log: { info(message: string): 
   }
   readShortcuts(ctx)
   const localeSubscribe = localeSubscribeOf(ctx)
-  if (workspaceNavigation?.startSession === undefined) {
-    log.warn('sidebar fork: uiWorkspace offers no startSession — New Session renders but does nothing')
-  }
   if (typeof ctx.inject === 'function') {
     ctx.inject(['shortcuts'], child => { readShortcuts(child as { get(name: string): unknown }) })
   }
@@ -602,6 +607,7 @@ function forkSidebarFace(ctx: ClientPanelContext, log: { info(message: string): 
       entries: () => slotCore.entriesOfSlot?.('sidebar.panellist') ?? [],
       subscribe: listener => slotCore.subscribe === undefined ? () => {} : slotCore.subscribe('sidebar.panellist', listener),
     },
+    panellistActions: slotReads('sidebar.panellist.actions'),
     locale: localeSubscribe === undefined ? undefined : { subscribe: localeSubscribe },
     analytics: analytics === undefined ? undefined : {
       track: (name, props) => { analytics.track?.(name, props) },

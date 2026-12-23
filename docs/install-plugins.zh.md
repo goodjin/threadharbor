@@ -205,9 +205,15 @@ scripts/profile-link-plugins.sh ~/.dsh/profiles/desktop      # 桌面版（重�
 下多了新名字）后，对每个在用的 profile 重跑一遍即可。
 
 **〇½、其他机器：git 安装自带构建（2026-10-20）。**
+> **2026-12-24 核对（下文按当时情况保留）**：钩子现在只补装 workspace 依赖，**不再构建**——
+> 最初的版本（`2201391`）会跑 `tsc -b` 与构建脚本，后来几次重构里这两步去掉了。所以按下面
+> 的写法做 git 安装，checkout 里没有 `lib/client.js`，客户端包同样不会被服务给页面（症状同上）。
+> 本机 profile 走 `link:`、读本地 checkout，合并后跑一次 `npm run build` 即可；git 安装这条路径
+> 在把构建补回钩子之前不能当作可用的交付方式。
+
 仓库根有 `prepare` 钩子（`scripts/prepare-install.mjs`）：git 依赖落成纯 checkout
 后，安装时自动补 workspace 依赖并构建出 `lib/client.js`——没有它，客户端包不会
-被服务给页面（症状同上）。已经端到端验证：干净 checkout → `pnpm install`（自动
+被服务给页面（症状同上）。当时已端到端验证：干净 checkout → `pnpm install`（自动
 构建）→ profile `link:` 引用 → 软链脚本 → 重启，模型入口带 agent 前缀。推荐把
 依赖 pin 在 commit 或 tag 上（对齐 superpowers 的用法）：
 

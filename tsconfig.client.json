@@ -3,30 +3,7 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "lib/types",
-    "tsBuildInfoFile": "lib/types/client.tsbuildinfo",
-    "paths": {
-      "@deepseek-ai/dsh-api-remotes/client": [
-        "./src/sidebar-fork/session-tree/compat-0.3.0-rc.2/dsh-api-remotes__client.d.ts"
-      ],
-      "@deepseek-ai/dsh-client-ui-slots/client": [
-        "./src/sidebar-fork/session-tree/compat-0.3.0-rc.2/dsh-client-ui-slots__client.d.ts"
-      ],
-      "@deepseek-ai/dsh-client-ui-primitives/client": [
-        "./src/sidebar-fork/session-tree/compat-0.3.0-rc.2/dsh-client-ui-primitives__client.d.ts"
-      ],
-      "@deepseek-ai/dsh-client-shortcuts/client": [
-        "./src/sidebar-fork/session-tree/compat-0.3.0-rc.2/dsh-client-shortcuts__client.d.ts"
-      ],
-      "@deepseek-ai/dsh-client-ui-workspace/client": [
-        "./src/sidebar-fork/session-tree/compat-0.3.0-rc.2/dsh-client-ui-workspace__client.d.ts"
-      ],
-      "@deepseek-ai/dsh-typert-protocol": [
-        "./node_modules/.pnpm/node_modules/@deepseek-ai/dsh-typert-protocol/lib/types/index.d.ts"
-      ],
-      "@deepseek-ai/dsh-workspace/types": [
-        "./node_modules/.pnpm/node_modules/@deepseek-ai/dsh-workspace/lib/types/types.d.ts"
-      ]
-    }
+    "tsBuildInfoFile": "lib/types/client.tsbuildinfo"
   },
   "include": [
     "src"

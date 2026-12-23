@@ -26,10 +26,13 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', async () => await import('./stu
 // mock it away here — this spec renders none of its components.
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => await import('./stubs/ui-primitives-client.ts'))
 
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { realSlotCore } from './helpers/host-client-module.ts'
 import { createElement } from 'react'
 import { apply, inject, type ClientPanelContext, type PanelSlotHost } from '../src/client/index.ts'
 import type { AgentPanelProps } from '../src/panel.tsx'
+
+/** The real slot registry core, loaded the way the host loads it (see the helper). */
+const SlotCore = realSlotCore()
 
 /**
  * The shell, as the real page builds it: ui-layout's frame owns `root` and
@@ -102,6 +105,7 @@ function slotHost(core: SlotCore): PanelSlotHost {
     // Bound, not detached: the core's register is a prototype method, and a
     // detached alias would lose its ledger (`this`) mid-call.
     register: (options, component) => core.register(options, component),
+    registerFactory: (options, component) => core.registerFactory(options, component),
   }
 }
 
@@ -238,6 +242,19 @@ describe('面板挂载', () => {
     expect(core.entriesOfSlot('sidebar')).toHaveLength(1)
     expect(core.entriesOfSlot('shell.leading')).toHaveLength(1)
     expect(core.spec('threadharbor.sidebar.sessionTree')?.kind).toBe('single')
+    // 官方 0.3.0 的两个面板工厂也进了真核心：入口定制的「更多」菜单与别家按
+    // 名字复用图标工厂，少一个就是整块空白。
+    expect(core.factory('sidebar.panel.icon')).not.toBeUndefined()
+    expect(core.factory('sidebar.panel.trailing')).not.toBeUndefined()
+    // 面板图标孔由工厂声明、角标孔由角标工厂声明；「更多」菜单的行有自己的洞。
+    expect(core.spec('sidebar.panellist')?.kind).toBe('list')
+    expect(core.spec('sidebar.panellist.trailing')?.kind).toBe('list')
+    expect(core.spec('sidebar.panellist.actions')?.kind).toBe('list')
+    // 官方占用方照常能注册进这些洞：一行面板图标、一条「更多」菜单的行。
+    core.register({ name: 'sidebar.panellist', id: 'other-panel' }, () => null)
+    core.register({ name: 'sidebar.panellist.actions', id: 'entry-customization' }, () => null)
+    expect(core.entriesOfSlot('sidebar.panellist')).toHaveLength(1)
+    expect(core.entriesOfSlot('sidebar.panellist.actions')).toHaveLength(1)
   })
 
   it('入口声明了模型座位那条路要读的服务', () => {

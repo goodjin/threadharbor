@@ -65,6 +65,17 @@ export const useHoverMarquee = (): unknown => null
 /** Row drag preview is unused in these specs; a no-op pair is enough. */
 export const useRowDragPreview = (): unknown => null
 
+/* The sidebar shell (ForkSidebar / ForkLeading) pulls these off the same
+   entry; they are listed so its import chain resolves, and are never reached:
+   these specs do not mount the shell (stubs/ui-primitives-shell.ts is the
+   stand-in that renders it). */
+export const IconPanelLeftOutlineRegular = nothing
+export const IconAppsAddOutlineRegular = nothing
+export const isDarwinDesktop = (): boolean => false
+export const focusWithoutRing = (): void => {}
+export const isBehindModal = (): boolean => false
+export const useModalLayer = (): void => {}
+
 /** Relative time: mirror the official shape `{ unit, n }` for timeLabel. */
 export const relativeTime = (at: number, now: number): { unit: string; n: number } => {
   const diff = Math.max(0, now - at)

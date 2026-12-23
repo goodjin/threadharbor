@@ -8,6 +8,10 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+// The shell pulls Tooltip and icons off the primitives' `/client` entry, a
+// host-module-table bundle that cannot run here; the stand-in renders the
+// anchors so the shell's own rows stay visible to these assertions.
+vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => await import('./stubs/ui-primitives-shell.ts'))
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
@@ -586,10 +590,15 @@ async function mountSidebar(centralBaseUrl?: string) {
     ? reply({ ...NODES_BODY, centralBaseUrl }) : handler(url, init))
   vi.stubGlobal('fetch', fetchImpl)
   const props = {
-    t, collapsed: false, width: 284, startSession,
+    t, collapsed: false, width: 284, drawer: false, animating: false, startSession,
+    toggleSidebar: vi.fn(), selectPanel: vi.fn(), setPinned: vi.fn(), trackEntryClick: vi.fn(),
+    // 面板行由注册面过滤后送来（那四个入口已经搬去右侧边栏）；这里给一行，
+    // 好区分「展开态有面板区」与「看远端 / 嵌入态没有」。
     usePanels: () => [{ id: 'plugins', label: 'Plugins' }],
+    useEntryPins: () => [], useEntryActions: () => false,
     usePanelInfo: () => false, useShortcuts: () => undefined,
     renderSlot: (name: string) => createElement('span', { 'data-slot': name }),
+    renderFactorySlot: () => null,
   } as unknown as Parameters<typeof ForkSidebar>[0]
   await act(async () => { root.render(createElement(ForkSidebar, props)) })
   return { container, root, startSession, calls }
