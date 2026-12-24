@@ -60,7 +60,7 @@ export function spawnTunnelWatchdog(file: string, args: readonly string[], grace
 type ProcessRow = { readonly pid: number; readonly command: string }
 type TunnelChild = Pick<ChildProcess, 'stdin' | 'stderr'> & {
   readonly pid?: number | undefined
-  on(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): void
+  on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): void
   on(event: 'error', listener: (error: Error) => void): void
 }
 type Running = { child: TunnelChild; key: string; since: number; stopping: boolean }
@@ -217,13 +217,17 @@ export function createTunnelSupervisor(deps: {
     const run: Running = { child, key, since: Date.now(), stopping: false }
     running = run
     let tail = ''
-    let spawnFailed = false
-    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { tail = (tail + chunk).slice(-4096) })
-    child.on('error', () => { spawnFailed = true })
-    // close follows stderr so the final diagnostic can be classified without exposing it.
-    child.on('close', (code, signal) => {
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      if (running === run) tail = (tail + chunk).slice(-4096)
+    })
+    child.on('error', () => finished(run, 'SSH watchdog spawn failed'))
+    // A surviving SSH can hold the stderr writer open after the watchdog dies.
+    // Update ownership on exit, not close. Keep draining the stream without
+    // waiting for it or signaling SSH; the retry scans for surviving forwards.
+    child.on('exit', (code, signal) => {
       const detail = sshFailure(tail)
-      const reason = spawnFailed || code === 125 ? 'SSH watchdog or SSH spawn failed' : `SSH exited (${signal ?? code ?? 'unknown'})`
+      const reason = signal !== null ? `SSH watchdog exited (${signal})`
+        : code === 125 ? 'SSH watchdog or SSH spawn failed' : `SSH exited (${code ?? 'unknown'})`
       finished(run, detail === undefined ? reason : `${reason}: ${detail}`)
     })
     if (child.pid !== undefined) {

@@ -18,7 +18,7 @@ class FakeChild extends EventEmitter {
   stdin = new PassThrough()
   stop = vi.spyOn(this.stdin, 'end')
   constructor(readonly pid: number) { super() }
-  exit(code = 0): void { this.emit('close', code, null) }
+  exit(code: number | null = 0, signal: NodeJS.Signals | null = null): void { this.emit('exit', code, signal) }
 }
 
 type ProcessRow = { pid: number; command: string }
@@ -77,6 +77,43 @@ describe('自管 SSH 隧道', () => {
     vi.advanceTimersByTime(60_000)
     children[1]?.exit(255)
     expect(supervisor.status().attempts).toBe(1)
+  })
+
+  it('看门进程已退出但日志管道仍开着：先退避，重扫后只报告遗留 SSH，消失后再启动', async () => {
+    const { supervisor, spawn, children, rows, retry, processes } = createHarness()
+    const signal = vi.spyOn(process, 'kill')
+    await supervisor.reconcile(target)
+    const watchdog = children[0]!
+    rows.push({ pid: 9001, command: `/usr/bin/ssh ${managedArgs(target).join(' ')}` })
+    watchdog.exit(null, 'SIGKILL') // Only the watchdog died; the fake SSH still holds stderr open.
+    expect(watchdog.stderr.readableEnded).toBe(false)
+    expect(supervisor.status()).toEqual({ state: 'backoff', attempts: 1, lastExit: 'SSH watchdog exited (SIGKILL)' })
+
+    vi.advanceTimersByTime(500)
+    expect(retry).toHaveBeenCalledTimes(1)
+    await supervisor.reconcile(target)
+    expect(processes).toHaveBeenCalledTimes(2) // The pre-launch scan cache was invalidated.
+    expect(supervisor.status()).toMatchObject({ state: 'conflict', conflict: { pid: 9001, port: 19_519 } })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(watchdog.stop).not.toHaveBeenCalled()
+    expect(signal).not.toHaveBeenCalled()
+
+    rows.pop()
+    vi.advanceTimersByTime(30_000)
+    await supervisor.reconcile(target)
+    expect(spawn).toHaveBeenCalledTimes(2)
+    expect(supervisor.status()).toMatchObject({ state: 'running' })
+    expect(supervisor.status().conflict).toBeUndefined()
+    expect(watchdog.stderr.readableEnded).toBe(false)
+  })
+
+  it('看门进程启动失败没有 exit 事件，仍进入退避并安排重试', async () => {
+    const { supervisor, children, retry } = createHarness()
+    await supervisor.reconcile(target)
+    children[0]?.emit('error', new Error('fake-spawn-private-data'))
+    expect(supervisor.status()).toEqual({ state: 'backoff', attempts: 1, lastExit: 'SSH watchdog spawn failed' })
+    vi.advanceTimersByTime(500)
+    expect(retry).toHaveBeenCalledTimes(1)
   })
 
   it('换目标先关闭旧看门进程管道，等待退出后才启动新隧道', async () => {

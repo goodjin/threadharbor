@@ -524,7 +524,8 @@ describe('登记与心跳', () => {
     [undefined, 'set managedTunnelSsh'],
     [{ ...managedTunnelSsh, target: '-oProxyCommand=unexpected' }, 'managedTunnelSsh.target'],
     [{ ...managedTunnelSsh, user: 'tunnel\n' }, 'managedTunnelSsh.user'],
-    [{ ...managedTunnelSsh, proxyJump: 'jump;unexpected' }, 'managedTunnelSsh.proxyJump'],
+    [{ ...managedTunnelSsh, proxyJump: 'tunnel@bastion.example:22' }, 'managedTunnelSsh.proxyJump is not supported; use a direct SSH connection'],
+    [{ ...managedTunnelSsh, proxyJump: null }, 'managedTunnelSsh.proxyJump is not supported'],
     [{ ...managedTunnelSsh, identityFile: '/nonexistent/th-test-key-do-not-log' }, 'managedTunnelSsh.identityFile'],
   ])('拒绝不完整或不安全的自管 SSH，不回退到浏览器设置', async (configSsh, reason) => {
     const settings = createSettings(fullSettings())
