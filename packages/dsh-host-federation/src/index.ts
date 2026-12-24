@@ -41,6 +41,7 @@ export {
 } from './central-keys.ts'
 export type {
   CentralConnectData,
+  TunnelStatus,
   CentralLegacyKey,
   CentralNodeRow,
   CentralNodesResponse,

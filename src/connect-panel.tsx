@@ -376,7 +376,11 @@ export function ConnectPanel(props: ConnectPanelProps): ReactNode {
             row.where === undefined ? null : createElement('span', null, ` ${t('panel.connect.wherePrefix')} ${row.where}`),
           )),
         )
-      : createElement('p', { 'data-connect-complete': '', className: styles.stateLine }, t('panel.connect.complete')),
+      : info.managedTunnel ? null : createElement('p', { 'data-connect-complete': '', className: styles.stateLine }, t('panel.connect.complete')),
+    info.managedTunnel
+      ? createElement('p', { 'data-managed-tunnel': info.tunnel?.state ?? 'off', className: styles.stateLine },
+          t(`panel.connect.managedTunnel.${info.tunnel?.state ?? 'off'}`))
+      : null,
     // 隧道探测三态（§8.5）：探测走 GET /api/threadharbor.central.tunnel。
     createElement(TunnelLine, { tunnel: snapshot.tunnel, t }),
     // 齐了才显示可复制命令（§8.2）。

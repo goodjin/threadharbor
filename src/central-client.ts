@@ -2,10 +2,10 @@
  * 连接页与旧数据清理要的三条本机同源接口（设计文档 §5.9、§8、§11.1）。
  *
  * 浏览器只打当前这台 DSH 的同源路径，不直连中心域名；这里的类型是客户端
- * 本地声明的契约，宿主插件还没有实现它们：
+ * 本地声明的契约：
  *
  * - `GET /api/threadharbor.central.connect` → `{ ready, missing: [{ key, where }],
- *   listenPort?, tunnelUp?, command?, systemd?, launchd? }`
+ *   listenPort?, tunnelUp?, managedTunnel?, tunnel?, command?, systemd?, launchd? }`
  * - `GET /api/threadharbor.central.tunnel` → `{ tunnelUp }`
  * - `POST /api/threadharbor.central.legacy-cleanup` → 成功即 2xx
  *
@@ -38,6 +38,12 @@ export type ConnectInfo = {
   readonly listenPort?: number
   /** 最近一次心跳里中心记下的隧道探测结果。 */
   readonly tunnelUp?: boolean
+  readonly managedTunnel?: boolean
+  readonly tunnel?: {
+    readonly state: 'off' | 'running' | 'backoff' | 'conflict'
+    readonly attempts: number
+    readonly lastExit?: string
+  }
   /** 可复制的 `ssh -R` 长命令（前台循环）。 */
   readonly command?: string
   /** systemd 单元文本。 */
@@ -185,6 +191,8 @@ function parseConnectInfo(value: unknown): ConnectInfo | undefined {
   }
   const listenPort = value['listenPort']
   const tunnelUp = value['tunnelUp']
+  const managedTunnel = value['managedTunnel'] === true
+  const tunnel = managedTunnel ? parseManagedTunnel(value['tunnel']) : undefined
   const command = value['command']
   const systemd = value['systemd']
   const launchd = value['launchd']
@@ -193,10 +201,20 @@ function parseConnectInfo(value: unknown): ConnectInfo | undefined {
     missing,
     ...(isPort(listenPort) ? { listenPort } : {}),
     ...(typeof tunnelUp === 'boolean' ? { tunnelUp } : {}),
-    ...(isText(command) ? { command } : {}),
-    ...(isText(systemd) ? { systemd } : {}),
-    ...(isText(launchd) ? { launchd } : {}),
+    ...(managedTunnel ? { managedTunnel } : {}),
+    ...(tunnel === undefined ? {} : { tunnel }),
+    ...(!managedTunnel && isText(command) ? { command } : {}),
+    ...(!managedTunnel && isText(systemd) ? { systemd } : {}),
+    ...(!managedTunnel && isText(launchd) ? { launchd } : {}),
   }
+}
+
+function parseManagedTunnel(value: unknown): ConnectInfo['tunnel'] {
+  if (!isRecord(value)) return undefined
+  const { state, attempts, lastExit } = value
+  if (state !== 'off' && state !== 'running' && state !== 'backoff' && state !== 'conflict') return undefined
+  if (typeof attempts !== 'number' || !Number.isSafeInteger(attempts) || attempts < 0) return undefined
+  return { state, attempts, ...(isText(lastExit) ? { lastExit } : {}) }
 }
 
 function isPort(value: unknown): value is number {

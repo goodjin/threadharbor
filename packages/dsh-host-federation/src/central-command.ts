@@ -24,7 +24,7 @@ export type TunnelCommandFacts = {
 }
 
 /** 一条命令里共用的 ssh 参数（顺序固定，便于粘贴与核对）。 */
-function sshArgs(facts: TunnelCommandFacts): string[] {
+export function sshArgs(facts: TunnelCommandFacts): string[] {
   const ssh = facts.ssh
   return [
     '-N',

@@ -9,8 +9,8 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
-import { afterEach, describe, expect, it } from 'vitest'
-import { apply, createCentralNode, type Config } from '../src/central-node.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { apply, createCentralNode, Config } from '../src/central-node.ts'
 import {
   CENTRAL_CONNECT_PATH,
   CENTRAL_LEGACY_CLEANUP_PATH,
@@ -253,6 +253,7 @@ type RouteHandler = (req: IncomingMessage, res: ServerResponse, peer?: unknown) 
 function applyNode(options: {
   config: Config
   settings: SettingsHarness
+  webPort?: number
   connection: Record<string, unknown>
   emit?: (subject: unknown, event: string, baseUrl: string, entries: unknown[]) => void
 }): {
@@ -262,6 +263,7 @@ function applyNode(options: {
   const handlers = new Map<string, RouteHandler>()
   const disposers: Array<() => void> = []
   const webServer = {
+    port: options.webPort,
     register(route: { kind: string; path: string; handler: RouteHandler }) {
       handlers.set(route.path, route.handler)
       return () => { handlers.delete(route.path) }
@@ -299,10 +301,14 @@ describe('登记与心跳', () => {
   it('登记 body 形状：id/标题/端口/启动令牌/ssh 事实，启动令牌取自带令牌入口', async () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())
+    const readPort = vi.fn(() => 50422)
+    const createTunnel = vi.fn(() => { throw new Error('manual mode must not initialize SSH') })
     const runtime = createCentralNode({
-      config: configFor(central.origin),
+      config: { ...configFor(central.origin), register: true },
       settings: () => settings.face,
       connection: createConnection({ trustedHosts: ['harbor.example.com'] }),
+      listenPort: readPort,
+      createTunnel,
       intervalMs: 5,
       log: () => {},
     })
@@ -333,9 +339,141 @@ describe('登记与心跳', () => {
       const heartbeat = central.seen.find(entry => entry.path === '/central/v1/heartbeat')
       expect(heartbeat?.body).toEqual({ nodeId: 'macbook' })
       expect(runtime.state().tunnelUp).toBe(true)
+      expect(readPort).not.toHaveBeenCalled()
+      expect(createTunnel).not.toHaveBeenCalled()
     } finally {
       runtime.stop()
       await central.close()
+    }
+  })
+
+  it('等到实际端口就绪再登记，端口变化后用新端口重登记', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const authenticatedUrl = vi.fn(createConnection().authenticatedUrl)
+    let localPort = 0
+    const runtime = createCentralNode({
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', register: true },
+      settings: () => settings.face,
+      connection: { ...createConnection({ trustedHosts: [new URL(central.origin).host] }), authenticatedUrl },
+      listenPort: () => localPort,
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      expect(central.seen).toEqual([])
+      expect(runtime.state().registrationError).toBe('dsh-port-unresolved')
+      localPort = 50_422
+      await runtime.tick()
+      await runtime.tick()
+      expect(central.seen.map(entry => entry.path)).toEqual(['/central/v1/register', '/central/v1/heartbeat'])
+      expect(central.seen[0]?.body).toMatchObject({ dshPort: 50_422, launchToken: 'launch-token-1' })
+      expect(authenticatedUrl).toHaveBeenCalledWith('http://127.0.0.1:50422/')
+      expect(jsonBody(await invoke(runtime.handleConnect, 'GET'))).toMatchObject({
+        ready: true, command: expect.stringContaining('127.0.0.1:19000:127.0.0.1:50422'),
+      })
+      localPort = 50_423
+      await runtime.tick()
+      expect(central.seen[2]?.body).toMatchObject({ dshPort: 50_423 })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('观察者不登记，也不尝试读取端口或初始化自管隧道', async () => {
+    const central = await createCentral()
+    const settings = createSettings(fullSettings())
+    const listenPort = vi.fn(() => 50_422)
+    const createTunnel = vi.fn(() => { throw new Error('observer must not initialize SSH') })
+    const runtime = createCentralNode({
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', managedTunnel: true },
+      settings: () => settings.face,
+      connection: createConnection(),
+      listenPort,
+      createTunnel,
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      expect(runtime.state().registrationError).toBe('observer-mode')
+      expect(central.seen).toEqual([])
+      expect(listenPort).not.toHaveBeenCalled()
+      expect(createTunnel).not.toHaveBeenCalled()
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+  })
+
+  it('自管模式按登记端口、心跳端口与最新 SSH 事实协调隧道，卸载时停止', async () => {
+    const options = { listenPort: 19_000 }
+    const central = await createCentral(options)
+    const settings = createSettings(fullSettings())
+    const reconcile = vi.fn()
+    const dispose = vi.fn()
+    const createTunnel = vi.fn(() => ({ reconcile, dispose, status: () => ({ state: 'running' as const, attempts: 0 }) }))
+    const runtime = createCentralNode({
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', register: true, managedTunnel: true },
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      listenPort: () => 50_422,
+      createTunnel,
+      log: () => {},
+    })
+    try {
+      expect(createTunnel).not.toHaveBeenCalled()
+      await runtime.tick()
+      expect(createTunnel).toHaveBeenCalledTimes(1)
+      expect(reconcile).toHaveBeenLastCalledWith({
+        listenPort: 19_000, dshPort: 50_422, ssh: expect.objectContaining({ port: 2222, user: 'tunnel' }),
+      })
+      const data = jsonBody(await invoke(runtime.handleConnect, 'GET'))
+      expect(data).toMatchObject({ ready: true, managedTunnel: true, tunnel: { state: 'running', attempts: 0 } })
+      for (const key of ['command', 'systemd', 'launchd']) expect(data).not.toHaveProperty(key)
+      options.listenPort = 19_001
+      settings.data.set(CENTRAL_SSH_KEY, JSON.stringify({ target: 'harbor.example.com', user: 'replacement' }))
+      await runtime.tick()
+      expect(reconcile).toHaveBeenLastCalledWith({
+        listenPort: 19_001, dshPort: 50_422, ssh: { target: 'harbor.example.com', user: 'replacement' },
+      })
+      settings.data.delete(CENTRAL_SSH_KEY)
+      await runtime.tick()
+      expect(reconcile).toHaveBeenLastCalledWith(undefined)
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('插件卸载时即便登记请求还未返回，也不再启动隧道', async () => {
+    const settings = createSettings(fullSettings())
+    const config = Config({ centralBaseUrl: 'https://center.example', sharedToken: 'shared-secret', nodeId: 'desktop', register: true, managedTunnel: true })
+    expect(config).not.toHaveProperty('dshPort')
+    const reply = Promise.withResolvers<Response>()
+    const fetch = vi.fn(() => reply.promise)
+    const createTunnel = vi.fn(() => { throw new Error('unloaded plugin must not start SSH') })
+    const runtime = createCentralNode({
+      config: config as Config,
+      settings: () => settings.face,
+      connection: createConnection(),
+      listenPort: () => 50_422,
+      createTunnel,
+      fetch,
+      log: () => {},
+    })
+    const pending = runtime.tick()
+    try {
+      await waitFor(() => fetch.mock.calls.length === 1)
+      runtime.stop()
+      reply.resolve(Response.json({ listenPort: 19_000 }))
+      await pending
+      expect(createTunnel).not.toHaveBeenCalled()
+    } finally {
+      runtime.stop()
+      reply.resolve(Response.json({ listenPort: 19_000 }))
+      await pending
     }
   })
 
@@ -559,13 +697,13 @@ describe('同源代理', () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())
     const observer = createCentralNode({
-      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', dshPort: Number.NaN },
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop' },
       settings: () => settings.face,
       connection: createConnection(),
       log: () => {},
     })
     const bare = createCentralNode({
-      config: { centralBaseUrl: '', sharedToken: '', nodeId: '', dshPort: Number.NaN },
+      config: { centralBaseUrl: '', sharedToken: '', nodeId: '' },
       settings: () => settings.face,
       connection: createConnection(),
       log: () => {},
@@ -910,7 +1048,8 @@ describe('手机配对网址', () => {
     const settings = createSettings(fullSettings())
     let emitCalls = 0
     const node = applyNode({
-      config: configFor(central.origin),
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'macbook', register: true },
+      webPort: 50_422,
       settings,
       connection: {
         admit: () => ({ peer: {} }),
@@ -930,11 +1069,11 @@ describe('手机配对网址', () => {
       },
     })
     try {
-      const reply = await node.invokeRoute(FULL_UI_PAIR_PATH, 'GET', { headers: { host: '127.0.0.1:3080' } })
+      const reply = await node.invokeRoute(FULL_UI_PAIR_PATH, 'GET', { headers: { host: '127.0.0.1:50422' } })
       expect(reply.status).toBe(200)
       expect(jsonBody(reply)).toEqual({
-        url: 'http://127.0.0.1:3080/?token=entry-token-1',
-        origin: 'http://127.0.0.1:3080',
+        url: 'http://127.0.0.1:50422/?token=entry-token-1',
+        origin: 'http://127.0.0.1:50422',
         loopback: true,
       })
       expect(emitCalls).toBeGreaterThan(0)
@@ -1058,7 +1197,7 @@ describe('节点改名', () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())
     const runtime = createCentralNode({
-      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', dshPort: Number.NaN },
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop' },
       settings: () => settings.face,
       connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
       log: () => {},

@@ -94,12 +94,20 @@ export type ConnectMissing = {
   readonly where: string
 }
 
+export type TunnelStatus = {
+  readonly state: 'off' | 'running' | 'backoff' | 'conflict'
+  readonly attempts: number
+  readonly lastExit?: string
+}
+
 /** 连接页应答：字段按设计 §8.1–§8.4，缺项不猜、命令只在齐了才给。 */
 export type CentralConnectData = {
   readonly ready: boolean
   readonly missing: readonly ConnectMissing[]
   readonly listenPort?: number
   readonly tunnelUp?: boolean | null
+  readonly managedTunnel?: boolean
+  readonly tunnel?: TunnelStatus
   readonly command?: string
   readonly systemd?: { readonly path: string; readonly content: string }
   readonly launchd?: { readonly path: string; readonly content: string }

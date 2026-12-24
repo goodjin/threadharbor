@@ -20,7 +20,7 @@ import {
   tunnelDisplay,
   type ConnectPanelStore,
 } from '../src/connect-panel.tsx'
-import type { ConnectInfo, ConnectResult, TunnelResult } from '../src/central-client.ts'
+import { loadConnectInfo, type ConnectInfo, type ConnectResult, type TunnelResult } from '../src/central-client.ts'
 import { zh } from '../src/locales.ts'
 import type { ClientLocaleKey, RuntimeT } from '../src/locales.ts'
 
@@ -120,6 +120,23 @@ describe('齐了才显示可复制命令（§8.2）', () => {
     // 系统服务两段也在。
     expect(html).toContain('data-connect-service=""')
     expect(html).toContain('data-connect-service-copy=""')
+  })
+
+  it('自管隧道显示接管状态，不提示手动运行或复制命令', async () => {
+    const connect = await loadConnectInfo(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => readyInfo({ managedTunnel: true, tunnel: { state: 'conflict', attempts: 0 } }),
+    }))
+    expect(connect).toMatchObject({ ok: true, info: { managedTunnel: true, tunnel: { state: 'conflict', attempts: 0 } } })
+    const store = makeStore({ connect: Promise.resolve(connect) })
+    await settle()
+    const html = renderToString(createElement(ConnectPanel, { store, t: zhT }))
+    expect(html).toContain('data-managed-tunnel="conflict"')
+    expect(html).not.toContain('data-connect-complete=""')
+    expect(html).not.toContain('data-connect-command=""')
+    expect(html).not.toContain('data-connect-service=""')
+    expect(html).not.toContain(zh['panel.connect.tunnelDownHint'])
   })
 
   it('接口缺失（unavailable）时显示降级说明并禁用，不崩', async () => {

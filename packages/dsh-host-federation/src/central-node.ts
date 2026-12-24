@@ -13,6 +13,7 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import { HOST_STORE_ENTRY_ID } from './host-store-id.ts'
 import {
   CENTRAL_CONNECT_PATH,
@@ -41,9 +42,12 @@ import {
   type CentralSwitchResponse,
   type CentralWebMode,
   type ConnectMissing,
+  type TunnelStatus,
 } from './central-keys.ts'
 import { computeMachineId } from './machine-id.ts'
 import { SyncEngine, SyncEngineError } from './sync-engine.ts'
+import { defaultSyncRoot } from './sync-store.ts'
+import { createTunnelSupervisor, type TunnelSupervisor } from './tunnel-supervisor.ts'
 import {
   SYNC_CANCEL_PATH,
   SYNC_DELETE_PATH,
@@ -86,7 +90,9 @@ export type Config = {
   centralBaseUrl: string
   sharedToken: string
   nodeId: string
-  dshPort: number
+  dshPort?: number
+  register?: boolean
+  managedTunnel?: boolean
   /** Local sync backend toggle (default true; overview reports it as `enabled`). */
   readonly syncEnabled?: boolean
 }
@@ -95,7 +101,9 @@ export const Config: Schema = Schema.object({
   centralBaseUrl: Schema.string().description('中心地址，只含协议、主机、端口，不含路径'),
   sharedToken: Schema.string().description('本节点的中心令牌（central.yml 的 nodeTokens[nodeId]；观察者填中心 sharedToken），只留在配置里'),
   nodeId: Schema.string().description('节点 id，匹配 ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'),
-  dshPort: Schema.natural().min(1).max(65_535).description('本机 DSH 端口，与本进程启动参数一致'),
+  dshPort: Schema.natural().min(1).max(65_535).description('本机 DSH 固定端口；不填则由 register 决定是否用实际监听端口'),
+  register: Schema.boolean().description('无固定端口时，使用实际监听端口登记（默认不登记）'),
+  managedTunnel: Schema.boolean().default(false).description('由插件维护 SSH 反向隧道（默认关）'),
   syncEnabled: Schema.boolean().default(true).description('本机“同步数据”后端开关（默认开）'),
 })
 
@@ -122,6 +130,7 @@ type SettingsFace = {
 }
 
 type WebServerFace = {
+  readonly port?: number
   register(route: {
     readonly kind: 'exact'
     readonly path: string
@@ -145,12 +154,16 @@ export type CentralNodeState = {
   readonly tunnelUp: boolean | null
   readonly registrationError: string | undefined
   readonly lastHeartbeatAt: number | undefined
+  readonly tunnel?: TunnelStatus
 }
 
 export type CentralNodeDeps = {
   readonly config: Config
   settings(): SettingsFace | undefined
   readonly connection: ConnectionFace
+  listenPort?(): number | undefined
+  /** Override supervision in registration tests without starting SSH. */
+  readonly createTunnel?: typeof createTunnelSupervisor
   readonly fetch?: FetchLike
   readonly log?: (message: string) => void
   readonly now?: () => number
@@ -200,16 +213,19 @@ const messageOf = (error: unknown): string =>
  */
 export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   const config: Config = {
+    ...deps.config,
     centralBaseUrl: normalizeBaseUrl(deps.config.centralBaseUrl),
     sharedToken: deps.config.sharedToken.trim(),
     nodeId: deps.config.nodeId.trim(),
-    dshPort: deps.config.dshPort,
-    ...(deps.config.syncEnabled === undefined ? {} : { syncEnabled: deps.config.syncEnabled }),
   }
   const fetchImpl: FetchLike = deps.fetch ?? ((input, init) => fetch(input, init))
   const log = deps.log ?? say
   const now = deps.now ?? Date.now
   const intervalMs = deps.intervalMs ?? CENTRAL_HEARTBEAT_INTERVAL_MS
+  const wantsRegister = config.dshPort !== undefined || config.register === true
+  const managedTunnel = wantsRegister && config.managedTunnel === true
+  let tunnel: TunnelSupervisor | undefined
+  let stopped = false
   let currentMachineId = computeMachineId()
   const syncFetch = deps.syncFetch ?? deps.fetch
   const syncEngine = new SyncEngine({
@@ -217,7 +233,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       centralBaseUrl: config.centralBaseUrl,
       sharedToken: config.sharedToken,
       nodeId: config.nodeId,
-      dshPort: config.dshPort,
+      dshPort: effectiveDshPort() ?? 0,
     },
     machineId: () => currentMachineId,
     log: message => log(`sync: ${message}`),
@@ -234,14 +250,19 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   let tunnelUp: boolean | null = null
   let registeredToken: string | undefined
   let registeredTitle: string | undefined
+  let registeredDshPort: number | undefined
   /** 未配置时只提示一次，避免每次心跳都刷同一条日志。 */
   let notedProblem: string | undefined
   let registrationError: string | undefined
   let lastHeartbeatAt: number | undefined
   let lastLoggedFailure: string | undefined
 
+  function tunnelStatus(): TunnelStatus {
+    return tunnel?.status() ?? { state: 'off', attempts: 0 }
+  }
+
   function state(): CentralNodeState {
-    return { listenPort, tunnelUp, registrationError, lastHeartbeatAt }
+    return { listenPort, tunnelUp, registrationError, lastHeartbeatAt, ...(managedTunnel ? { tunnel: tunnelStatus() } : {}) }
   }
 
   function failure(message: string): void {
@@ -255,18 +276,23 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     log(message)
   }
 
-  function configProblem(): string | undefined {
+  function effectiveDshPort(): number | undefined {
+    return validPort(config.dshPort ?? (wantsRegister ? deps.listenPort?.() : undefined))
+  }
+
+  function configProblem(dshPort: number | undefined): string | undefined {
     if (config.centralBaseUrl === '') return 'central-base-url-invalid'
     if (config.sharedToken === '') return 'shared-token-missing'
     if (config.nodeId === '') return 'node-id-missing'
     if (!CENTRAL_NODE_ID_PATTERN.test(config.nodeId)) return 'node-id-invalid'
-    if (!Number.isInteger(config.dshPort) || config.dshPort < 1 || config.dshPort > 65_535) return 'dsh-port-invalid'
+    if (!wantsRegister) return 'observer-mode'
+    if (dshPort === undefined) return config.dshPort === undefined ? 'dsh-port-unresolved' : 'dsh-port-invalid'
     return undefined
   }
 
   /**
    * 只看不做节点时也要能用：地址与共享令牌齐了，就能拉列表、申请切换。
-   * 登记仍走 configProblem，缺 nodeId/dshPort 时只跳过登记。
+   * 登记仍走 configProblem，缺 nodeId 或处于观察者模式时只跳过登记。
    */
   function proxyProblem(): string | undefined {
     if (config.centralBaseUrl === '') return 'central-base-url-invalid'
@@ -275,10 +301,10 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   }
 
   /** 本进程的启动令牌：只从 connection 的带令牌入口取，不落盘。 */
-  function launchToken(): string | undefined {
+  function launchToken(dshPort: number): string | undefined {
     const authenticatedUrl = deps.connection.authenticatedUrl
     if (authenticatedUrl === undefined) return undefined
-    const raw = authenticatedUrl(`http://127.0.0.1:${config.dshPort}/`)
+    const raw = authenticatedUrl(`http://127.0.0.1:${dshPort}/`)
     if (raw === undefined) return undefined
     let url: URL
     try {
@@ -295,13 +321,13 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return title === undefined || title === '' ? config.nodeId : title.slice(0, 64)
   }
 
-  function registrationBody(token: string, doc: DocSnapshot): Record<string, unknown> {
+  function registrationBody(token: string, doc: DocSnapshot, dshPort: number): Record<string, unknown> {
     const title = titleOf(doc)
     const ssh = parseCentralSsh(doc.data[CENTRAL_SSH_KEY])
     return {
       nodeId: config.nodeId,
       title,
-      dshPort: config.dshPort,
+      dshPort,
       launchToken: token,
       machineId: computeMachineId(doc.data[CENTRAL_MACHINE_ID_KEY]),
       ssh: {
@@ -347,8 +373,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return reply.error ?? `http-${reply.status}`
   }
 
-  async function register(token: string, doc: DocSnapshot): Promise<void> {
-    const reply = await central('POST', CENTRAL_REGISTER_PATH, registrationBody(token, doc))
+  async function register(token: string, doc: DocSnapshot, dshPort: number): Promise<void> {
+    const reply = await central('POST', CENTRAL_REGISTER_PATH, registrationBody(token, doc, dshPort))
     if (!reply.ok) {
       const code = errorCodeOf(reply)
       registrationError = code
@@ -356,7 +382,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       return
     }
     const value = reply.value
-    const port = isRecord(value) && typeof value['listenPort'] === 'number' ? value['listenPort'] : undefined
+    const port = isRecord(value) ? validPort(value['listenPort']) : undefined
     if (port === undefined) {
       registrationError = 'bad-register-response'
       failure('register failed: response has no listenPort')
@@ -366,7 +392,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     registrationError = undefined
     registeredToken = token
     registeredTitle = titleOf(doc)
-    success(`registered with center as ${config.nodeId}, listen port ${String(port)}`)
+    registeredDshPort = dshPort
+    success(`registered with center as ${config.nodeId}, listen port ${port}, local DSH port ${dshPort}`)
   }
 
   /** Returns true when the center forgot this node and the caller should register now. */
@@ -389,7 +416,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       return false
     }
     const value = isRecord(reply.value) ? reply.value : {}
-    if (typeof value['listenPort'] === 'number') listenPort = value['listenPort']
+    listenPort = validPort(value['listenPort']) ?? listenPort
     tunnelUp = value['tunnelUp'] === true
     lastHeartbeatAt = now()
     registeredToken = token
@@ -398,12 +425,29 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return false
   }
 
+  function reconcileTunnel(doc: DocSnapshot, dshPort: number): void {
+    if (stopped || !managedTunnel) return
+    const ssh = parseCentralSsh(doc.data[CENTRAL_SSH_KEY])
+    if (listenPort === undefined || dshPort !== registeredDshPort || !hasRequiredSshFacts(ssh)) {
+      tunnel?.reconcile(undefined)
+      return
+    }
+    tunnel ??= (deps.createTunnel ?? createTunnelSupervisor)({
+      stateFile: join(defaultSyncRoot(), `tunnel-${config.nodeId}.pid`),
+      log,
+      retry: () => { void tick() },
+    })
+    tunnel.reconcile({ listenPort, dshPort, ssh })
+  }
+
   async function tick(): Promise<void> {
-    if (running) return
+    if (running || stopped) return
     running = true
     try {
-      const problem = configProblem()
-      if (problem !== undefined) {
+      const dshPort = effectiveDshPort()
+      const problem = configProblem(dshPort)
+      if (problem !== undefined || dshPort === undefined) {
+        tunnel?.reconcile(undefined)
         registrationError = problem
         if (notedProblem !== problem) {
           notedProblem = problem
@@ -412,6 +456,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
         return
       }
       notedProblem = undefined
+      if (dshPort !== registeredDshPort) tunnel?.reconcile(undefined)
       const settings = deps.settings()
       if (settings === undefined) {
         failure('not registering: settings-unavailable')
@@ -423,18 +468,19 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
         return
       }
       currentMachineId = computeMachineId(doc.data[CENTRAL_MACHINE_ID_KEY])
-      const token = launchToken()
+      const token = launchToken(dshPort)
       if (token === undefined) {
         registrationError = 'launch-token-unavailable'
         failure('not registering: launch-token-unavailable')
         return
       }
-      if (listenPort === undefined || titleOf(doc) !== registeredTitle) {
-        await register(token, doc)
+      if (listenPort === undefined || dshPort !== registeredDshPort || titleOf(doc) !== registeredTitle) {
+        await register(token, doc, dshPort)
       } else if (await heartbeat(token)) {
         // 同一 tick 只补一次 register，避免中心异常时形成重试风暴。
-        await register(token, doc)
+        await register(token, doc, dshPort)
       }
+      reconcileTunnel(doc, dshPort)
     } catch (error) {
       failure(`tick failed: ${messageOf(error)}`)
     } finally {
@@ -455,6 +501,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   }
 
   function start(): () => void {
+    stopped = false
     active = true
     void tick()
     scheduleNext()
@@ -462,7 +509,10 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   }
 
   function stop(): void {
+    stopped = true
     active = false
+    tunnel?.dispose()
+    tunnel = undefined
     if (timer !== undefined) {
       clearTimeout(timer)
       timer = undefined
@@ -568,8 +618,9 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     else if (!CENTRAL_NODE_ID_PATTERN.test(config.nodeId)) {
       missing.push({ key: 'nodeId', where: `${configWhere}（须匹配 ${CENTRAL_NODE_ID_PATTERN.source}）` })
     }
-    if (!Number.isInteger(config.dshPort) || config.dshPort < 1 || config.dshPort > 65_535) {
-      missing.push({ key: 'dshPort', where: configWhere })
+    const dshPort = effectiveDshPort()
+    if (wantsRegister && dshPort === undefined) {
+      missing.push({ key: 'dshPort', where: config.dshPort === undefined ? '等待 DSH 宿主开始监听' : configWhere })
     }
     const title = data[CENTRAL_TITLE_KEY]?.trim()
     if (title === undefined || title === '') missing.push({ key: 'title', where: '设置页' })
@@ -588,8 +639,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       missing.push({
         key: 'trustedHost',
         where: trust === 'unknown'
-          ? `DSH 启动参数（--trusted-host ${host ?? '<中心域名>'}），未能确认`
-          : `DSH 启动参数（--trusted-host ${host ?? '<中心域名>'}）`,
+          ? `Connection 的 trustedHosts 或 DSH 启动参数（--trusted-host ${host ?? '<中心域名>'}），未能确认`
+          : `Connection 的 trustedHosts 或 DSH 启动参数（--trusted-host ${host ?? '<中心域名>'}）`,
       })
     }
     const ready = missing.length === 0
@@ -598,9 +649,10 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       missing,
       ...(listenPort === undefined ? {} : { listenPort }),
       tunnelUp,
+      ...(managedTunnel ? { managedTunnel: true, tunnel: tunnelStatus() } : {}),
     } as { -readonly [K in keyof CentralConnectData]: CentralConnectData[K] }
-    if (ready && listenPort !== undefined && hasRequiredSshFacts(ssh)) {
-      const facts: TunnelCommandFacts = { listenPort, dshPort: config.dshPort, ssh }
+    if (!managedTunnel && ready && listenPort !== undefined && dshPort !== undefined && hasRequiredSshFacts(ssh)) {
+      const facts: TunnelCommandFacts = { listenPort, dshPort, ssh }
       result.command = tunnelCommand(facts)
       if (process.platform === 'linux') {
         result.systemd = { path: SYSTEMD_UNIT_PATH, content: systemdUnit(facts, runAsUser()) }
@@ -667,9 +719,11 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     }
     // 中心的心跳不带 title；重新登记同一 nodeId 会更新 title 并保留端口（设计 §5.2）。
     let synced = false
-    const token = launchToken()
-    if (token !== undefined && configProblem() === undefined) {
-      await register(token, nextDoc)
+    const dshPort = effectiveDshPort()
+    const token = dshPort === undefined ? undefined : launchToken(dshPort)
+    if (!stopped && dshPort !== undefined && token !== undefined && configProblem(dshPort) === undefined) {
+      await register(token, nextDoc, dshPort)
+      reconcileTunnel(nextDoc, dshPort)
       synced = listenPort !== undefined && registrationError === undefined
     }
     return json(res, 200, { title, synced }, true)
@@ -990,6 +1044,7 @@ export function apply(ctx: unknown, rawConfig?: unknown): void {
     config: configOf(rawConfig),
     settings: () => holder.settings,
     connection,
+    listenPort: () => web.port,
     log: say,
   })
 
@@ -1040,7 +1095,9 @@ function configOf(value: unknown): Config {
     centralBaseUrl: normalizeBaseUrl(text('centralBaseUrl')),
     sharedToken: text('sharedToken'),
     nodeId: text('nodeId').trim(),
-    dshPort: typeof port === 'number' ? port : Number.NaN,
+    ...(typeof port === 'number' ? { dshPort: port } : {}),
+    ...(record['register'] === true ? { register: true } : {}),
+    ...(record['managedTunnel'] === true ? { managedTunnel: true } : {}),
     ...(typeof syncEnabled === 'boolean' ? { syncEnabled } : {}),
   }
 }
