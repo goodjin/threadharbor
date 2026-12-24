@@ -52,6 +52,12 @@ ThreadHarbor 是 DeepSeek Harness 的独立 Web 插件，把外部 agent 接进 
 { "threadharbor": "github:goodjin/threadharbor#v0.1.0" }
 ```
 
+## 桌面版登记到中心
+
+桌面节点不必固定本机端口：在 profile 的 `threadharbor-central-node` 配置里设 `register: true`，省略 `dshPort`，插件会在宿主开始监听后用实际端口登记。已有固定 `dshPort` 的节点照旧登记；两个选项都不填就是观察者，仍能看中心列表并切换。
+
+设 `managedTunnel: true` 才会自动启动 SSH，此时 SSH 地址、用户、绝对私钥路径等必须写在可信 profile 的 `managedTunnelSsh` 中，浏览器设置不参与。只开 `managedTunnel`、没允许登记时，连接页会指出缺失配置，不会启动 SSH。若同一中心端口已有可识别的本机隧道，插件只提示 PID 和端口，不会停止它。见[桌面配置示例、切换与恢复步骤](docs/design/2026-12-11-multi-host-central-switch.md#631-桌面版随机端口与自管隧道)。
+
 ## 当前能力
 
 以下每条都以当前代码为准（核对时间 2026-10-16；「真机可达」按 `tests/wiring.spec.ts` 从宿主加载入口做的传递可达性检查口径）：

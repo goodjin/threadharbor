@@ -7,7 +7,7 @@
  * 真机验收在真实浏览器里做。
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { renderToString } from 'react-dom/server'
 import { createElement } from 'react'
 import {
@@ -20,7 +20,7 @@ import {
   tunnelDisplay,
   type ConnectPanelStore,
 } from '../src/connect-panel.tsx'
-import { loadConnectInfo, type ConnectInfo, type ConnectResult, type TunnelResult } from '../src/central-client.ts'
+import { CONNECT_PATH, TUNNEL_PATH, type ConnectInfo, type ConnectResult, type TunnelResult } from '../src/central-client.ts'
 import { zh } from '../src/locales.ts'
 import type { ClientLocaleKey, RuntimeT } from '../src/locales.ts'
 
@@ -122,21 +122,37 @@ describe('齐了才显示可复制命令（§8.2）', () => {
     expect(html).toContain('data-connect-service-copy=""')
   })
 
-  it('自管隧道显示接管状态，不提示手动运行或复制命令', async () => {
-    const connect = await loadConnectInfo(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => readyInfo({ managedTunnel: true, tunnel: { state: 'conflict', attempts: 0 } }),
-    }))
-    expect(connect).toMatchObject({ ok: true, info: { managedTunnel: true, tunnel: { state: 'conflict', attempts: 0 } } })
-    const store = makeStore({ connect: Promise.resolve(connect) })
-    await settle()
-    const html = renderToString(createElement(ConnectPanel, { store, t: zhT }))
-    expect(html).toContain('data-managed-tunnel="conflict"')
-    expect(html).not.toContain('data-connect-complete=""')
-    expect(html).not.toContain('data-connect-command=""')
-    expect(html).not.toContain('data-connect-service=""')
-    expect(html).not.toContain(zh['panel.connect.tunnelDownHint'])
+  it('生产 fetch 显示自管冲突的 PID、端口和退避，不提示手动命令', async () => {
+    let tunnel: ConnectInfo['tunnel'] = { state: 'conflict', attempts: 0, conflict: { pid: 4231, port: 19_000 } }
+    const fetch = vi.fn(async (path: string) => path === CONNECT_PATH
+      ? Response.json(readyInfo({ managedTunnel: true, tunnel }))
+      : Response.json({ tunnelUp: false }))
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', fetch)
+    const store = createConnectPanelStore()
+    const unsubscribe = store.subscribe(() => {})
+    const html = (): string => renderToString(createElement(ConnectPanel, { store, t: zhT }))
+    try {
+      await vi.waitFor(() => expect(html()).toContain('data-managed-tunnel="conflict"'))
+      expect(fetch).toHaveBeenCalledWith(CONNECT_PATH, { method: 'GET', credentials: 'same-origin' })
+      expect(fetch).toHaveBeenCalledWith(TUNNEL_PATH, { method: 'GET', credentials: 'same-origin' })
+      expect(html()).toContain('PID 4231, port 19000')
+      expect(html()).not.toMatch(/data-connect-(complete|command|service)=""/)
+      expect(html()).not.toContain(zh['panel.connect.tunnelDownHint'])
+      tunnel = { state: 'backoff', attempts: 1, lastExit: 'SSH exited (255): remote port forwarding refused' }
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(html()).toContain('data-managed-tunnel="backoff"')
+      expect(html()).toContain('remote port forwarding refused')
+      expect(html()).not.toContain('PID 4231')
+      expect(html()).not.toMatch(/data-connect-(command|service)=""/)
+    } finally {
+      unsubscribe()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(fetch).toHaveBeenCalledTimes(4)
+      store.dispose()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('接口缺失（unavailable）时显示降级说明并禁用，不崩', async () => {

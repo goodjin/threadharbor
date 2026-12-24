@@ -9,6 +9,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { Readable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply, createCentralNode, Config } from '../src/central-node.ts'
 import {
@@ -25,6 +26,9 @@ import {
 import { computeMachineId } from '../src/machine-id.ts'
 import { FULL_UI_PAIR_PATH, HOST_ACCESS_ORIGIN_KEY } from '../src/federation-keys.ts'
 import { launchdPlist, systemdUnit, tunnelCommand, LAUNCHD_PLIST_PATH, SYSTEMD_UNIT_PATH } from '../src/central-command.ts'
+
+// Use an ordinary test file for the path/readability check; no test launches SSH.
+const managedTunnelSsh = { target: 'trusted.example.com', user: 'tunnel', port: 2222, identityFile: fileURLToPath(import.meta.url) }
 
 type Seen = {
   readonly method: string
@@ -381,22 +385,27 @@ describe('登记与心跳', () => {
     }
   })
 
-  it('观察者不登记，也不尝试读取端口或初始化自管隧道', async () => {
+  it('未登记的自管请求不会启动 SSH，连接页明确显示所缺配置', async () => {
     const central = await createCentral()
     const settings = createSettings(fullSettings())
     const listenPort = vi.fn(() => 50_422)
     const createTunnel = vi.fn(() => { throw new Error('observer must not initialize SSH') })
+    const log = vi.fn()
     const runtime = createCentralNode({
       config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', managedTunnel: true },
       settings: () => settings.face,
       connection: createConnection(),
       listenPort,
       createTunnel,
-      log: () => {},
+      log,
     })
     try {
       await runtime.tick()
-      expect(runtime.state().registrationError).toBe('observer-mode')
+      expect(runtime.state().registrationError).toBe('managed-tunnel-needs-register')
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('register: true'))
+      expect(jsonBody(await invoke(runtime.handleConnect, 'GET'))).toMatchObject({
+        managedTunnel: true, tunnel: { state: 'off' }, missing: expect.arrayContaining([expect.objectContaining({ key: 'register' })]),
+      })
       expect(central.seen).toEqual([])
       expect(listenPort).not.toHaveBeenCalled()
       expect(createTunnel).not.toHaveBeenCalled()
@@ -406,7 +415,7 @@ describe('登记与心跳', () => {
     }
   })
 
-  it('自管模式按登记端口、心跳端口与最新 SSH 事实协调隧道，卸载时停止', async () => {
+  it('自管模式按登记端口、心跳端口与可信 SSH 事实协调隧道，卸载时停止', async () => {
     const options = { listenPort: 19_000 }
     const central = await createCentral(options)
     const settings = createSettings(fullSettings())
@@ -414,7 +423,7 @@ describe('登记与心跳', () => {
     const dispose = vi.fn()
     const createTunnel = vi.fn(() => ({ reconcile, dispose, status: () => ({ state: 'running' as const, attempts: 0 }) }))
     const runtime = createCentralNode({
-      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', register: true, managedTunnel: true },
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'desktop', register: true, managedTunnel: true, managedTunnelSsh },
       settings: () => settings.face,
       connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
       listenPort: () => 50_422,
@@ -424,6 +433,7 @@ describe('登记与心跳', () => {
     try {
       expect(createTunnel).not.toHaveBeenCalled()
       await runtime.tick()
+      expect(central.seen[0]?.body).toMatchObject({ ssh: managedTunnelSsh })
       expect(createTunnel).toHaveBeenCalledTimes(1)
       expect(reconcile).toHaveBeenLastCalledWith({
         listenPort: 19_000, dshPort: 50_422, ssh: expect.objectContaining({ port: 2222, user: 'tunnel' }),
@@ -435,11 +445,14 @@ describe('登记与心跳', () => {
       settings.data.set(CENTRAL_SSH_KEY, JSON.stringify({ target: 'harbor.example.com', user: 'replacement' }))
       await runtime.tick()
       expect(reconcile).toHaveBeenLastCalledWith({
-        listenPort: 19_001, dshPort: 50_422, ssh: { target: 'harbor.example.com', user: 'replacement' },
+        listenPort: 19_001, dshPort: 50_422, ssh: managedTunnelSsh,
       })
+      const saved = await invoke(runtime.handleTitle, 'POST', { title: '新名字' })
+      expect(jsonBody(saved)).toEqual({ title: '新名字', synced: true })
+      expect(central.seen.at(-1)?.body).toMatchObject({ title: '新名字', ssh: managedTunnelSsh })
       settings.data.delete(CENTRAL_SSH_KEY)
       await runtime.tick()
-      expect(reconcile).toHaveBeenLastCalledWith(undefined)
+      expect(reconcile).toHaveBeenLastCalledWith({ listenPort: 19_001, dshPort: 50_422, ssh: managedTunnelSsh })
     } finally {
       runtime.stop()
       await central.close()
@@ -456,7 +469,7 @@ describe('登记与心跳', () => {
     const dispose = vi.fn()
     const createTunnel = vi.fn(() => ({ reconcile, dispose, status: () => ({ state: 'running' as const, attempts: 0 }) }))
     const runtime = createCentralNode({
-      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'macbook', dshPort: 3080, managedTunnel: true },
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'macbook', dshPort: 3080, managedTunnel: true, managedTunnelSsh },
       settings: () => settings.face,
       connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
       listenPort: readPort,
@@ -479,7 +492,7 @@ describe('登记与心跳', () => {
 
   it('插件卸载时即便登记请求还未返回，也不再启动隧道', async () => {
     const settings = createSettings(fullSettings())
-    const config = Config({ centralBaseUrl: 'https://center.example', sharedToken: 'shared-secret', nodeId: 'desktop', register: true, managedTunnel: true })
+    const config = Config({ centralBaseUrl: 'https://center.example', sharedToken: 'shared-secret', nodeId: 'desktop', register: true, managedTunnel: true, managedTunnelSsh })
     expect(config).not.toHaveProperty('dshPort')
     const reply = Promise.withResolvers<Response>()
     const fetch = vi.fn(() => reply.promise)
@@ -504,6 +517,37 @@ describe('登记与心跳', () => {
       runtime.stop()
       reply.resolve(Response.json({ listenPort: 19_000 }))
       await pending
+    }
+  })
+
+  it.each([
+    [undefined, 'set managedTunnelSsh'],
+    [{ ...managedTunnelSsh, target: '-oProxyCommand=unexpected' }, 'managedTunnelSsh.target'],
+    [{ ...managedTunnelSsh, user: 'tunnel\n' }, 'managedTunnelSsh.user'],
+    [{ ...managedTunnelSsh, proxyJump: 'jump;unexpected' }, 'managedTunnelSsh.proxyJump'],
+    [{ ...managedTunnelSsh, identityFile: '/nonexistent/th-test-key-do-not-log' }, 'managedTunnelSsh.identityFile'],
+  ])('拒绝不完整或不安全的自管 SSH，不回退到浏览器设置', async (configSsh, reason) => {
+    const settings = createSettings(fullSettings())
+    const fetch = vi.fn()
+    const createTunnel = vi.fn()
+    const log = vi.fn()
+    const runtime = createCentralNode({
+      config: { ...configFor('https://center.example'), managedTunnel: true, managedTunnelSsh: configSsh },
+      settings: () => settings.face, connection: createConnection(), fetch, createTunnel, log,
+    })
+    try {
+      await runtime.tick()
+      expect(runtime.state().registrationError).toBe('managed-tunnel-ssh-invalid')
+      expect(fetch).not.toHaveBeenCalled()
+      expect(createTunnel).not.toHaveBeenCalled()
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(reason))
+      expect(JSON.stringify(log.mock.calls)).not.toMatch(/do-not-log|ProxyCommand=unexpected/)
+      expect(jsonBody(await invoke(runtime.handleConnect, 'GET'))).toMatchObject({
+        managedTunnel: true, tunnel: { state: 'off' },
+        missing: expect.arrayContaining([{ key: 'managedTunnelSsh', where: expect.stringContaining(reason) }]),
+      })
+    } finally {
+      runtime.stop()
     }
   })
 

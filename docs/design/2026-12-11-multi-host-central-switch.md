@@ -396,10 +396,10 @@ ssh -R 在中心上留下的端口
 | 中心地址 `centralBaseUrl` | 插件组合配置（profile 里该行的 `config`，非 volatile） | 进程启动就要，且不能经设置通道进浏览器 |
 | 共享令牌 `sharedToken` | 同上 | 现有设置槽的 `data` 字典浏览器能读（`host-store.ts:14-21`）。令牌放进去就等于发给了每个打开页面的人。节点实例这里填**本节点自己的令牌**（`central.yml` 的 `nodeTokens[nodeId]`）；观察者桌面仍填中心 `sharedToken`（客户端令牌） |
 | 节点 id `nodeId` | 同上 | 改 id 等于另一台节点，必须重启进程才重新登记 |
-| 本机 DSH 端口 `dshPort` | 同上 | 要和实际启动参数一致，连接页只读展示 |
+| 本机 DSH 端口 `dshPort` | 同上 | 固定端口节点填写；随机端口桌面节点改用 `register: true` |
 | 显示名 | 设置页，写入现有设置槽 | 改名不用重启。心跳带上新名字 |
-| SSH 目标、端口、用户、私钥路径、`proxyJump` | 设置页 | 连接页要改这些。只存路径，不存私钥正文，沿用 `registry.ts:46-64` 的界限 |
-| `--trusted-host` | 不进配置文件，写在 DSH 的启动参数里 | 它是官方命令行参数（`startup.ts:54,80-84`），插件配置改不了已经起来的进程 |
+| SSH 目标、端口、用户、私钥路径、`proxyJump` | 手动隧道用设置页；自管隧道用可信 profile 的 `managedTunnelSsh` | 自管的登记与 SSH 启动都不信任浏览器设置；两种模式都只存路径，不存私钥正文 |
+| 可信中心域名 | CLI 启动用 `--trusted-host`，桌面 profile 示例见 §6.3.1 | 插件不改已运行宿主的准入规则 |
 | 中心分配的端口 | 不落盘 | 只在连接页向中心现要，避免记下一份过期端口 |
 | 启动令牌 | 不落盘 | 每次从本进程取 |
 
@@ -433,6 +433,37 @@ dsh --profile <profile> --port 3080 --no-open \
 - 漏了这个参数时，页面能打开也会在 `/api` 上收到 403。连接页把「启动参数里是否包含中心域名」列成一项缺项：插件比较配置里的域名和 `connection` 上的 `trustedHosts`。读不到就标成「未能确认」，不要假装通过。
 
 中心那台机器不要装这个插件，也不要跑 DSH。
+
+
+#### 6.3.1 桌面版随机端口与自管隧道
+
+桌面版保留宿主自动选端口，不配置 `dshPort`；`register: true` 允许插件用实际监听端口登记、获取启动令牌和设置隧道目的端口。端口暂未就绪会在连接页提示并继续尝试；同时省略 `dshPort` 和 `register: true` 时仍是观察者。自管可单独关闭，现有手动命令和托管服务输出不变。
+
+配置示例：将下面配置并入现有 profile 的对应两行，不重复追加行。把示例中的 SSH 主机、用户、密钥路径和令牌换成部署值。`port` 省略时用 22；可选的 `proxyJump` 只接受单个 `[user@]host[:port]`，不读取浏览器设置或覆盖其中的值。
+
+```yaml
+- id: web-runtime
+  config:
+    trustedHosts: !!js "[...(ctx.webStartup.trustedHosts ?? []), 'dsh.agentlab.fun']"
+- id: threadharbor-central-node
+  name: '@goodjin2/dsh-host-federation/central-node'
+  config:
+    centralBaseUrl: https://dsh.agentlab.fun
+    sharedToken: 'REPLACE_WITH_NODE_TOKEN'
+    nodeId: macmini
+    register: true
+    managedTunnel: true
+    managedTunnelSsh:
+      target: ssh.example.com
+      port: 22
+      user: tunnel
+      identityFile: /absolute/path/to/ssh-key
+```
+
+- 自管模式须在 macOS 或 Linux 使用支持所需选项的 `/usr/bin/ssh`；不支持 Windows、缺少相关选项的旧 OpenSSH。主机字段用普通域名或 IPv4；私钥路径须为可读的普通文件。SSH 不读取本机的用户/系统 SSH 配置，要求已核验的目标主机密钥在运行账号的 `known_hosts` 中，并能非交互认证。连接页的「已启动」只表示进程已启动，连通以中心探测为准。
+- 看门进程通过宿主独占的管道得知宿主退出，再停止自己启动的 SSH。正常退出走同一条路径；宿主被强制结束时也不需要按保存的 PID 找进程。如果连看门进程也被强制结束、或已有旧版遗留进程，仍可能要人工清理。不会按进程表向其他进程发送信号。
+- 扫描只识别本机进程表里明示的常见 `-R` 参数和相同目标主机。出现冲突时，请先核对 PID 确属旧隧道，再停掉它的 LaunchAgent、服务或手动命令；插件会在约 30 秒的检查里接手。别名、SSH 配置中的转发、其他机器上的隧道可能无法识别；这时看连接页的退避提示及中心对应端口，不要按猜测去停进程。
+- 从旧固定端口迁移要安排短暂停机。先核对桌面实际加载的插件 checkout、宿主包镜像和重建后的浏览器产物，备份桌面 profile 与旧节点、隧道的两个 plist。先停旧节点和旧隧道，再启动新桌面实例，避免同一个 `nodeId` 换了令牌但仍转发到旧端口。验收实际 `/h/macmini/`、中心显示 `online` 和 `tunnelUp`、旧端口释放，且重启后旧隧道消失、新隧道恢复，再决定是否移除旧 plist。失败时先退出新桌面，恢复旧配置和两个旧任务。加 `trustedHosts` 也可能让桌面目录选择改用浏览器界面；随机端口下退出登录后的 realm 行为尚未验证。
 
 ---
 

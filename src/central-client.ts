@@ -43,6 +43,7 @@ export type ConnectInfo = {
     readonly state: 'off' | 'running' | 'backoff' | 'conflict'
     readonly attempts: number
     readonly lastExit?: string
+    readonly conflict?: { readonly pid: number; readonly port: number }
   }
   /** 可复制的 `ssh -R` 长命令（前台循环）。 */
   readonly command?: string
@@ -180,7 +181,7 @@ function parseConnectInfo(value: unknown): ConnectInfo | undefined {
   const ready = value['ready']
   if (typeof ready !== 'boolean') return undefined
   const rawMissing = value['missing']
-  if (rawMissing !== undefined && !Array.isArray(rawMissing)) return undefined
+  if ((ready === false || rawMissing !== undefined) && !Array.isArray(rawMissing)) return undefined
   const missing: ConnectMissingItem[] = []
   for (const entry of Array.isArray(rawMissing) ? rawMissing as unknown[] : []) {
     if (!isRecord(entry)) continue
@@ -214,7 +215,14 @@ function parseManagedTunnel(value: unknown): ConnectInfo['tunnel'] {
   const { state, attempts, lastExit } = value
   if (state !== 'off' && state !== 'running' && state !== 'backoff' && state !== 'conflict') return undefined
   if (typeof attempts !== 'number' || !Number.isSafeInteger(attempts) || attempts < 0) return undefined
-  return { state, attempts, ...(isText(lastExit) ? { lastExit } : {}) }
+  const conflict = state === 'conflict' && isRecord(value['conflict']) ? value['conflict'] : undefined
+  const pid = conflict?.['pid']
+  const port = conflict?.['port']
+  return {
+    state, attempts,
+    ...(isText(lastExit) ? { lastExit } : {}),
+    ...(typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 1 && isPort(port) ? { conflict: { pid, port } } : {}),
+  }
 }
 
 function isPort(value: unknown): value is number {

@@ -1,171 +1,187 @@
-import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { spawn as spawnProcess, type ChildProcess } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { launchdPlist, sshArgs, systemdUnit, tunnelCommand, type TunnelCommandFacts } from '../src/central-command.ts'
-import { createTunnelSupervisor } from '../src/tunnel-supervisor.ts'
+import { createTunnelSupervisor, spawnTunnelWatchdog } from '../src/tunnel-supervisor.ts'
 
-const target: TunnelCommandFacts = { listenPort: 19_519, dshPort: 50_422, ssh: { target: 'center.example', user: 'tunnel' } }
-const ssh = '/usr/bin/ssh'
-const managedOptions = ['-o', 'BatchMode=yes', '-o', 'ForkAfterAuthentication=no', '-o', 'ControlMaster=no', '-o', 'ControlPath=none']
-const managedArgs = (facts: TunnelCommandFacts) => [...managedOptions, ...sshArgs(facts).toSpliced(-1, 0, '--')]
-const command = [ssh, ...managedArgs(target)].join(' ')
-const uid = process.getuid?.() ?? 0
+const target: TunnelCommandFacts = { listenPort: 19_519, dshPort: 50_422, ssh: { target: 'center.example', user: 'tunnel', identityFile: fileURLToPath(import.meta.url) } }
+const options = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'ForkAfterAuthentication=no', '-o', 'ControlMaster=no', '-o', 'ControlPath=none']
+const managedArgs = (facts: TunnelCommandFacts) => [...options, ...sshArgs(facts, true).toSpliced(-1, 0, '--')]
 
 class FakeChild extends EventEmitter {
-  stderr = null
-  kill = vi.fn(() => true)
-  constructor(readonly pid: number | undefined) { super() }
-  exit(code: number | null = 0): void {
-    this.emit('exit', code, null)
-    this.emit('close', code, null)
-  }
+  stderr = new PassThrough()
+  stdin = new PassThrough()
+  stop = vi.spyOn(this.stdin, 'end')
+  constructor(readonly pid: number) { super() }
+  exit(code = 0): void { this.emit('close', code, null) }
 }
 
-type ProcessRow = { uid: number; pid: number; parent: number; started: string; command: string }
+type ProcessRow = { pid: number; command: string }
 const cleanups: Array<() => void> = []
 
-function createHarness(initial: ProcessRow[] = []) {
-  const dir = mkdtempSync(join(tmpdir(), 'th-tunnel-'))
-  const stateFile = join(dir, 'tunnel-desktop.pid')
-  const rows = new Map(initial.map(row => [row.pid, row]))
+function createHarness(initial: ProcessRow[] = [], inspect?: () => Promise<readonly ProcessRow[]>) {
+  const rows = [...initial]
   const children: FakeChild[] = []
-  const spawn = vi.fn((file: string, args: readonly string[]) => {
-    const pid = 10_000 + children.length
-    const child = new FakeChild(pid)
+  const spawn = vi.fn((_file: string, _args: readonly string[]) => {
+    const child = new FakeChild(10_000 + children.length)
     children.push(child)
-    rows.set(pid, { uid, parent: process.pid, pid, started: String(Date.now()), command: [file, ...args].join(' ') })
-    child.once('exit', () => { rows.delete(pid) })
     return child
   })
   const retry = vi.fn()
   const log = vi.fn()
-  const signal = vi.fn()
-  const supervisor = createTunnelSupervisor({
-    stateFile, spawn, retry, log, signal, processes: () => [...rows.values()], backoffMs: [500, 1000], killGraceMs: 250,
-  })
-  cleanups.push(() => {
-    supervisor.dispose()
-    children.forEach(child => child.exit())
-    if (existsSync(stateFile)) unlinkSync(stateFile)
-    rmdirSync(dir)
-  })
-  return { supervisor, stateFile, spawn, children, rows, retry, log, signal }
+  const processes = vi.fn(inspect ?? (async () => [...rows]))
+  const supervisor = createTunnelSupervisor({ spawn, retry, log, processes, backoffMs: [500, 1000] })
+  cleanups.push(() => { supervisor.dispose(); children.forEach(child => child.exit()) })
+  return { supervisor, spawn, children, rows, retry, log, processes }
 }
 
-beforeEach(() => { vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0.5) })
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup()
-  vi.useRealTimers()
-  vi.restoreAllMocks()
-})
-
 describe('自管 SSH 隧道', () => {
-  it('只在自管模式添加 SSH 选项；相同目标不重复启动', () => {
-    const { supervisor, spawn, stateFile } = createHarness()
-    supervisor.reconcile(target)
-    supervisor.reconcile({ ...target, ssh: { ...target.ssh } })
-    expect(spawn).toHaveBeenCalledTimes(1)
-    expect(spawn).toHaveBeenCalledWith(ssh, managedArgs(target))
-    for (const text of [tunnelCommand(target), systemdUnit(target, undefined), launchdPlist(target)]) {
-      for (const option of managedOptions.filter(item => item !== '-o')) expect(text).not.toContain(option)
-    }
-    expect(supervisor.status()).toEqual({ state: 'running', attempts: 0 })
-    expect(JSON.parse(readFileSync(stateFile, 'utf8'))).toMatchObject({ pid: 10_000, command })
+  beforeEach(() => { vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0.5) })
+  afterEach(() => {
+    for (const cleanup of cleanups.splice(0).reverse()) cleanup()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
   })
 
-  it('退出按退避请求刷新目标，稳定运行后重置退避', () => {
-    const { supervisor, spawn, children, retry } = createHarness()
-    supervisor.reconcile(target)
+  it('只在自管模式添加 SSH 选项；相同目标不重复启动', async () => {
+    const { supervisor, spawn } = createHarness()
+    await supervisor.reconcile(target)
+    await supervisor.reconcile({ ...target, ssh: { ...target.ssh } })
+    expect(spawn).toHaveBeenCalledExactlyOnceWith('/usr/bin/ssh', managedArgs(target))
+    for (const text of [tunnelCommand(target), systemdUnit(target, undefined), launchdPlist(target)]) {
+      for (const option of [...options, 'StrictHostKeyChecking=yes'].filter(item => item !== '-o')) expect(text).not.toContain(option)
+    }
+    expect(supervisor.status()).toEqual({ state: 'running', attempts: 0 })
+  })
+
+  it('保留诊断类别，不公开地址和原始 stderr；退避后刷新目标', async () => {
+    const { supervisor, spawn, children, retry, log } = createHarness()
+    await supervisor.reconcile(target)
+    children[0]?.stderr.write('private identity\nError: remote port forwarding failed for listen port 19519\n')
     children[0]?.exit(255)
-    expect(supervisor.status()).toEqual({ state: 'backoff', attempts: 1, lastExit: 'SSH exited (255)' })
+    expect(supervisor.status()).toEqual({ state: 'backoff', attempts: 1, lastExit: expect.stringContaining('remote port forwarding refused') })
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private identity')
     vi.advanceTimersByTime(499)
-    supervisor.reconcile(target)
+    await supervisor.reconcile(target)
     expect(spawn).toHaveBeenCalledTimes(1)
     expect(retry).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)
     expect(retry).toHaveBeenCalledTimes(1)
-    expect(spawn).toHaveBeenCalledTimes(1) // The callback must supply up-to-date facts.
-    supervisor.reconcile(target)
-    children[1]?.exit(255)
-    vi.advanceTimersByTime(999)
-    supervisor.reconcile(target)
+    await supervisor.reconcile(target)
     expect(spawn).toHaveBeenCalledTimes(2)
-    vi.advanceTimersByTime(1)
-    supervisor.reconcile(target)
     vi.advanceTimersByTime(60_000)
-    children[2]?.exit(255)
+    children[1]?.exit(255)
     expect(supervisor.status().attempts).toBe(1)
   })
 
-  it('换目标先停止旧子进程，超时升级到 SIGKILL，退出后才使用新目标', () => {
-    const { supervisor, children, spawn, retry, stateFile } = createHarness()
-    supervisor.reconcile(target)
-    const changed = { ...target, listenPort: 19_525, ssh: { ...target.ssh, user: 'replacement' } }
-    supervisor.reconcile(changed)
-    expect(children[0]?.kill).toHaveBeenCalledWith('SIGTERM')
+  it('换目标先关闭旧看门进程管道，等待退出后才启动新隧道', async () => {
+    const { supervisor, children, spawn, retry } = createHarness()
+    await supervisor.reconcile(target)
+    const changed = { ...target, listenPort: 19_525 }
+    await supervisor.reconcile(changed)
+    expect(children[0]?.stop).toHaveBeenCalledTimes(1)
     expect(spawn).toHaveBeenCalledTimes(1)
-    vi.advanceTimersByTime(250)
-    expect(children[0]?.kill).toHaveBeenCalledWith('SIGKILL')
     children[0]?.exit()
-    expect(existsSync(stateFile)).toBe(false)
     vi.advanceTimersByTime(1)
     expect(retry).toHaveBeenCalledTimes(1)
-    supervisor.reconcile(changed)
-    expect(spawn).toHaveBeenLastCalledWith(ssh, managedArgs(changed))
+    await supervisor.reconcile(changed)
+    expect(spawn).toHaveBeenLastCalledWith('/usr/bin/ssh', managedArgs(changed))
     supervisor.dispose()
-    expect(children[1]?.kill).toHaveBeenCalledWith('SIGTERM')
+    expect(children[1]?.stop).toHaveBeenCalledTimes(1)
     children[1]?.exit()
-    expect(existsSync(stateFile)).toBe(false)
     vi.advanceTimersByTime(10_000)
     expect(retry).toHaveBeenCalledTimes(1)
   })
 
-  it('识别并清理本插件孤儿进程，确认退出前不启动', () => {
-    const row = { uid, pid: 9000, parent: 1, started: 'same-start-time', command }
-    const { supervisor, stateFile, spawn, signal, rows } = createHarness([row])
-    writeFileSync(stateFile, JSON.stringify(row))
-    supervisor.reconcile(target)
-    expect(signal).toHaveBeenCalledWith(row.pid, 'SIGTERM')
+  it.each(['-R127.0.0.1:19519:127.0.0.1:3092','-R 19519:localhost:3092','-R [::1]:19519:localhost:3092'])('只报告外部 %s，不向它发信号，停掉后接手', async forward => {
+    const signal = vi.spyOn(process, 'kill')
+    const { supervisor, spawn, rows, log, processes } = createHarness([
+      { pid: 9001, command: `ssh -p 22 ${forward} other-user@CENTER.example` },
+      { pid: 9002, command: `ssh ${forward} user@different.example` },
+    ])
+    await supervisor.reconcile(target)
+    await supervisor.reconcile(target)
+    expect(supervisor.status()).toEqual({ state: 'conflict', attempts: 0, conflict: { pid: 9001, port: 19_519 } })
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('pid=9001 listen=19519'))
+    expect(processes).toHaveBeenCalledTimes(1)
     expect(spawn).not.toHaveBeenCalled()
-    vi.advanceTimersByTime(250)
-    supervisor.reconcile(target)
-    expect(signal).toHaveBeenCalledWith(row.pid, 'SIGKILL')
-    rows.delete(row.pid)
-    vi.advanceTimersByTime(100)
-    supervisor.reconcile(target)
+    rows.shift()
+    vi.advanceTimersByTime(30_000)
+    await supervisor.reconcile(target)
     expect(spawn).toHaveBeenCalledTimes(1)
+    expect(supervisor.status().conflict).toBeUndefined()
+    expect(signal).not.toHaveBeenCalled()
   })
 
-  it.each(['外部命令', 'PID 复用', '同 PID 不同命令', '其他宿主仍拥有'])('不干涉同一端口的 %s，撤掉后接手', scenario => {
-    const row = { uid, pid: 9000, parent: 1, started: 'new-time', command }
-    const { supervisor, stateFile, spawn, signal, rows, log } = createHarness()
-    if (scenario === '外部命令') row.command = 'ssh -N -T -C -R127.0.0.1:19519:127.0.0.1:3092 tunnel@center.example'
-    if (scenario === 'PID 复用') writeFileSync(stateFile, JSON.stringify({ ...row, started: 'old-time' }))
-    if (scenario === '同 PID 不同命令') writeFileSync(stateFile, JSON.stringify({ ...row, command: `${command}-different` }))
-    if (scenario === '其他宿主仍拥有') {
-      row.parent = 8888
-      writeFileSync(stateFile, JSON.stringify(row))
-    }
-    rows.set(row.pid, row)
-    supervisor.reconcile(target)
-    supervisor.reconcile(target)
-    expect(supervisor.status().state).toBe('conflict')
-    expect(log).toHaveBeenCalledTimes(1)
-    expect(signal).not.toHaveBeenCalled()
+  it('扫描不重叠，旧结果在停用后不能启动隧道', async () => {
+    const scan = Promise.withResolvers<ProcessRow[]>()
+    const { supervisor, spawn, processes } = createHarness([], () => scan.promise)
+    const first = supervisor.reconcile(target)
+    vi.advanceTimersByTime(60_000)
+    const second = supervisor.reconcile(target)
+    supervisor.dispose()
+    scan.resolve([])
+    await Promise.all([first, second])
+    expect(processes).toHaveBeenCalledTimes(1)
     expect(spawn).not.toHaveBeenCalled()
-    rows.delete(row.pid)
-    supervisor.reconcile(target)
-    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(supervisor.status().state).toBe('off')
   })
+})
 
-  it('只有不同用户的同端口进程时不向它发信号', () => {
-    const row = { uid: uid + 1, pid: 9000, parent: 1, started: 'same-start-time', command }
-    const { supervisor, stateFile, spawn, signal } = createHarness([row])
-    writeFileSync(stateFile, JSON.stringify(row))
-    supervisor.reconcile(target)
-    expect(signal).not.toHaveBeenCalled()
-    expect(spawn).toHaveBeenCalledTimes(1)
-  })
+const fake = `process.on('SIGTERM', () => {}); setInterval(() => {}, 1e3); console.error('ready');`
+const nodeArgs = ['-e', fake]
+
+async function ready(child: ChildProcess): Promise<void> {
+  if (!child.stderr) throw new Error('missing stderr')
+  const [message] = await once(child.stderr, 'data', { signal: AbortSignal.timeout(4_000) })
+  expect(String(message)).toContain('ready')
+}
+
+it('真实看门进程关管道后用 KILL 停掉不响应 TERM 的假 SSH', async () => {
+  const child = spawnTunnelWatchdog(process.execPath, nodeArgs, 50)
+  const done = once(child, 'close', { signal: AbortSignal.timeout(4_000) })
+  try {
+    await ready(child)
+  } finally {
+    child.stdin?.end()
+    expect(await done).toEqual([137, null])
+  }
+})
+
+it('看门进程启动期间收到 EOF 也不会留下假 SSH', async () => {
+  const child = spawnTunnelWatchdog(process.execPath, nodeArgs, 50)
+  const done = once(child, 'close', { signal: AbortSignal.timeout(4_000) })
+  child.stdin?.end()
+  expect([137, 143]).toContain((await done)[0])
+})
+
+it('独立宿主被 SIGKILL 时，看门进程收到 EOF 并停止假 SSH', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'th-tunnel-test-'))
+  const marker = join(dir, 'terminated')
+  const args = ['-e', `
+    process.on('SIGTERM', () => { require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'terminated'); process.exit(0); });
+    setInterval(() => {}, 1e3);
+    console.error('ready');
+  `]
+  const moduleUrl = new URL('../src/tunnel-supervisor.ts', import.meta.url).href
+  const child = spawnProcess(process.execPath, ['--input-type=module', '-e', `
+    import { spawnTunnelWatchdog } from ${JSON.stringify(moduleUrl)};
+    const child = spawnTunnelWatchdog(process.execPath, ${JSON.stringify(args)}, 1000);
+    child.stderr.pipe(process.stderr, { end: false });
+  `], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const done = once(child, 'close', { signal: AbortSignal.timeout(4_000) })
+  try {
+    await ready(child)
+    child.kill('SIGKILL')
+    expect(await done).toEqual([null, 'SIGKILL'])
+    await vi.waitFor(async () => expect(await readFile(marker, 'utf8')).toBe('terminated'))
+  } finally {
+    child.kill('SIGTERM') // Only the held test host, never an external PID.
+    await rm(dir, { recursive: true, force: true })
+  }
 })

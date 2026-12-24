@@ -65,7 +65,6 @@ export type SyncEngineOptions = {
     readonly centralBaseUrl: string
     readonly sharedToken: string
     readonly nodeId: string
-    readonly dshPort: number
   }
   readonly machineId?: () => string
   readonly snapshotRoot?: string

@@ -13,7 +13,6 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { join } from 'node:path'
 import { HOST_STORE_ENTRY_ID } from './host-store-id.ts'
 import {
   CENTRAL_CONNECT_PATH,
@@ -38,6 +37,7 @@ import {
   parseCentralSsh,
   validPort,
   type CentralConnectData,
+  type CentralSshFacts,
   type CentralNodesResponse,
   type CentralSwitchResponse,
   type CentralWebMode,
@@ -46,7 +46,7 @@ import {
 } from './central-keys.ts'
 import { computeMachineId } from './machine-id.ts'
 import { SyncEngine, SyncEngineError } from './sync-engine.ts'
-import { defaultSyncRoot } from './sync-store.ts'
+import { validateManagedSsh } from './managed-ssh.ts'
 import { createTunnelSupervisor, type TunnelSupervisor } from './tunnel-supervisor.ts'
 import {
   SYNC_CANCEL_PATH,
@@ -93,6 +93,7 @@ export type Config = {
   dshPort?: number
   register?: boolean
   managedTunnel?: boolean
+  managedTunnelSsh?: unknown
   /** Local sync backend toggle (default true; overview reports it as `enabled`). */
   readonly syncEnabled?: boolean
 }
@@ -104,6 +105,7 @@ export const Config: Schema = Schema.object({
   dshPort: Schema.natural().min(1).max(65_535).description('本机 DSH 固定端口；不填则由 register 决定是否用实际监听端口'),
   register: Schema.boolean().description('无固定端口时，使用实际监听端口登记（默认不登记）'),
   managedTunnel: Schema.boolean().default(false).description('由插件维护 SSH 反向隧道（默认关）'),
+  managedTunnelSsh: Schema.any().description('仅由可信宿主配置提供的 SSH 事实；不会从浏览器设置读取'),
   syncEnabled: Schema.boolean().default(true).description('本机“同步数据”后端开关（默认开）'),
 })
 
@@ -223,7 +225,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
   const now = deps.now ?? Date.now
   const intervalMs = deps.intervalMs ?? CENTRAL_HEARTBEAT_INTERVAL_MS
   const wantsRegister = config.dshPort !== undefined || config.register === true
-  const managedTunnel = wantsRegister && config.managedTunnel === true
+  const managedTunnel = config.managedTunnel === true
   let tunnel: TunnelSupervisor | undefined
   let stopped = false
   let currentMachineId = computeMachineId()
@@ -233,7 +235,6 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       centralBaseUrl: config.centralBaseUrl,
       sharedToken: config.sharedToken,
       nodeId: config.nodeId,
-      dshPort: effectiveDshPort() ?? 0,
     },
     machineId: () => currentMachineId,
     log: message => log(`sync: ${message}`),
@@ -285,7 +286,7 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     if (config.sharedToken === '') return 'shared-token-missing'
     if (config.nodeId === '') return 'node-id-missing'
     if (!CENTRAL_NODE_ID_PATTERN.test(config.nodeId)) return 'node-id-invalid'
-    if (!wantsRegister) return 'observer-mode'
+    if (!wantsRegister) return managedTunnel ? 'managed-tunnel-needs-register' : 'observer-mode'
     if (dshPort === undefined) return config.dshPort === undefined ? 'dsh-port-unresolved' : 'dsh-port-invalid'
     return undefined
   }
@@ -321,9 +322,9 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return title === undefined || title === '' ? config.nodeId : title.slice(0, 64)
   }
 
-  function registrationBody(token: string, doc: DocSnapshot, dshPort: number): Record<string, unknown> {
+  function registrationBody(token: string, doc: DocSnapshot, dshPort: number, trustedSsh?: CentralSshFacts): Record<string, unknown> {
     const title = titleOf(doc)
-    const ssh = parseCentralSsh(doc.data[CENTRAL_SSH_KEY])
+    const ssh = managedTunnel ? trustedSsh ?? {} : parseCentralSsh(doc.data[CENTRAL_SSH_KEY])
     return {
       nodeId: config.nodeId,
       title,
@@ -373,8 +374,8 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return reply.error ?? `http-${reply.status}`
   }
 
-  async function register(token: string, doc: DocSnapshot, dshPort: number): Promise<void> {
-    const reply = await central('POST', CENTRAL_REGISTER_PATH, registrationBody(token, doc, dshPort))
+  async function register(token: string, doc: DocSnapshot, dshPort: number, trustedSsh?: CentralSshFacts): Promise<void> {
+    const reply = await central('POST', CENTRAL_REGISTER_PATH, registrationBody(token, doc, dshPort, trustedSsh))
     if (!reply.ok) {
       const code = errorCodeOf(reply)
       registrationError = code
@@ -425,19 +426,23 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     return false
   }
 
-  function reconcileTunnel(doc: DocSnapshot, dshPort: number): void {
+  async function reconcileTunnel(dshPort: number): Promise<void> {
     if (stopped || !managedTunnel) return
-    const ssh = parseCentralSsh(doc.data[CENTRAL_SSH_KEY])
-    if (listenPort === undefined || dshPort !== registeredDshPort || !hasRequiredSshFacts(ssh)) {
-      tunnel?.reconcile(undefined)
+    if (listenPort === undefined || dshPort !== registeredDshPort) {
+      await tunnel?.reconcile(undefined)
       return
     }
-    tunnel ??= (deps.createTunnel ?? createTunnelSupervisor)({
-      stateFile: join(defaultSyncRoot(), `tunnel-${config.nodeId}.pid`),
-      log,
-      retry: () => { void tick() },
-    })
-    tunnel.reconcile({ listenPort, dshPort, ssh })
+    const validated = await validateManagedSsh(config.managedTunnelSsh)
+    if (stopped || listenPort === undefined || dshPort !== registeredDshPort) return
+    if (!validated.ok) {
+      registrationError = 'managed-tunnel-ssh-invalid'
+      await tunnel?.reconcile(undefined)
+      failure(`not starting tunnel: ${validated.error}`)
+      return
+    }
+    const ssh = validated.ssh
+    tunnel ??= (deps.createTunnel ?? createTunnelSupervisor)({ log, retry: () => { void tick() } })
+    await tunnel.reconcile({ listenPort, dshPort, ssh })
   }
 
   async function tick(): Promise<void> {
@@ -451,7 +456,9 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
         registrationError = problem
         if (notedProblem !== problem) {
           notedProblem = problem
-          failure(`not registering: ${problem} (will stay quiet until configured)`)
+          failure(problem === 'managed-tunnel-needs-register'
+            ? 'not registering: managedTunnel needs register: true when dshPort is omitted'
+            : problem === 'dsh-port-unresolved' ? 'not registering: waiting for the DSH listening port' : `not registering: ${problem}`)
         }
         return
       }
@@ -467,6 +474,15 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
         failure('not registering: settings-unreadable')
         return
       }
+      const validated = managedTunnel ? await validateManagedSsh(config.managedTunnelSsh) : undefined
+      if (stopped) return
+      if (validated?.ok === false) {
+        registrationError = 'managed-tunnel-ssh-invalid'
+        await tunnel?.reconcile(undefined)
+        failure(`not registering: ${validated.error}`)
+        return
+      }
+      const trustedSsh = validated?.ssh
       currentMachineId = computeMachineId(doc.data[CENTRAL_MACHINE_ID_KEY])
       const token = launchToken(dshPort)
       if (token === undefined) {
@@ -475,12 +491,12 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
         return
       }
       if (listenPort === undefined || dshPort !== registeredDshPort || titleOf(doc) !== registeredTitle) {
-        await register(token, doc, dshPort)
+        await register(token, doc, dshPort, trustedSsh)
       } else if (await heartbeat(token)) {
         // 同一 tick 只补一次 register，避免中心异常时形成重试风暴。
-        await register(token, doc, dshPort)
+        await register(token, doc, dshPort, trustedSsh)
       }
-      reconcileTunnel(doc, dshPort)
+      await reconcileTunnel(dshPort)
     } catch (error) {
       failure(`tick failed: ${messageOf(error)}`)
     } finally {
@@ -619,14 +635,22 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
       missing.push({ key: 'nodeId', where: `${configWhere}（须匹配 ${CENTRAL_NODE_ID_PATTERN.source}）` })
     }
     const dshPort = effectiveDshPort()
+    if (managedTunnel && !wantsRegister) {
+      missing.push({ key: 'register', where: `${configWhere}：未填写 dshPort 时，managedTunnel 需要 register: true` })
+    }
     if (wantsRegister && dshPort === undefined) {
       missing.push({ key: 'dshPort', where: config.dshPort === undefined ? '等待 DSH 宿主开始监听' : configWhere })
     }
     const title = data[CENTRAL_TITLE_KEY]?.trim()
     if (title === undefined || title === '') missing.push({ key: 'title', where: '设置页' })
     const ssh = parseCentralSsh(data[CENTRAL_SSH_KEY])
-    if (ssh.target === undefined) missing.push({ key: 'sshTarget', where: '设置页' })
-    if (ssh.user === undefined) missing.push({ key: 'sshUser', where: '设置页' })
+    if (managedTunnel) {
+      const validated = await validateManagedSsh(config.managedTunnelSsh)
+      if (!validated.ok) missing.push({ key: 'managedTunnelSsh', where: `${configWhere}: ${validated.error}` })
+    } else {
+      if (ssh.target === undefined) missing.push({ key: 'sshTarget', where: '设置页' })
+      if (ssh.user === undefined) missing.push({ key: 'sshUser', where: '设置页' })
+    }
     if (listenPort === undefined) {
       missing.push({
         key: 'listenPort',
@@ -722,9 +746,12 @@ export function createCentralNode(deps: CentralNodeDeps): CentralNodeRuntime {
     const dshPort = effectiveDshPort()
     const token = dshPort === undefined ? undefined : launchToken(dshPort)
     if (!stopped && dshPort !== undefined && token !== undefined && configProblem(dshPort) === undefined) {
-      await register(token, nextDoc, dshPort)
-      reconcileTunnel(nextDoc, dshPort)
-      synced = listenPort !== undefined && registrationError === undefined
+      const validated = managedTunnel ? await validateManagedSsh(config.managedTunnelSsh) : undefined
+      if (!stopped && validated?.ok !== false) {
+        await register(token, nextDoc, dshPort, validated?.ssh)
+        await reconcileTunnel(dshPort)
+      }
+      synced = !stopped && validated?.ok !== false && listenPort !== undefined && registrationError === undefined
     }
     return json(res, 200, { title, synced }, true)
   }
@@ -1097,7 +1124,7 @@ function configOf(value: unknown): Config {
     nodeId: text('nodeId').trim(),
     ...(typeof port === 'number' ? { dshPort: port } : {}),
     ...(record['register'] === true ? { register: true } : {}),
-    ...(record['managedTunnel'] === true ? { managedTunnel: true } : {}),
+    ...(record['managedTunnel'] === true ? { managedTunnel: true, managedTunnelSsh: record['managedTunnelSsh'] } : {}),
     ...(typeof syncEnabled === 'boolean' ? { syncEnabled } : {}),
   }
 }

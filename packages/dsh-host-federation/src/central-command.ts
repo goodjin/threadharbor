@@ -24,7 +24,7 @@ export type TunnelCommandFacts = {
 }
 
 /** 一条命令里共用的 ssh 参数（顺序固定，便于粘贴与核对）。 */
-export function sshArgs(facts: TunnelCommandFacts): string[] {
+export function sshArgs(facts: TunnelCommandFacts, strictHostKey = false): string[] {
   const ssh = facts.ssh
   return [
     '-N',
@@ -33,7 +33,7 @@ export function sshArgs(facts: TunnelCommandFacts): string[] {
     '-o', 'ServerAliveInterval=15',
     '-o', 'ServerAliveCountMax=3',
     '-o', 'TCPKeepAlive=yes',
-    '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', strictHostKey ? 'StrictHostKeyChecking=yes' : 'StrictHostKeyChecking=accept-new',
     ...(ssh.proxyJump === undefined ? [] : ['-J', ssh.proxyJump]),
     ...(ssh.identityFile === undefined ? [] : ['-i', ssh.identityFile]),
     '-p', String(ssh.port ?? 22),

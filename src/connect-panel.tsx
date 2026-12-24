@@ -23,7 +23,7 @@
 import { createElement, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { CONNECT_PATH, LEGACY_CLEANUP_PATH, TUNNEL_PATH } from './central-client.ts'
+import { LEGACY_CLEANUP_PATH, loadConnectInfo, loadTunnelState } from './central-client.ts'
 import type { ConnectInfo, ConnectMissingItem, ConnectResult, LegacyCleanupResult, TunnelResult } from './central-client.ts'
 import { legacyKeysPresent, LEGACY_DOCUMENT_KEYS, LEGACY_BROWSER_KEYS } from './legacy-keys.ts'
 import { NAMESPACE } from './locales.ts'
@@ -171,10 +171,14 @@ export function createConnectPanelStore(deps: {
   let snapshot: ConnectPanelSnapshot = { connect: { phase: 'loading' }, tunnel: { kind: 'unknown' } }
   const listeners = new Set<() => void>()
   let disposed = false
+  let managed = false
+  let pending: Promise<void> | undefined
+  let poll: ReturnType<typeof setInterval> | undefined
 
   const publish = (next: ConnectPanelSnapshot): void => {
     if (disposed) return
     snapshot = next
+    if (next.connect.phase === 'ready') managed = next.connect.info.managedTunnel === true
     for (const listener of [...listeners]) listener()
   }
 
@@ -183,18 +187,27 @@ export function createConnectPanelStore(deps: {
   const readLegacyKeys = deps.readLegacyKeys ?? (() => Promise.resolve([] as readonly string[]))
   const requestLegacyCleanup = deps.requestLegacyCleanup ?? (() => defaultCleanup())
 
+  const refresh = (): void => {
+    if (pending !== undefined || disposed) return
+    pending = load(readConnect, readTunnel, publish).finally(() => { pending = undefined })
+  }
   const reload = (): void => {
     publish({ connect: { phase: 'loading' }, tunnel: { kind: 'unknown' } })
-    void load(readConnect, readTunnel, publish)
+    refresh()
   }
+  const stopPoll = (): void => { clearInterval(poll); poll = undefined }
+  const dispose = (): void => { disposed = true; stopPoll() }
 
-  const dispose = (): void => { disposed = true }
-
-  void load(readConnect, readTunnel, publish)
+  refresh()
 
   return {
     getSnapshot: () => snapshot,
-    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    subscribe: listener => {
+      listeners.add(listener)
+      // Show recovery without a page reload, but don't poll a closed panel.
+      if (poll === undefined && !disposed) poll = setInterval(() => { if (managed) refresh() }, 30_000)
+      return () => { listeners.delete(listener); if (listeners.size === 0) stopPoll() }
+    },
     reload,
     dispose,
     legacyKeys: readLegacyKeys,
@@ -242,83 +255,9 @@ async function safe<T>(read: () => Promise<T>): Promise<T | { ok: false }> {
   }
 }
 
-/** 同源取回的连接信息（真 fetch 满足它）。 */
-const sameOriginFetch = (path: string): Promise<{ ok: boolean; json(): Promise<unknown> }> =>
-  fetch(path).then(response => ({ ok: response.ok, json: () => response.json() }))
-
-async function defaultConnect(): Promise<ConnectResult> {
-  try {
-    const response = await sameOriginFetch(CONNECT_PATH)
-    if (!response.ok) return { ok: false, kind: 'unavailable' }
-    // central-client 已导出形状校验；这里只取 ok 标志，避免重复解析。
-    const body = await response.json()
-    return parseConnectBody(body)
-  } catch {
-    return { ok: false, kind: 'unavailable' }
-  }
-}
-
-async function defaultTunnel(): Promise<TunnelResult> {
-  try {
-    const response = await sameOriginFetch(TUNNEL_PATH)
-    if (!response.ok) return { ok: false, kind: 'unavailable' }
-    const body = await response.json()
-    return parseTunnelBody(body)
-  } catch {
-    return { ok: false, kind: 'unavailable' }
-  }
-}
-
-/** 按契约解析连接信息；不是约定形状就当拿不到。 */
-function parseConnectBody(body: unknown): ConnectResult {
-  if (typeof body !== 'object' || body === null) return { ok: false, kind: 'unavailable' }
-  const record = body as Record<string, unknown>
-  if (record['ready'] !== true) {
-    // ready 不是 true：可能是 { ready:false, missing } 这种「还没齐」，也可能是坏形状。
-    // 前者按 ready=false 的连接信息展示缺项，后者按 unavailable。
-    if (record['ready'] === false && Array.isArray(record['missing'])) {
-      return { ok: true, info: normalizeInfo(record) }
-    }
-    return { ok: false, kind: 'unavailable' }
-  }
-  return { ok: true, info: normalizeInfo(record) }
-}
-
-/** 归一后的连接信息；认不出的字段丢掉，缺项逐条留。 */
-function normalizeInfo(record: Record<string, unknown>): ConnectInfo {
-  const missing: ConnectMissingItem[] = []
-  if (Array.isArray(record['missing'])) {
-    for (const entry of record['missing'] as unknown[]) {
-      if (typeof entry !== 'object' || entry === null) continue
-      const item = entry as Record<string, unknown>
-      if (typeof item['key'] !== 'string' || item['key'] === '') continue
-      missing.push(typeof item['where'] === 'string' && item['where'] !== ''
-        ? { key: item['key'], where: item['where'] }
-        : { key: item['key'] })
-    }
-  }
-  return {
-    ready: record['ready'] === true,
-    missing,
-    ...(isPort(record['listenPort']) ? { listenPort: record['listenPort'] as number } : {}),
-    ...(typeof record['tunnelUp'] === 'boolean' ? { tunnelUp: record['tunnelUp'] as boolean } : {}),
-    ...(isText(record['command']) ? { command: record['command'] as string } : {}),
-    ...(isText(record['systemd']) ? { systemd: record['systemd'] as string } : {}),
-    ...(isText(record['launchd']) ? { launchd: record['launchd'] as string } : {}),
-  }
-}
-
-/** 按契约解析隧道探测；认不出就当拿不到。 */
-function parseTunnelBody(body: unknown): TunnelResult {
-  if (typeof body !== 'object' || body === null) return { ok: false, kind: 'unavailable' }
-  const tunnelUp = (body as Record<string, unknown>)['tunnelUp']
-  return typeof tunnelUp === 'boolean'
-    ? { ok: true, tunnelUp }
-    : { ok: false, kind: 'unavailable' }
-}
-
-const isPort = (value: unknown): boolean => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535
-const isText = (value: unknown): boolean => typeof value === 'string' && value !== ''
+/** 浏览器默认接线与其他调用者共用同一套响应解析。 */
+const defaultConnect = (): Promise<ConnectResult> => loadConnectInfo((path, init) => fetch(path, init))
+const defaultTunnel = (): Promise<TunnelResult> => loadTunnelState((path, init) => fetch(path, init))
 
 // —— 组件 ——
 
@@ -379,7 +318,9 @@ export function ConnectPanel(props: ConnectPanelProps): ReactNode {
       : info.managedTunnel ? null : createElement('p', { 'data-connect-complete': '', className: styles.stateLine }, t('panel.connect.complete')),
     info.managedTunnel
       ? createElement('p', { 'data-managed-tunnel': info.tunnel?.state ?? 'off', className: styles.stateLine },
-          t(`panel.connect.managedTunnel.${info.tunnel?.state ?? 'off'}`))
+          t(`panel.connect.managedTunnel.${info.tunnel?.state ?? 'off'}`),
+          info.tunnel?.conflict === undefined ? null : ` (PID ${info.tunnel.conflict.pid}, port ${info.tunnel.conflict.port})`,
+          info.tunnel?.lastExit === undefined || info.tunnel.state === 'running' ? null : ` — ${info.tunnel.lastExit}`)
       : null,
     // 隧道探测三态（§8.5）：探测走 GET /api/threadharbor.central.tunnel。
     createElement(TunnelLine, { tunnel: snapshot.tunnel, t }),

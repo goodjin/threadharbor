@@ -83,6 +83,8 @@ export type ConnectMissingKey =
   | 'sharedToken'
   | 'nodeId'
   | 'dshPort'
+  | 'register'
+  | 'managedTunnelSsh'
   | 'title'
   | 'sshTarget'
   | 'sshUser'
@@ -98,6 +100,7 @@ export type TunnelStatus = {
   readonly state: 'off' | 'running' | 'backoff' | 'conflict'
   readonly attempts: number
   readonly lastExit?: string
+  readonly conflict?: { readonly pid: number; readonly port: number }
 }
 
 /** 连接页应答：字段按设计 §8.1–§8.4，缺项不猜、命令只在齐了才给。 */

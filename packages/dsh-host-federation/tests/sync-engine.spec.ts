@@ -219,7 +219,7 @@ async function makeEngine(origin: string, limits: Partial<SyncLimits> = {}, extr
   const root = extra.snapshotRoot ?? await mkdtemp(join(tmpdir(), 'th-sync-engine-'))
   if (extra.snapshotRoot === undefined) roots.push(root)
   const engine = new SyncEngine({
-    config: { centralBaseUrl: origin, sharedToken: 'shared-token', nodeId: 'desktop', dshPort: 3080 },
+    config: { centralBaseUrl: origin, sharedToken: 'shared-token', nodeId: 'desktop' },
     snapshotRoot: root,
     machineId: () => 'machine-1',
     retryDelaysMs: [0, 0],
@@ -537,7 +537,7 @@ describe('sync-engine：P1 warm 代理、取消、重启与并发', () => {
     const root = await mkdtemp(join(tmpdir(), 'th-sync-engine-'))
     roots.push(root)
     const engine = new SyncEngine({
-      config: { centralBaseUrl: fake.origin, sharedToken: 'shared-token', nodeId: 'desktop', dshPort: 3080 },
+      config: { centralBaseUrl: fake.origin, sharedToken: 'shared-token', nodeId: 'desktop' },
       snapshotRoot: root, machineId: () => 'm', retryDelaysMs: [0, 0], log: () => {}, now: () => now,
     })
     await engine.ready
@@ -569,7 +569,7 @@ describe('sync-engine：P1 warm 代理、取消、重启与并发', () => {
     const root = await mkdtemp(join(tmpdir(), 'th-sync-engine-'))
     roots.push(root)
     const engine2 = new SyncEngine({
-      config: { centralBaseUrl: slow.origin, sharedToken: 't', nodeId: 'desktop', dshPort: 3080 },
+      config: { centralBaseUrl: slow.origin, sharedToken: 't', nodeId: 'desktop' },
       snapshotRoot: root, machineId: () => 'm', retryDelaysMs: [0, 0], limits: { warmPollMs: 20 }, log: () => {},
     })
     await engine2.ready
