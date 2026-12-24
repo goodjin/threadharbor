@@ -447,6 +447,36 @@ describe('登记与心跳', () => {
     expect(dispose).toHaveBeenCalledTimes(1)
   })
 
+  it('填了固定 dshPort 的旧节点开自管隧道时仍按配置端口登记，不读实际监听端口', async () => {
+    const options = { listenPort: 19_000 }
+    const central = await createCentral(options)
+    const settings = createSettings(fullSettings())
+    const readPort = vi.fn(() => 50_422)
+    const reconcile = vi.fn()
+    const dispose = vi.fn()
+    const createTunnel = vi.fn(() => ({ reconcile, dispose, status: () => ({ state: 'running' as const, attempts: 0 }) }))
+    const runtime = createCentralNode({
+      config: { centralBaseUrl: central.origin, sharedToken: 'shared-secret', nodeId: 'macbook', dshPort: 3080, managedTunnel: true },
+      settings: () => settings.face,
+      connection: createConnection({ trustedHosts: [new URL(central.origin).host] }),
+      listenPort: readPort,
+      createTunnel,
+      log: () => {},
+    })
+    try {
+      await runtime.tick()
+      expect(central.seen[0]?.body).toMatchObject({ dshPort: 3080 })
+      expect(readPort).not.toHaveBeenCalled()
+      expect(reconcile).toHaveBeenLastCalledWith({
+        listenPort: 19_000, dshPort: 3080, ssh: expect.objectContaining({ port: 2222, user: 'tunnel' }),
+      })
+    } finally {
+      runtime.stop()
+      await central.close()
+    }
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
   it('插件卸载时即便登记请求还未返回，也不再启动隧道', async () => {
     const settings = createSettings(fullSettings())
     const config = Config({ centralBaseUrl: 'https://center.example', sharedToken: 'shared-secret', nodeId: 'desktop', register: true, managedTunnel: true })
