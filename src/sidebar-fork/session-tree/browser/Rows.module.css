@@ -600,7 +600,7 @@
      the row's content start (`--dsh-router-arm-len`), so trunk + arm read as
      ├ / └ without any diagonal gradient wedge.
 
-   The colour is the deeper `--dsw-alias-border-l3` token so both themes adapt.
+   The colour is the `--dsw-alias-label-caption` grey (darker than the old border-l4 line, same tone as the chevrons) so both themes adapt.
    No layout change: no height, indent or click target is touched. */
 .routerChildRow {
   --dsh-workspace-indent: calc(var(--dsh-sidebar-row-padding) * var(--dsh-router-child-depth, 1));
@@ -614,7 +614,7 @@
   position: relative;
   /* Elbow's horizontal arm: a 2px rule at the elbow line from the trunk column
      into the row content, so trunk + arm read as the box-drawing ├ / └. */
-  background-image: linear-gradient(var(--dsw-alias-border-l3), var(--dsw-alias-border-l3));
+  background-image: linear-gradient(var(--dsw-alias-label-caption), var(--dsw-alias-label-caption));
   background-size: var(--dsh-router-arm-len) 2px;
   background-position: var(--dsh-router-trunk-x) calc(var(--dsh-router-elbow-y) - 1px);
   background-repeat: no-repeat;
@@ -640,8 +640,8 @@
   width: calc(var(--dsh-sidebar-row-padding) * (var(--dsh-router-child-depth, 1) - 1));
   background-image: repeating-linear-gradient(
     to right,
-    var(--dsw-alias-border-l3) 0,
-    var(--dsw-alias-border-l3) 2px,
+    var(--dsw-alias-label-caption) 0,
+    var(--dsw-alias-label-caption) 2px,
     transparent 2px,
     transparent var(--dsh-sidebar-row-padding)
   );
@@ -660,7 +660,7 @@
   top: -2px;
   bottom: -2px;
   width: 2px;
-  background: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-label-caption);
   pointer-events: none;
   z-index: 0;
 }

@@ -265,10 +265,10 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
   it('树形连接线：主干 + 肘臂 + 末位停止（├ / └）', () => {
     // Ancestor trunks: repeating gradient, 2px stripe of the deeper border
     // token, period one indent step, bleeding across the row gap.
-    expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?repeating-linear-gradient[\s\S]*?var\(--dsw-alias-border-l3\) 2px/)
+    expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?repeating-linear-gradient[\s\S]*?var\(--dsw-alias-label-caption\) 2px/)
     expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?inset-block:\s*-2px/)
     // Own trunk: a plain 2px vertical rule in the parent's arrow column.
-    expect(css).toMatch(/\.routerChildRow::after\s*\{[\s\S]*?width:\s*2px[\s\S]*?background:\s*var\(--dsw-alias-border-l3\)/)
+    expect(css).toMatch(/\.routerChildRow::after\s*\{[\s\S]*?width:\s*2px[\s\S]*?background:\s*var\(--dsw-alias-label-caption\)/)
     expect(css).toMatch(/\.routerChildRow::after\s*\{[\s\S]*?pointer-events:\s*none/)
     // Last sibling stops the trunk at the elbow (└ instead of ├).
     expect(css).toMatch(/\.routerChildRow\[data-tree-last='true'\]::after\s*\{[\s\S]*?bottom:\s*auto/)
