@@ -543,8 +543,8 @@ export function SessionNodeItem({
   treeT,
   treeState = 'collapsed',
   treeChildren = 0,
+  treeDoneChildren,
   treeActiveChildren,
-  visibleChildren = treeChildren,
   onCycleExpand,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
@@ -573,12 +573,12 @@ export function SessionNodeItem({
    * parent still shows its button.
    */
   treeState?: 'collapsed' | 'active' | 'all'
-  /** Total Router-subagent children this parent owns (drives the count badge). */
+  /** Total Router-subagent children this parent owns (drives the progress badge). */
   treeChildren?: number
-  /** Active child count in 'active' mode; when present the badge reads "N 个活跃". */
+  /** How many of those children are reported done (work label "已报告"); renders "(done/total)". */
+  treeDoneChildren?: number
+  /** Active child count; when positive the badge carries an emphasis dot. */
   treeActiveChildren?: number | undefined
-  /** Children that will render in the current mode (drives the +N hint). */
-  visibleChildren?: number
   /** Tree integration: the user pressed the expand button; the store cycles the mode. */
   onCycleExpand?: (() => void) | undefined
 } & Pick<WorkspaceBrowserProps, 'useSessionAccess'> & PropsRenderSlots<
@@ -719,16 +719,6 @@ export function SessionNodeItem({
           >
             <IconTriangleRightFillRegular />
           </button>
-          {treeState === 'active' && treeChildren > visibleChildren && (
-            <span
-              className={css.treeMore}
-              data-tree-more={treeChildren - visibleChildren}
-              data-tree-hidden-count={treeChildren - visibleChildren}
-              aria-label={treeT?.('tree.moreHiddenAria', { n: treeChildren - visibleChildren })}
-            >
-              {treeT?.('tree.moreHidden', { n: treeChildren - visibleChildren })}
-            </span>
-          )}
         </span>
       )}
       <MarqueeText
@@ -750,39 +740,35 @@ export function SessionNodeItem({
             {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
           </span>
           {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
-          {/* Subagent-count badge (§4.6 v5, style 3): total children, with an
-              emphasis dot while any child is active. Renders after the trailing
-              slot so it never displaces the official status/time area. */}
-          {/* Subagent-count badge (§4.6 style 3): total children, with an
-              emphasis dot while any child is active. In the collapsed mode it
-              is a shortcut that cycles the row open (the expand marker is
-              present too — the badge is never the only way in); in any
-              expanded mode it is a plain count. */}
-          {treeChildren > 0 && (
-            treeState === 'collapsed'
-              ? (
-                <button
-                  type="button"
-                  className={css.childBadge}
-                  data-child-count={treeChildren}
-                  aria-label={treeT?.('tree.childCount', { n: treeChildren })}
-                  onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
-                >
-                  {treeActiveChildren !== undefined && treeActiveChildren > 0 && (
-                    <span className={css.childBadgeDot} data-child-active={treeActiveChildren} aria-hidden="true" />
-                  )}
-                  {treeT?.('tree.childCount', { n: treeChildren })}
-                </button>
-              )
-              : (
-                <span className={css.childBadge} data-child-count={treeChildren}>
-                  {treeActiveChildren !== undefined && treeActiveChildren > 0 && (
-                    <span className={css.childBadgeDot} data-child-active={treeActiveChildren} aria-hidden="true" />
-                  )}
-                  {treeT?.('tree.childCount', { n: treeChildren })}
-                </span>
-              )
-          )}
+          {/* Subagent progress badge (§4.6 v5, style 3; §4.7 v8): "(done/total)"
+              — the reported-done direct children over all direct children,
+              pure data with no wording. Renders after the trailing slot so it
+              never displaces the official status/time area. In the collapsed
+              mode it is a shortcut that cycles the row open (the expand marker
+              is present too — the badge is never the only way in); in any
+              expanded mode it is a plain readout. */}
+          {treeChildren > 0 && (() => {
+            const badge = (
+              <span className={css.childBadge} data-child-count={treeChildren} data-child-done={treeDoneChildren}>
+                {treeActiveChildren !== undefined && treeActiveChildren > 0 && (
+                  <span className={css.childBadgeDot} data-child-active={treeActiveChildren} aria-hidden="true" />
+                )}
+                {treeT?.('tree.progress', { done: treeDoneChildren, total: treeChildren })}
+              </span>
+            )
+            return treeState === 'collapsed' ? (
+              <button
+                type="button"
+                className={css.childBadge}
+                data-child-count={treeChildren}
+                data-child-done={treeDoneChildren}
+                aria-label={treeT?.('tree.progressAria', { done: treeDoneChildren, total: treeChildren })}
+                onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
+              >
+                {badge}
+              </button>
+            ) : badge
+          })()}
           {row.pinned && !row.archived && <PinnedIndicator t={t} />}
         </span>
       )}

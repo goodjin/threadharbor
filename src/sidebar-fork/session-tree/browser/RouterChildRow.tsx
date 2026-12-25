@@ -103,7 +103,6 @@ export function RouterChildRow({
   expanded = false,
   onCycleExpand,
   isLast = true,
-  hiddenInactiveCount,
   treeT,
 }: {
   child: RouterChildRowData
@@ -132,12 +131,6 @@ export function RouterChildRow({
    * connectors (§4.7 v6).
    */
   isLast?: boolean | undefined
-  /**
-   * In `active` mode: how many of this child's direct children are hidden as
-   * inactive. Rendered as a "+N" affordance beside the expand marker (§4.6
-   * v5); omitted in `all` mode.
-   */
-  hiddenInactiveCount?: number | undefined
 }) {
   const selected = child.childSessionId === currentId
   const dotState = childDotState(child)
@@ -174,16 +167,6 @@ export function RouterChildRow({
           >
             <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l5 4-5 4z" fill="currentColor" /></svg>
           </button>
-        )}
-        {hiddenInactiveCount !== undefined && hiddenInactiveCount > 0 && (
-          <span
-            className={css.treeMore}
-            data-tree-more={hiddenInactiveCount}
-            data-tree-hidden-count={hiddenInactiveCount}
-            aria-label={treeT('tree.moreHiddenAria', { n: hiddenInactiveCount })}
-          >
-            {treeT('tree.moreHidden', { n: hiddenInactiveCount })}
-          </span>
         )}
       </span>
       <span className={css.title}>{child.title || child.roleName || child.childSessionId}</span>

@@ -356,19 +356,19 @@ createTreeExpansionStore(): {
 | 同一选中下祖先因数据撤回被清掉 | R2 不重跑，祖先保持收起（只在选中变化时执行） |
 | 非手动收起的祖先 G 处于收起（如初始状态），选中 G 下面的子会话 | G 进入 active（R2） |
 | 父会话的子会话全部消失再出现（含父会话从 map 消失/空数组） | 消失时清 `knownChildren` / `modes`、保留 `manualCollapse`；再出现记新基线，不自动展开 |
-| active 模式下有不活跃子会话 | 展开按钮旁显示「+N」提示（N = 被隐藏数），点按钮进 all |
+| active 模式下有不活跃子会话 | 子会话仍在 active 模式下被隐藏（默认不渲染），无「+N」提示；点展开按钮进 all |
 | all / active 模式下点击展开按钮 | 回 collapsed，记 manualCollapse |
 | 选中的子会话不活跃 | 仍显示，保持祖先链展开（选中例外） |
 
 ### 4.7 子行（v2 改主标题；v4 改多层递归与父行箭头位置；v5 改样式与父行徽标）
 
-- 新组件 `RouterChildRow.tsx`：子行自身有 Router 子会话时也显示展开箭头（`hasChildren` / `expanded` / `onCycleExpand`，与父行共用同一个 `expansionStore`，点箭头 `stopPropagation` 不打开会话）。`hasChildren` 由未过滤的推导结果（`allChildrenByParent`）判断，渲染用过滤后的可见集合，所以 `active` 模式下被隐藏的子行仍显示自己的展开箭头。子行的「+N」提示只在它自己处于 `active` 模式且被隐藏数 > 0 时显示（与父行同口径）；`collapsed` / `all` 下不显示。
+- 新组件 `RouterChildRow.tsx`：子行自身有 Router 子会话时也显示展开箭头（`hasChildren` / `expanded` / `onCycleExpand`，与父行共用同一个 `expansionStore`，点箭头 `stopPropagation` 不打开会话）。`hasChildren` 由未过滤的推导结果（`allChildrenByParent`）判断，渲染用过滤后的可见集合，所以 `active` 模式下被隐藏的子行仍显示自己的展开箭头。子行不显示「+N」提示（该提示已随 v8 口径整体去掉）。
 - 多层递归：`WorkspaceBrowser` 的 `RouterChildBranch` 递归渲染子节点（SessionTree 与 FlatList 两处都走它），用 `allChildrenByParent.get(childSessionId)` 判断该子行是否有下一层、用 `expansionStore.isExpanded(childSessionId)` / `cycle(childSessionId)` 控制展开收起；每层有独立 `role="group"` 容器。
 - 行上的内容：**主标题是会话标题**（`displayTitle`）；角色名作为小标签显示在主标题旁边；工作状态（`workLabel`）作为副文本；运行中显示状态点（与官方行首状态点同源）。运行判定顺序：官方实时状态表 `status?.running`（`useSessionStatus`，键为 childId）→ 会话清单 `sessions.byId[child].running` → 数据源行 `running` → `workLabel === '进行中'`。
 - 点击整行调 `injected.open(childSessionId)`（即 `ctx.uiWorkspace.openSession`）；选中态用官方行同一套类名。
 - 不挂拖拽、菜单、悬停卡片、行尾按钮，不进搜索。
-- 父行的展开箭头在有 Router 子会话时出现，**包括 collapsed 默认态**（箭头是唯一入口，折叠后必须还能看到并点到）；箭头放在标题前的独立格（`treeToggleCell`），不再占用行首槽，所以父行的官方状态点 / `sidebar.session.row.leading` 第三方条目照常渲染；点箭头只切换展开，不打开会话。父行右侧的子会话数徽标（`childBadge`）只做数量 / 活跃提示：collapsed 态下它是可点的快捷方式（点它进 `all`），expanded 态下是纯文本；它不是唯一入口。
-- **样式（v6）**：① 展开按钮放大到约 24×24 热区、图标约 14px，hover 有淡底色圆角高亮，旋转（`arrowOpen`）保持；② 子行左侧画**真正的树形连接线**（用户要求：「展开后使用树形线将各会话连接起来，关系看得更清晰」）：`::before` 画比本行更深的祖先层竖线（每层一条，连续贯穿），`::after` 用一条 `to bottom right` 对角渐变勾出本行的肘线——主干从行顶（贴父行底部）下来在行内容左侧的肘点拐向行首格，`├` 形（中间子行，主干穿过继续向下）与 `└` 形（末位子行 `data-tree-last`，主干在肘点收住），拐角由渐变的硬停带宽自然带出圆角；主干对齐父行展开箭头那一列（`--dsh-router-trunk-x`，按 `--dsh-sidebar-row-padding` / `--dsh-workspace-indent` 变量算，不写死像素），肘线水平段连到行内容起点（状态点 / 标题）；线色用 `--dsw-alias-border-l4` 低对比 token、暗亮主题自适应，`pointer-events: none` 放背景层，不压 hover / 选中底色，不动行高、缩进与点击热区；引导线用专用规则类 `.routerChildRow`（直接挂在子行上），不用 `[class*='routerChild']` 子串匹配（CSS modules 哈希后子串匹配会失效）；③ 父行右侧加子会话数徽标，有活跃子会话时带强调点；④ 沿用现有视觉 token（`--dsw-alias-*` 等）与既有 class 名，不引入新 UI 依赖。
+- 父行的展开箭头在有 Router 子会话时出现，**包括 collapsed 默认态**（箭头是唯一入口，折叠后必须还能看到并点到）；箭头放在标题前的独立格（`treeToggleCell`），不再占用行首槽，所以父行的官方状态点 / `sidebar.session.row.leading` 第三方条目照常渲染；点箭头只切换展开，不打开会话。父行右侧的子会话进度徽标（`childBadge`，§4.6 v5 style 3 / v8）读「(已完成/总数)」纯数字：分子 = 该父会话直接子会话里 `workLabel === '已报告'` 的个数，分母 = 直接子会话总数（与徽标总数同源 `rawChildren`）；格式 `(done/total)`（半角括号、无空格，中英同格式），有活跃子会话时带强调点。collapsed 态下徽标是可点的快捷方式（点它进 `all`），expanded 态下是纯文本；它不是唯一入口。徽标文案走 fork 自有 `threadharbor-tree` 命名空间的 `tree.progress`（`({done}/{total})`）与 `tree.progressAria` 键，8 种语言齐。
+- **样式（v6）**：① 展开按钮放大到约 24×24 热区、图标约 14px，hover 有淡底色圆角高亮，旋转（`arrowOpen`）保持；② 子行左侧画**真正的树形连接线**（用户要求：「展开后使用树形线将各会话连接起来，关系看得更清晰」）：`::before` 画比本行更深的祖先层竖线（每层一条，连续贯穿），`::after` 用一条 `to bottom right` 对角渐变勾出本行的肘线——主干从行顶（贴父行底部）下来在行内容左侧的肘点拐向行首格，`├` 形（中间子行，主干穿过继续向下）与 `└` 形（末位子行 `data-tree-last`，主干在肘点收住），拐角由渐变的硬停带宽自然带出圆角；主干对齐父行展开箭头那一列（`--dsh-router-trunk-x`，按 `--dsh-sidebar-row-padding` / `--dsh-workspace-indent` 变量算，不写死像素），肘线水平段连到行内容起点（状态点 / 标题）；线色用 `--dsw-alias-border-l4` 低对比 token、暗亮主题自适应，`pointer-events: none` 放背景层，不压 hover / 选中底色，不动行高、缩进与点击热区；引导线用专用规则类 `.routerChildRow`（直接挂在子行上），不用 `[class*='routerChild']` 子串匹配（CSS modules 哈希后子串匹配会失效）；③ 父行右侧加子会话进度徽标「(done/total)」，有活跃子会话时带强调点；④ 沿用现有视觉 token（`--dsw-alias-*` 等）与既有 class 名，不引入新 UI 依赖。
 - **样式（v7，2026-12-25 用户第二轮反馈）**：① 运行中状态点放大（父行与子行统一 16px ongoing / 11px 实心，经 `SessionStatusDots` 的 `size` 传入），与展开箭头之间留 6px 间隙（`treeToggleCell` 去掉负 margin）；② 箭头图标从 14px 放大到 16px、热区加到约 28px，与标题首字之间收紧到 2–4px（`.sessionRow:has(.treeToggleCell) .title` 只对有箭头的行生效）；③ 所有会话行（顶层 + 子行）加 1px 低对比边框（`box-shadow: inset` 双层：外沿 1px + 内沿 paint-inset 1px）与 2px 行间距（`margin-block`），选中态边框升一档到 `l3`，拖拽预览恢复平铺；④ 树线重画：主干从 1px `l4` 改为 2px `l3`（更深一档，用户要求「稍微深一点颜色稍微粗一点」），肘线从对角渐变楔改为 `--dsh-router-elbow-radius` 圆角（`└` 形），主干竖线跨行间距连续（`inset-block: -2px`）；行内容用 `z-index: 1` 浮在引导线之上。
 
 ### 4.8 布局、回滚、生命周期

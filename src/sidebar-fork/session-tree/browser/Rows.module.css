@@ -549,19 +549,9 @@
   }
 }
 
-/* The "+N" hint beside an expanded parent's button (§4.6 v5): quiet, low
-   contrast, never competing with the count badge or the row time. */
-.treeMore {
-  flex: none;
-  font-size: 10px;
-  line-height: 14px;
-  color: var(--dsw-alias-label-caption);
-  white-space: nowrap;
-}
-
-/* Parent-row subagent-count badge (§4.6 style 3): total children with an
-   emphasis dot while any child is active. Small and low-contrast so it never
-   fights the official status/time area. */
+/* Parent-row subagent progress badge (§4.6 style 3, §4.7 v8): "(done/total)"
+   direct children, with an emphasis dot while any child is active. Small and
+   low-contrast so it never fights the official status/time area. */
 .childBadge {
   flex: none;
   display: inline-flex;

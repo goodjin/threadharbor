@@ -83,6 +83,13 @@ const SESSION_WATERMARK_BASE = 5
 /** Highest watermark that attention-bearing Sessions raise automatically; Show more and search reveals may exceed it. */
 const SESSION_WATERMARK_AUTO_MAX = 50
 
+/**
+ * Work label a direct child carries when it is finished (the Router work
+ * state "已报告"). The parent-row progress badge counts these as done:
+ * "(done/total)" (design §4.7 v8).
+ */
+const REPORTED_WORK_LABEL = '已报告'
+
 /** Show the blank row plus the first `watermark` non-blank rows, in list order. */
 function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
   rows: readonly SessionNode[]
@@ -415,7 +422,6 @@ function RouterChildBranch({
   t,
   treeT,
   rowFilter,
-  hiddenInactiveCount,
 }: {
   parentId: string
   childrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>
@@ -431,14 +437,11 @@ function RouterChildBranch({
   treeT: WorkspaceBrowserProps['treeT']
   /** Per-parent activity predicate used by `active` mode filtering. */
   rowFilter?: ((node: RouterChildNode) => boolean) | undefined
-  /** Direct inactive children hidden by `active` mode (drives the "+N" hint). */
-  hiddenInactiveCount?: ReadonlyMap<string, number> | undefined
 }) {
   const rawEntries = childrenByParent.get(parentId) ?? []
   if (rawEntries.length === 0) return null
   const entries = rowFilter === undefined ? rawEntries : rawEntries.filter(rowFilter)
   if (entries.length === 0) return null
-  const hidden = hiddenInactiveCount?.get(parentId) ?? 0
   return (
     <>
       {entries.map((child, index) => {
@@ -467,9 +470,6 @@ function RouterChildBranch({
               expanded={expanded}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(child.childSessionId) } : undefined}
               isLast={index === entries.length - 1}
-              hiddenInactiveCount={hasChildren && expansionStore.modeOf(child.childSessionId) === 'active'
-                ? (hiddenInactiveCount?.get(child.childSessionId) ?? 0)
-                : undefined}
             />
             {expanded && (
               <div role="group">
@@ -485,7 +485,6 @@ function RouterChildBranch({
                   t={t}
                   treeT={treeT}
                   rowFilter={rowFilter}
-                  hiddenInactiveCount={hiddenInactiveCount}
                 />
               </div>
             )}
@@ -746,18 +745,16 @@ function SessionTree({
     }
     return totals
   }, [routerChildrenByParent])
-  // Per-parent count of direct children hidden by `active` mode — the "+N"
-  // hint shown next to the child row's own expand button when it has kids.
-  const hiddenInactiveByParent = useMemo(() => {
+  // Per-parent count of direct children already reported done — the badge's
+  // numerator "(done/total)" (design §4.7 v8).
+  const doneChildrenByParent = useMemo(() => {
     const counts = new Map<string, number>()
     for (const [parentId, nodes] of routerChildrenByParent) {
-      const hidden = nodes.filter(node =>
-        node.childSessionId !== selectedSessionId
-        && !expansionStore.childActiveAt(nodeActivityFor(node), now)).length
-      if (hidden > 0) counts.set(parentId, hidden)
+      const done = nodes.filter(node => node.workLabel === REPORTED_WORK_LABEL).length
+      if (done > 0) counts.set(parentId, done)
     }
     return counts
-  }, [expansionStore, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
+  }, [routerChildrenByParent])
   const rootGroups = childrenByParent.get(undefined) ?? []
   const workspaceDropAtListStart = rootGroups[0]?.workspaceId !== undefined
     && workspaceDrag?.over?.id === rootGroups[0].workspaceId
@@ -935,7 +932,7 @@ function SessionTree({
               treeChildren={rawChildren.length}
               treeActiveChildren={activeChildren}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
-              visibleChildren={childEntries.length}
+              treeDoneChildren={doneChildrenByParent.get(node.id) ?? 0}
             />
             {childExpanded && (
               <div role="group">
@@ -955,7 +952,6 @@ function SessionTree({
                     : (node: RouterChildNode) =>
                         node.childSessionId === selectedSessionId
                         || expansionStore.childActiveAt(nodeActivityFor(node), now)}
-                  hiddenInactiveCount={hiddenInactiveByParent}
                 />
               </div>
             )}
@@ -1118,16 +1114,16 @@ function FlatList({
     }
     return byParent
   }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
-  const hiddenInactiveByParent = useMemo(() => {
+  // Per-parent count of direct children already reported done — the badge's
+  // numerator "(done/total)" (design §4.7 v8).
+  const doneChildrenByParent = useMemo(() => {
     const counts = new Map<string, number>()
     for (const [parentId, nodes] of routerChildrenByParent) {
-      const hidden = nodes.filter(node =>
-        node.childSessionId !== selectedSessionId
-        && !expansionStore.childActiveAt(nodeActivityFor(node), now)).length
-      if (hidden > 0) counts.set(parentId, hidden)
+      const done = nodes.filter(node => node.workLabel === REPORTED_WORK_LABEL).length
+      if (done > 0) counts.set(parentId, done)
     }
     return counts
-  }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
+  }, [routerChildrenByParent])
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
@@ -1210,7 +1206,7 @@ function FlatList({
               treeChildren={rawChildren.length}
               treeActiveChildren={0}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
-              visibleChildren={childEntries.length}
+              treeDoneChildren={doneChildrenByParent.get(node.id) ?? 0}
             />
             {childExpanded && (
               <div role="group">

@@ -14,6 +14,7 @@
  *   tag, work label, running dot, indentation);
  * - clicking a child row calls `open` with the child session id;
  * - the parent row's "n 个子智能体运行中" indicator is unchanged;
+ * - the child-count badge reads "(done/total)" and there is no "+N" hint;
  * - without a data source the whole tree stays flat (no markers/child rows);
  * - the narrow rail renders neither parent nor child rows.
  *
@@ -33,6 +34,7 @@ import { createWorkspaceViewStore } from '../src/sidebar-fork/session-tree/brows
 import { createSessionTreeSourcesStore, SESSION_TREE_SOURCE_ID } from '../src/sidebar-fork/session-tree/sources.ts'
 import type { SessionTreeSourceRow } from '../src/sidebar-fork/session-tree/sources.ts'
 import { zh } from '../src/sidebar-fork/session-tree/browser/locales.ts'
+import { treeZh } from '../src/sidebar-fork/session-tree/browser/tree-locales.ts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -118,6 +120,8 @@ const SOURCE_ROWS: SessionTreeSourceRow[] = [
   { childSessionId: 'child-3', parentSessionId: 'parent', roleName: '调研员', workLabel: '待处理', createdAt: 300 },
   // Not in the session list: running falls back to workLabel "进行中".
   { childSessionId: 'child-4', parentSessionId: 'parent', roleName: '评审员', workLabel: '进行中', createdAt: 400 },
+  // Not in the session list: reported done → counts in the badge numerator.
+  { childSessionId: 'child-5', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '已报告', createdAt: 500 },
 ]
 
 /** A three-level tree: parent → child-1 → grand-1 (plus child-2 leaf). */
@@ -231,6 +235,10 @@ async function mountBrowser(options: {
     },
     sourcesBridge,
     t,
+    treeT: ((key: string, params?: Record<string, unknown>): string => {
+      const raw = (treeZh[key as keyof typeof treeZh] ?? key) as string
+      return raw.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? `{${name}}`))
+    }) as never,
   }
   await act(async () => {
     root.render(createElement(WorkspaceBrowser, props as never))
@@ -262,23 +270,30 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     const parentRow = row(mounted.container, 'session:parent')
     expect(parentRow).not.toBeNull()
     expect(row(mounted.container, 'session:solo')).not.toBeNull()
-    // Parent has Router children → the row carries the subagent-count badge
-    // AND the expand marker (the marker is the only entry into the block, so
-    // it renders even in the collapsed default). The badge is a shortcut
-    // button here; neither has been clicked yet so no child rows render.
-    expect(parentRow!.querySelector('[data-child-count]')).not.toBeNull()
+    // Parent has Router children → the row carries the subagent progress badge
+    // "(done/total)" AND the expand marker (the marker is the only entry into
+    // the block, so it renders even in the collapsed default). The badge is a
+    // shortcut button here; neither has been clicked yet so no child rows
+    // render. 5 direct children, 1 reported done (child-5) → "(1/5)".
+    const badge = parentRow!.querySelector('button[data-child-count]')
+    expect(badge).not.toBeNull()
+    expect(badge!.textContent).toContain('(1/5)')
+    expect(badge!.getAttribute('data-child-count')).toBe('5')
+    expect(badge!.getAttribute('data-child-done')).toBe('1')
+    expect(badge!.getAttribute('aria-label')).toBe('子会话：已完成 1，共 5 个')
     const collapsedToggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
     expect(collapsedToggle).not.toBeNull()
     expect(collapsedToggle!.getAttribute('aria-expanded')).toBe('false')
-    expect(parentRow!.querySelector('button[data-child-count]')).not.toBeNull()
     expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).toBeNull()
+    // No "+N inactive" hint anywhere in the tree (dropped with the v8 readout).
+    expect(mounted.container.querySelector('[data-tree-more]')).toBeNull()
+    expect(mounted.container.textContent).not.toContain('不活跃')
     // Parent row's "n 个子智能体运行中" indicator is the official projection count.
     expect(parentRow!.textContent).toContain(t('status.subagentsRunning.other', { n: 2 }))
 
     // Expand via the count badge (shortcut) → the marker flips to expanded and
     // child rows render.
-    const badge = parentRow!.querySelector<HTMLButtonElement>('button[data-child-count]')!
-    await act(async () => { badge.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await act(async () => { badge!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     const toggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
     expect(toggle).not.toBeNull()
     expect(toggle!.getAttribute('aria-expanded')).toBe('true')
@@ -373,8 +388,10 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     // (ongoing, 2 subagents) → enlarged dot.
     expect(parentRow.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBe('16')
     // Expand the parent so child rows render.
-    const badge = parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
-    await act(async () => { badge.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await act(async () => {
+      parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
     await act(async () => { await Promise.resolve() })
     const child1 = row(mounted.container, 'router-child:child-1')!
     expect(child1.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBe('16')

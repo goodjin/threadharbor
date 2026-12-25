@@ -4,9 +4,11 @@
  * The session row carries the tree expander whenever it has Router
  * children (any mode, including the collapsed default) — the marker is the
  * only entry into the block, so a collapsed parent must still show it.
- * `treeChildren` drives both the marker and the count badge; `treeState`
- * drives the +N hint (only `active`) and the badge's shortcut form (only
- * `collapsed`). The full browser mount (dozens of host hooks) is out of unit
+ * `treeChildren` drives both the marker and the progress badge; `treeState`
+ * drives the badge's shortcut form (only `collapsed`). The badge reads
+ * "(done/total)" (`treeDoneChildren` / `treeChildren`) and never renders a
+ * "+N hidden" hint — that affordance was dropped with the v8 readout. The
+ * full browser mount (dozens of host hooks) is out of unit
  * scope — this mounts `SessionNodeItem` directly with stub seats, the same
  * pattern the child-row spec uses.
  *
@@ -25,6 +27,7 @@ import type { SessionNode } from '../src/sidebar-fork/session-tree/browser/tree.
 // other session-tree specs).
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', async () => await import('./stubs/ui-primitives-render.ts'))
 import { zh } from '../src/sidebar-fork/session-tree/browser/locales.ts'
+import { treeZh } from '../src/sidebar-fork/session-tree/browser/tree-locales.ts'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -60,6 +63,12 @@ const seats = {
   useContextMenu: (() => ({ getTriggerProps: () => ({}) })) as unknown as Parameters<typeof SessionNodeItem>[0]['useContextMenu'],
   useSessionAccess: (() => true) as unknown as Parameters<typeof SessionNodeItem>[0]['useSessionAccess'],
 }
+
+/** The fork-owned tree seat (register.ts binds the `threadharbor-tree` namespace). */
+function treeT(key: string, params?: Record<string, unknown>): string {
+  const raw = (treeZh[key as keyof typeof treeZh] ?? key) as string
+  return raw.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? `{${name}}`))
+}
 async function mount(props: Partial<SessionNodeItemProps> & { node: SessionNode }): Promise<Mounted> {
   const container = document.createElement('div')
   document.body.append(container)
@@ -71,6 +80,7 @@ async function mount(props: Partial<SessionNodeItemProps> & { node: SessionNode 
       onOpen: vi.fn(),
       onRenameRequest: vi.fn(),
       t,
+      treeT,
       ...seats,
       ...props,
     }))
@@ -91,7 +101,7 @@ afterEach(() => {
 describe('父行展开标记（§4.7 / §8）', () => {
   it('父行（有 Router 子会话）出现展开/收起标记；默认收起，点击切换', async () => {
     const onCycleExpand = vi.fn()
-    const { container, root } = await mount({ node: node(), onCycleExpand, treeState: 'all', expanded: false, visibleChildren: 2, treeChildren: 2 })
+    const { container, root } = await mount({ node: node(), onCycleExpand, treeState: 'all', expanded: false, treeChildren: 2 })
     const button = toggleButton(container)
     expect(button.getAttribute('aria-expanded')).toBe('false')
     await act(async () => { button.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
@@ -132,7 +142,6 @@ describe('父行展开标记（§4.7 / §8）', () => {
       treeState: 'collapsed',
       expanded: false,
       treeChildren: 2,
-      visibleChildren: 2,
       renderSlot,
     })
     expect(container.querySelector('button[data-tree-toggle]')).not.toBeNull()
@@ -184,24 +193,37 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(css).toContain('height: 16px')
   })
 
-  it('折叠态：徽标可点（快捷方式），active 态：徽标是纯文本 +N 提示在箭头旁', async () => {
-    // collapsed: badge is a button (shortcut) and there is no +N hint.
-    const collapsed = await mount({ node: node(), treeState: 'collapsed', treeChildren: 3, visibleChildren: 1 })
+  it('折叠态：徽标可点（快捷方式），展开态：徽标是纯文本；两态都读 (已完成/总数)，无 +N 提示', async () => {
+    // collapsed: badge is a button (shortcut), "(1/3)", no +N hint anywhere.
+    const collapsed = await mount({
+      node: node(), treeState: 'collapsed', treeChildren: 3, treeDoneChildren: 1,
+    })
     const collapsedBadge = collapsed.container.querySelector<HTMLButtonElement>('button[data-child-count]')
     expect(collapsedBadge).not.toBeNull()
+    expect(collapsedBadge!.textContent).toContain('(1/3)')
+    expect(collapsedBadge!.getAttribute('data-child-count')).toBe('3')
+    expect(collapsedBadge!.getAttribute('data-child-done')).toBe('1')
+    expect(collapsedBadge!.getAttribute('aria-label')).toBe('子会话：已完成 1，共 3 个')
     expect(collapsed.container.querySelector('[data-tree-more]')).toBeNull()
+    expect(collapsed.container.textContent).not.toContain('不活跃')
     await act(async () => { collapsed.root.unmount() })
 
-    // active: badge is a plain span (not a button) and the +N hint renders.
-    const active = await mount({ node: node(), treeState: 'active', treeChildren: 3, visibleChildren: 1 })
+    // active: badge is a plain span (not a button), same readout.
+    const active = await mount({
+      node: node(), treeState: 'active', treeChildren: 3, treeDoneChildren: 1,
+    })
     expect(active.container.querySelector('button[data-child-count]')).toBeNull()
-    expect(active.container.querySelector('[data-child-count]')).not.toBeNull()
-    expect(active.container.querySelector('[data-tree-more]')).not.toBeNull()
+    const activeBadge = active.container.querySelector<HTMLElement>('[data-child-count]')
+    expect(activeBadge).not.toBeNull()
+    expect(activeBadge!.textContent).toContain('(1/3)')
+    expect(active.container.querySelector('[data-tree-more]')).toBeNull()
     await act(async () => { active.root.unmount() })
 
-    // all: badge is a plain span, no +N hint.
-    const all = await mount({ node: node(), treeState: 'all', treeChildren: 3, visibleChildren: 3 })
-    expect(all.container.querySelector('button[data-child-count]')).toBeNull()
+    // all: badge is a plain span, "(0/2)" when nothing is reported done yet.
+    const all = await mount({ node: node(), treeState: 'all', treeChildren: 2, treeDoneChildren: 0 })
+    const allBadge = all.container.querySelector<HTMLElement>('[data-child-count]')
+    expect(allBadge).not.toBeNull()
+    expect(allBadge!.textContent).toContain('(0/2)')
     expect(all.container.querySelector('[data-tree-more]')).toBeNull()
     await act(async () => { all.root.unmount() })
   })
