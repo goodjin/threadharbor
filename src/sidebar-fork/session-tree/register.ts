@@ -89,6 +89,8 @@ import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceActionRequest } from './browser/contract/slots.ts'
 import { zh, en, ja, es, fr, de, ru, pt } from './browser/locales.ts'
+import { TREE_NS, treeZh, treeEn, treeJa, treeEs, treeFr, treeDe, treeRu, treePt } from './browser/tree-locales.ts'
+import type { TreeTranslate } from './browser/tree-locale.ts'
 // Pull in the official ui-workspace module augmentations (cordis Events/Context
 // merges for workspace/*, ctx.contextMenus, GlobalStandardProps, LocaleNamespaceMap, etc.)
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
@@ -338,6 +340,39 @@ export function apply(ctx: Context): void {
       return () => {}
     }
   }, 'session-tree: dictionaries')
+  // Fork-owned tree namespace: the Router-subagent tree labels (`tree.*`)
+  // live under their own namespace so the official `workspace` registration
+  // (always runs first) cannot shadow them. bind() returns a stable
+  // Translate function; if the locale service is unavailable (edge case in
+  // tests), fall back to the local zh dictionary so we never echo a raw key.
+  ctx.effect(() => {
+    // Untyped register form (namespace not in LocaleNamespaceMap): register
+    // each locale individually so TypeScript picks the dynamic overload.
+    const ns = TREE_NS as string
+    const disposers = [
+      ctx.locale.register(ns, 'zh', treeZh),
+      ctx.locale.register(ns, 'en', treeEn),
+      ctx.locale.register(ns, 'ja', treeJa),
+      ctx.locale.register(ns, 'es', treeEs),
+      ctx.locale.register(ns, 'fr', treeFr),
+      ctx.locale.register(ns, 'de', treeDe),
+      ctx.locale.register(ns, 'ru', treeRu),
+      ctx.locale.register(ns, 'pt', treePt),
+    ]
+    return () => { for (const d of disposers) d() }
+  }, 'session-tree: tree dictionaries')
+  const treeT: TreeTranslate = (() => {
+    try {
+      return ctx.locale.bind(TREE_NS) as TreeTranslate
+    } catch {
+      const fallback = (key: string, params?: Record<string, unknown>): string => {
+        const raw = (treeZh as Record<string, string>)[key] ?? key
+        return raw.replace(/\{(\w+)\}/g, (_, name: string) =>
+          name in (params ?? {}) ? String((params as Record<string, unknown>)[name]) : `{${name}}`)
+      }
+      return fallback
+    }
+  })()
   const shortcutControls = createWorkspaceShortcutControls()
 
   const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {
@@ -489,6 +524,7 @@ export function apply(ctx: Context): void {
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
+    treeT,
     hooks: { workspaceActionRequest, directoryFlow: browserFlowSource, hostInfo,
       workspaceShortcuts: shortcutControls.state,
       shortcuts: ctx.shortcuts.catalog,

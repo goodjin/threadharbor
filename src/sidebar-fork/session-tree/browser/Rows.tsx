@@ -528,6 +528,7 @@ export function SessionNodeItem({
   node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuOpener,
   useContextMenu, onReveal, drag, home, useSessionAccess, t,
   expanded,
+  treeT,
   treeState = 'collapsed',
   treeChildren = 0,
   treeActiveChildren,
@@ -549,7 +550,9 @@ export function SessionNodeItem({
   drag?: RowDragProps | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
-  t: RowTranslate | import('./tree-locale.ts').TreeTranslate
+  t: RowTranslate
+  /** Fork-owned tree locale translate (keys under `threadharbor-tree`). */
+  treeT?: import('./tree-locale.ts').TreeTranslate | undefined
   /** Tree integration: the child block is currently expanded. */
   expanded?: boolean | undefined
   /**
@@ -704,9 +707,9 @@ export function SessionNodeItem({
               className={css.treeMore}
               data-tree-more={treeChildren - visibleChildren}
               data-tree-hidden-count={treeChildren - visibleChildren}
-              aria-label={(t as import('./tree-locale.ts').TreeTranslate)('tree.moreHiddenAria', { n: treeChildren - visibleChildren })}
+              aria-label={treeT?.('tree.moreHiddenAria', { n: treeChildren - visibleChildren })}
             >
-              {(t as import('./tree-locale.ts').TreeTranslate)('tree.moreHidden', { n: treeChildren - visibleChildren })}
+              {treeT?.('tree.moreHidden', { n: treeChildren - visibleChildren })}
             </span>
           )}
         </span>
@@ -745,13 +748,13 @@ export function SessionNodeItem({
                   type="button"
                   className={css.childBadge}
                   data-child-count={treeChildren}
-                  aria-label={(t as import('./tree-locale.ts').TreeTranslate)('tree.childCount', { n: treeChildren })}
+                  aria-label={treeT?.('tree.childCount', { n: treeChildren })}
                   onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
                 >
                   {treeActiveChildren !== undefined && treeActiveChildren > 0 && (
                     <span className={css.childBadgeDot} data-child-active={treeActiveChildren} aria-hidden="true" />
                   )}
-                  {(t as import('./tree-locale.ts').TreeTranslate)('tree.childCount', { n: treeChildren })}
+                  {treeT?.('tree.childCount', { n: treeChildren })}
                 </button>
               )
               : (
@@ -759,7 +762,7 @@ export function SessionNodeItem({
                   {treeActiveChildren !== undefined && treeActiveChildren > 0 && (
                     <span className={css.childBadgeDot} data-child-active={treeActiveChildren} aria-hidden="true" />
                   )}
-                  {(t as import('./tree-locale.ts').TreeTranslate)('tree.childCount', { n: treeChildren })}
+                  {treeT?.('tree.childCount', { n: treeChildren })}
                 </span>
               )
           )}

@@ -300,7 +300,7 @@ function workspaceGroupHalf(e: { clientY: number; currentTarget: HTMLElement }):
 type SessionTreeProps = Pick<
   WorkspaceBrowserProps,
   'useSessionStatus' | 'startSession' | 'open' | 'renderFactorySlot' | 'useContextMenuOpener' | 'useContextMenu'
-  | 'insertWorkspaceBefore' | 't' | 'usePanelInfo'
+  | 'insertWorkspaceBefore' | 't' | 'treeT' | 'usePanelInfo'
   | 'useSessionAccess' | 'useWorkspaceAccess'
   | 'renderSlot'
 > & PropsRenderSlots<
@@ -413,6 +413,7 @@ function RouterChildBranch({
   open,
   childTitle,
   t,
+  treeT,
   rowFilter,
   hiddenInactiveCount,
 }: {
@@ -426,6 +427,8 @@ function RouterChildBranch({
   open: WorkspaceBrowserProps['open']
   childTitle: (childSessionId: string, roleName?: string) => string
   t: WorkspaceBrowserProps['t']
+  /** Fork-owned tree locale translate. */
+  treeT: WorkspaceBrowserProps['treeT']
   /** Per-parent activity predicate used by `active` mode filtering. */
   rowFilter?: ((node: RouterChildNode) => boolean) | undefined
   /** Direct inactive children hidden by `active` mode (drives the "+N" hint). */
@@ -459,6 +462,7 @@ function RouterChildBranch({
               onOpen={(id) => open(id as SessionId)}
               depth={child.depth}
               t={t}
+              treeT={treeT}
               hasChildren={hasChildren}
               expanded={expanded}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(child.childSessionId) } : undefined}
@@ -478,6 +482,7 @@ function RouterChildBranch({
                   open={open}
                   childTitle={childTitle}
                   t={t}
+                  treeT={treeT}
                   rowFilter={rowFilter}
                   hiddenInactiveCount={hiddenInactiveCount}
                 />
@@ -498,7 +503,7 @@ function SessionTree({
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
   insertWorkspaceBefore,
   nestWorkspaces, groupExpansion, setGroupExpanded,
-  setSessionOrder, home, t, shortcuts,
+  setSessionOrder, home, t, treeT, shortcuts,
   revealSessionId, onSessionRevealed, sourcesBridge,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
@@ -923,6 +928,7 @@ function SessionTree({
               home={home}
               useSessionAccess={useSessionAccess}
               t={t}
+              treeT={treeT}
               expanded={childExpanded}
               treeState={parentMode}
               treeChildren={rawChildren.length}
@@ -942,6 +948,7 @@ function SessionTree({
                   open={open}
                   childTitle={childTitle}
                   t={t}
+                  treeT={treeT}
                   rowFilter={parentMode === 'all'
                     ? undefined
                     : (node: RouterChildNode) =>
@@ -1006,7 +1013,7 @@ function SessionTree({
 function FlatList({
   list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
-  revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t,
+  revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t, treeT,
   sourcesBridge,
 }: Pick<
   SessionTreeProps,
@@ -1026,6 +1033,7 @@ function FlatList({
   | 'onLeaveArchivedOnly'
   | 'home'
   | 't'
+  | 'treeT'
   | 'list'
   | 'sourcesBridge'
 > & { sessionIds: readonly SessionId[] }) {
@@ -1195,6 +1203,7 @@ function FlatList({
               }}
               home={home}
               t={t}
+              treeT={treeT}
               expanded={childExpanded}
               treeState={expansionStore.modeOf(node.id)}
               treeChildren={rawChildren.length}
@@ -1214,6 +1223,7 @@ function FlatList({
                   open={open}
                   childTitle={childTitle}
                   t={t}
+                  treeT={treeT}
                 />
               </div>
             )}
@@ -1378,6 +1388,7 @@ export function WorkspaceBrowser({
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
   sourcesBridge,
   t,
+  treeT,
 }: WorkspaceBrowserProps) {
   const home = useHostInfo(info => info.home)
   const shortcuts = useShortcuts(rows => rows)
@@ -1894,6 +1905,7 @@ export function WorkspaceBrowser({
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
                 t={t}
+                treeT={treeT}
                 sourcesBridge={sourcesBridge}
               />
             )
@@ -1926,6 +1938,7 @@ export function WorkspaceBrowser({
                 onSessionRevealed={acknowledgeSessionReveal}
                 home={home}
                 t={t}
+                treeT={treeT}
                 sourcesBridge={sourcesBridge}
               />
             ))}

@@ -88,6 +88,7 @@ export function RouterChildRow({
   expanded = false,
   onCycleExpand,
   hiddenInactiveCount,
+  treeT,
 }: {
   child: RouterChildRowData
   /** Currently selected session id; the row highlights when it matches. */
@@ -99,7 +100,9 @@ export function RouterChildRow({
   /** Nesting depth below the tree root; drives the indent (root children 1). */
   depth: number
   /** The browser root's locale seat. */
-  t: RowTranslate | TreeTranslate
+  t: RowTranslate
+  /** Fork-owned tree locale translate (keys under `threadharbor-tree`). */
+  treeT: TreeTranslate
   /** Whether this child has Router children of its own (multi-level tree). */
   hasChildren?: boolean | undefined
   /** Whether this child's own children are currently shown. */
@@ -150,9 +153,9 @@ export function RouterChildRow({
             className={css.treeMore}
             data-tree-more={hiddenInactiveCount}
             data-tree-hidden-count={hiddenInactiveCount}
-            aria-label={(t as TreeTranslate)('tree.moreHiddenAria', { n: hiddenInactiveCount })}
+            aria-label={treeT('tree.moreHiddenAria', { n: hiddenInactiveCount })}
           >
-            {(t as TreeTranslate)('tree.moreHidden', { n: hiddenInactiveCount })}
+            {treeT('tree.moreHidden', { n: hiddenInactiveCount })}
           </span>
         )}
       </span>

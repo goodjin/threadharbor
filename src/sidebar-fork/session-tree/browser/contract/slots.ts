@@ -328,6 +328,12 @@ export type WorkspaceBrowserInjected = {
   /** Publish directory interaction occupancy for command availability. */
   setDirectoryBusy: (busy: boolean) => void
   /**
+   * Fork-owned tree locale translate (keys under `threadharbor-tree`
+   * namespace). Used for Router-subagent tree labels so the official
+   * `workspace` registration cannot shadow fork-owned `tree.*` keys.
+   */
+  treeT: (key: string, params?: Record<string, unknown>) => string
+  /**
    * Create a fresh Session, or preserve a reusable blank with explicit draft options.
    * Without an explicit Workspace, inherit the current Session Workspace,
    * then the recent Workspace, or clear into the New Session view.
