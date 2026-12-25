@@ -25,6 +25,12 @@ export interface RouterChildNode {
   workLabel?: string
   running: boolean
   readonly createdAt: number
+  /**
+   * Last activity time (ms) for the inactive-hiding rule (§4.6 v5): the newest
+   * of the row's own times and the directory summary's `updatedAt`. Falls back
+   * to `createdAt` when neither is known.
+   */
+  readonly lastActivity?: number
   /** Depth below the tree root; root children are 1. */
   readonly depth: number
 }
@@ -52,6 +58,8 @@ export interface DirectoryChild {
   readonly title: string
   readonly running: boolean
   readonly createdAt: number
+  /** Directory summary's last activity time; feeds the inactive rule. */
+  readonly updatedAt?: number
 }
 
 /**
@@ -103,11 +111,21 @@ export function buildRouterChildTree(
     if (row === undefined) continue
     const depth = depthOf(childId, parentOf, maxDepth)
     if (depth === undefined) continue
+    // Last activity (§4.6 v5): the newest of the row's own times and the
+    // directory summary's updatedAt. Falls back to createdAt when unknown.
+    const directoryEntry = childrenOf(row.childSessionId).find(entry => entry.sessionId === row.childSessionId)
+    const lastActivity = Math.max(
+      row.createdAt,
+      row.updatedAt ?? 0,
+      directoryEntry?.createdAt ?? 0,
+      directoryEntry?.updatedAt ?? 0,
+    )
     const list = childrenByParent.get(parentId) ?? []
     list.push({
       childSessionId: row.childSessionId,
       running: row.running,
       createdAt: row.createdAt,
+      ...(lastActivity > row.createdAt ? { lastActivity } : {}),
       depth,
       ...(row.roleName !== undefined ? { roleName: row.roleName } : {}),
       ...(row.workLabel !== undefined ? { workLabel: row.workLabel } : {}),

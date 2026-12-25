@@ -88,17 +88,19 @@ afterEach(() => {
 describe('父行展开标记（§4.7 / §8）', () => {
   it('父行（有 Router 子会话）出现展开/收起标记；默认收起，点击切换', async () => {
     const onToggleExpand = vi.fn()
-    const { container, root } = await mount({ node: node(), onToggleExpand, expanded: false })
+    const { container, root } = await mount({ node: node(), onToggleExpand, treeState: 'all', expanded: false, visibleChildren: 2 })
     // debug
     const button = toggleButton(container)
     expect(button.getAttribute('aria-expanded')).toBe('false')
     await act(async () => { button.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    // The button drives the store cycle; the legacy onToggleExpand seat is
+    // the fallback entry when onCycleExpand is absent.
     expect(onToggleExpand).toHaveBeenCalledTimes(1)
     await act(async () => { root.unmount() })
   })
 
   it('expanded 为真时标记呈展开态', async () => {
-    const { container, root } = await mount({ node: node(), onToggleExpand: vi.fn(), expanded: true })
+    const { container, root } = await mount({ node: node(), onToggleExpand: vi.fn(), treeState: 'all', expanded: true, visibleChildren: 2 })
     expect(toggleButton(container).getAttribute('aria-expanded')).toBe('true')
     await act(async () => { root.unmount() })
   })
@@ -116,7 +118,9 @@ describe('父行展开标记（§4.7 / §8）', () => {
     const { container, root } = await mount({
       node: node(),
       onToggleExpand: vi.fn(),
+      treeState: 'all',
       expanded: false,
+      visibleChildren: 2,
       renderSlot,
     })
     expect(container.querySelector('button[data-tree-toggle]')).not.toBeNull()

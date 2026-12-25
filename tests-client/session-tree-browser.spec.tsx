@@ -262,16 +262,20 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     const parentRow = row(mounted.container, 'session:parent')
     expect(parentRow).not.toBeNull()
     expect(row(mounted.container, 'session:solo')).not.toBeNull()
-    // Parent has Router children → expand marker present, default collapsed.
-    const toggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
-    expect(toggle).not.toBeNull()
-    expect(toggle!.getAttribute('aria-expanded')).toBe('false')
+    // Parent has Router children → the row carries the subagent-count badge
+    // (the entry point in collapsed mode); no dedicated expand marker yet.
+    expect(parentRow!.querySelector('[data-child-count]')).not.toBeNull()
+    expect(parentRow!.querySelector('button[data-tree-toggle]')).toBeNull()
     expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).toBeNull()
     // Parent row's "n 个子智能体运行中" indicator is the official projection count.
     expect(parentRow!.textContent).toContain(t('status.subagentsRunning.other', { n: 2 }))
 
-    // Expand → child rows render under the parent.
-    await act(async () => { toggle!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    // Expand via the count badge → the marker appears and child rows render.
+    const badge = parentRow!.querySelector<HTMLButtonElement>('button[data-child-count]')!
+    await act(async () => { badge.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const toggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
+    expect(toggle).not.toBeNull()
+    expect(toggle!.getAttribute('aria-expanded')).toBe('true')
     const child1 = row(mounted.container, 'router-child:child-1')
     const child2 = row(mounted.container, 'router-child:child-2')
     const child3 = row(mounted.container, 'router-child:child-3')
@@ -316,8 +320,8 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
   it('搜索结果里父行不显展开标记、不渲染子行', async () => {
     const mounted = await mountBrowser()
     // Expand first so the tree had child rows before searching.
-    const toggle = mounted.container.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!
-    await act(async () => { toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const badge = mounted.container.querySelector<HTMLButtonElement>('button[data-child-count]')!
+    await act(async () => { badge.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).not.toBeNull()
     // Type a query into the browser's search input (React controlled input).
     const input = mounted.container.querySelector<HTMLInputElement>(`input[placeholder="${t('search.placeholder')}"]`)!
@@ -339,8 +343,12 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
       const mounted = await mountBrowser({ sourceRows: MULTI_LEVEL_ROWS, groupBy })
       const parentRow = row(mounted.container, 'session:parent')
       expect(parentRow).not.toBeNull()
-      const parentToggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!
-      await act(async () => { parentToggle.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      // The count badge is the collapsed-mode entry point: clicking it shows
+      // every child (all mode), so the child rows render without a separate
+      // expand toggle.
+      const parentBadge = parentRow!.querySelector<HTMLButtonElement>('button[data-child-count]')!
+      await act(async () => { parentBadge.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      await act(async () => { await Promise.resolve() })
       const child1 = row(mounted.container, 'router-child:child-1')!
       expect(child1).not.toBeNull()
       expect(child1.getAttribute('data-depth')).toBe('1')

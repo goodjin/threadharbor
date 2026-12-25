@@ -143,6 +143,12 @@ export const zh = {
   'time.months': '{n}个月',
   'time.years': '{n}年',
   'time.ago': '{t}前',
+  // Router subagent tree (design §4.6 v5).
+  'tree.childCount': '{n} 个子会话',
+  'tree.childCount.one': '{n} 个子会话',
+  'tree.childCount.other': '{n} 个子会话',
+  'tree.moreHidden': '还有 {n} 个不活跃',
+  'tree.moreHiddenAria': '还有 {n} 个不活跃的子会话，点击显示全部',
 } satisfies Record<string, string>
 
 /** The workspace namespace key union. */
@@ -287,6 +293,12 @@ export const en = {
   'time.months': '{n}mo',
   'time.years': '{n}y',
   'time.ago': '{t} ago',
+  // Router subagent tree (design §4.6 v5).
+  'tree.childCount': '{n} subagents',
+  'tree.childCount.one': '{n} subagent',
+  'tree.childCount.other': '{n} subagents',
+  'tree.moreHidden': '{n} inactive',
+  'tree.moreHiddenAria': '{n} more inactive subagents; click to show all',
 } satisfies Record<WorkspaceKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -428,6 +440,11 @@ export const ja = {
   'time.months': '{n}か月',
   'time.years': '{n}年',
   'time.ago': '{t}前',
+  'tree.childCount': 'サブエージェント {n} 件',
+  'tree.childCount.one': 'サブエージェント {n} 件',
+  'tree.childCount.other': 'サブエージェント {n} 件',
+  'tree.moreHidden': '非アクティブが {n} 件',
+  'tree.moreHiddenAria': '非アクティブのサブエージェントが {n} 件、クリックしてすべて表示',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -569,6 +586,11 @@ export const es = {
   'time.months': '{n}mo',
   'time.years': '{n}y',
   'time.ago': 'Hace {t}',
+  'tree.childCount': 'Subagente {n}',
+  'tree.childCount.one': 'Subagente {n}',
+  'tree.childCount.other': 'Subagentes {n}',
+  'tree.moreHidden': '{n} inactivos',
+  'tree.moreHiddenAria': '{n} subagentes inactivos; haz clic para mostrar todo',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -710,6 +732,11 @@ export const fr = {
   'time.months': '{n}mo',
   'time.years': '{n}y',
   'time.ago': 'Il y a {t}',
+  'tree.childCount': 'Sous-agent {n}',
+  'tree.childCount.one': 'Sous-agent {n}',
+  'tree.childCount.other': 'Sous-agents {n}',
+  'tree.moreHidden': '{n} inactifs',
+  'tree.moreHiddenAria': '{n} sous-agents inactifs ; cliquez pour tout afficher',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -851,6 +878,11 @@ export const de = {
   'time.months': '{n}mo',
   'time.years': '{n}y',
   'time.ago': 'Vor {t}',
+  'tree.childCount': 'Subagent {n}',
+  'tree.childCount.one': 'Subagent {n}',
+  'tree.childCount.other': 'Subagenten {n}',
+  'tree.moreHidden': '{n} inaktiv',
+  'tree.moreHiddenAria': '{n} inaktive Subagents ; klicken, um alle anzuzeigen',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -992,6 +1024,11 @@ export const ru = {
   'time.months': '{n}mo',
   'time.years': '{n}y',
   'time.ago': '{t} назад',
+  'tree.childCount': 'Субагент {n}',
+  'tree.childCount.one': 'Субагент {n}',
+  'tree.childCount.other': 'Субагентов {n}',
+  'tree.moreHidden': 'неактивных: {n}',
+  'tree.moreHiddenAria': 'Неактивных субагентов: {n}; нажмите, чтобы показать все',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -1133,4 +1170,9 @@ export const pt = {
   'time.months': '{n} mês',
   'time.years': '{n}s',
   'time.ago': '{t} atrás',
+  'tree.childCount': 'Subagente {n}',
+  'tree.childCount.one': 'Subagente {n}',
+  'tree.childCount.other': 'Subagentes {n}',
+  'tree.moreHidden': '{n} inativos',
+  'tree.moreHiddenAria': '{n} subagentes inativos; clique para mostrar tudo',
 } satisfies Record<keyof typeof en, string>

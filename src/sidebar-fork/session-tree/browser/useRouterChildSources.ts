@@ -32,6 +32,12 @@ export interface MergedRouterChildRow {
   createdAt: number
   /** Last update time (ms); merge tiebreaker across pushes. */
   updatedAt?: number
+  /**
+   * Last activity time (ms) for the inactive rule (§4.6 v5): the newest of the
+   * row's own times and the directory summary's `updatedAt`. Feeds the tree
+   * derivation as the node's `lastActivity`.
+   */
+  lastActivity?: number
 }
 
 /** The derived child index the SessionTree reads (tree shape from the derivation). */
@@ -110,6 +116,14 @@ export function useRouterChildIndex(
         running: childRowRunning(liveStatus(row.childSessionId), summary, row),
         createdAt: row.createdAt ?? summary?.updatedAt ?? 0,
       }
+      // Last activity (§4.6 v5): the newest of the row's own times and the
+      // directory summary's updatedAt — the "最近一次活动" the hiding rule reads.
+      const lastActivity = Math.max(
+        row.createdAt ?? 0,
+        row.updatedAt ?? 0,
+        summary?.updatedAt ?? 0,
+      )
+      if (lastActivity > merged.createdAt) merged.lastActivity = lastActivity
       if (parentSessionId !== undefined) merged.parentSessionId = parentSessionId
       if (row.roleName !== undefined) merged.roleName = row.roleName
       if (row.workLabel !== undefined) merged.workLabel = row.workLabel
@@ -128,6 +142,7 @@ export function useRouterChildIndex(
         title: summary.displayTitle ?? summary.title ?? '',
         running: summary.running === true,
         createdAt: summary.updatedAt,
+        updatedAt: summary.updatedAt,
       }]
     }
     return buildRouterChildTree([...index.values()], childrenOf)

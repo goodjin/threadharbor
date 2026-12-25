@@ -301,33 +301,43 @@ buildRouterChildTree(rows, childrenOf, maxDepth = 8)
 - 显示行：在官方 `deriveFlat` / `deriveGroups` 的结果之后，把每个顶层行换成「顶层行 +（展开时）它的子树」，按 `node.id`（会话 id，不是工作区 key）挂接。子行只作为渲染片段插在父行后面，拖拽、置顶、归档仍只认顶层 id 列表。搜索态不展开，搜索结果不显展开标记。
 - `WorkspaceBrowser.tsx` 的 `SessionTree` / `FlatList` 两处渲染点都接了子行；搜索态（`SearchResults`）保持官方平铺结果，不显展开标记。父行状态点（如「n 个子智能体运行中」）与展开箭头并存，父行既有指标不变。
 
-### 4.6 展开状态机（v2 重写，v3 补基线规则；实现定稿改为成员变化判定）
+### 4.6 展开状态机（v5 重写：三态 collapsed / active / all + 10 分钟不活跃隐藏）
 
-`expansion-store.ts`，纯状态机，内存里，不持久化。
+`expansion-store.ts`，纯状态机，内存里，不持久化。每个有 Router 子会话的父会话行带一个模式：
+
+- `collapsed` — 子会话块不渲染。
+- `active` — 自动展开态：只渲染**活跃**子会话（运行中，或最近一次活动在 10 分钟内），外加当前选中的子会话（选中例外）。
+- `all` — 全部渲染，含不活跃的。
 
 ```ts
 createTreeExpansionStore(): {
   isExpanded(id): boolean
-  toggle(id): void
+  toggle(id): void          // collapsed ↔ all（两态开关）
+  cycle(id): ExpansionMode  // 用户按按钮：collapsed → all → collapsed
+  modeOf(id): ExpansionMode
+  isManuallyCollapsed(id): boolean
+  childActiveAt(child, now): boolean
   reconcile(input: {
     selectedSessionId?: string
     childrenByParent: ReadonlyMap<string, readonly { id: string }[]>
     parentOf: ReadonlyMap<string, string>
+    childActivity?: ReadonlyMap<string, { running: boolean; lastActivity?: number }>
+    now?: number
   }): void
   subscribe(listener): () => void
 }
 ```
 
-内部状态：`expanded`（已展开的父会话集合）、`manualCollapse`（用户手动收起的父会话集合）、`knownChildren`（每个父会话的基线成员集合：第一次见到子会话时的成员集合）、`lastSelected`。
+内部状态：`modes`（每个父会话的模式）、`knownChildren`（每个父会话的基线成员集合：第一次见到子会话时的成员集合）、`manualCollapse`（用户手动收起的父会话集合）、`lastSelected`。
 
 规则（这是 Router 定的默认做法，用户可推翻）：
 
-- **R0 初始与成员基线（N3 定稿）**：`reconcile` 时，对每个当前有子会话、但之前没有基线的父会话，把当时在场的子会话集合记进 `knownChildren` 作为该父会话的**基线成员集合**；这些子会话都算基线，不算新增，不触发自动展开，全部收起——包括当前选中的会话已经有子会话的情况。之后**只有不在基线集合里的新成员**才算「新增」。判定用成员集合变化，不用 `createdAt`：dsh-router 的 `createdAt` 是分工记录的时间戳（记录补写/改写会变），不是子会话创建时间，不能拿来和基线时刻比较。这样能区分「数据晚到」和「真的来了新子会话」：首帧 `childrenByParent` 为空（数据源还没取到数），数据到达时该父会话是第一次从空变成有子会话，当场记基线、不展开。随后按 R2 处理首次选中。
-- **R1 选中会话下面出现新成员（自动展开 ①）**：`reconcile` 时，对每个已有基线的父会话算出「当前子会话集合减去基线集合」作为新增成员；若这个父会话就是当前选中的会话且新增非空，把它加入 `expanded`，并从 `manualCollapse` 里删掉（之前手动收起过也展开，之后保持）。其它父会话出现新成员不展开，也不清它的 `manualCollapse`。`knownChildren` 始终更新为当前集合（缩小的也照记，下次再出现按成员是否在基线集合里判断）。
-- **父会话变空（v3 改）**：子会话集合从非空变成空（含父会话从 `childrenByParent` 消失、空数组、数据源撤回 `publish(null)`、插件重载、HMR 导致集合清空）时，只清 `knownChildren` 与 `expanded` 里该父会话的条目，**保留 `manualCollapse`**；数据重新到达时按「第一次从空变成有子会话」重记基线，不触发 R1，手动收起的状态不丢。状态仍有界：`manualCollapse` 按父会话 id 保留，仅在用户手动展开或 R1 命中时删除。
-- **R2 选中会话变化（自动展开 ②）**：**只在选中的会话 id 变化时执行**（含首次从无到有；同一选中下不重跑）。若新选中的会话在 `parentOf` 里（它本身是 Router 子会话），沿 `parentOf` 向上收集祖先链；只有当祖先链里存在收起的祖先、且**这些收起的祖先都不在 `manualCollapse` 里**时，才把收起的祖先全部加入 `expanded`，让选中行可见。**只要有一个收起的祖先是用户手动收起的，整条链什么都不动**（其它未手动收起的祖先也不打开）。选中变化**不修改** `manualCollapse`。
-- **R3 手动**：点箭头调 `toggle`。收起时从 `expanded` 删除并加入 `manualCollapse`；展开时加入 `expanded` 并从 `manualCollapse` 删除。手动收起保持到用户自己再展开，或该父会话下出现新子会话（R1 只在它是选中会话时触发；非选中父会话下的新子会话既不清手动标记、也不展开它）。
-- 补充：R1 只作用于选中会话自己，不重新打开被手动收起的祖先；R2 只在选中变化时动手，祖先链已全部展开时无操作。
+- **R0 初始与成员基线**：`reconcile` 时，对每个当前有子会话、但之前没有基线的父会话，把当时在场的子会话集合记进 `knownChildren` 作为基线；这些子会话都算基线，不算新增，不触发自动展开，全部收起——包括当前选中的会话已经有子会话的情况。之后**只有不在基线集合里的新成员**才算「新增」。判定用成员集合变化，不用 `createdAt`：dsh-router 的 `createdAt` 是分工记录的时间戳（记录补写/改写会变），不是子会话创建时间，不能拿来和基线时刻比较。这样能区分「数据晚到」和「真的来了新子会话」：首帧 `childrenByParent` 为空（数据源还没取到数），数据到达时该父会话是第一次从空变成有子会话，当场记基线、不展开。随后按 R2 处理首次选中。
+- **R1 选中会话下面出现新成员（自动进入 active）**：`reconcile` 时，对每个已有基线的父会话算出「当前子会话集合减去基线集合」作为新增成员；若这个父会话就是当前选中的会话且新增非空，且它不在 `manualCollapse` 里，把它设为 `active` 模式（用户手动收起的父会话不被数据重新打开，只有用户自己的按钮能再展开）。其它父会话出现新成员不展开，也不动它的 `manualCollapse`。`knownChildren` 始终更新为当前集合。
+- **父会话变空**：子会话集合从非空变成空（含父会话从 `childrenByParent` 消失、空数组、数据源撤回 `publish(null)`、插件重载、HMR 导致集合清空）时，只清 `knownChildren` 与 `modes` 里该父会话的条目，**保留 `manualCollapse`**；数据重新到达时按「第一次从空变成有子会话」重记基线，不触发 R1，手动收起的状态不丢。
+- **R2 选中会话变化（自动展开 ②）**：**只在选中的会话 id 变化时执行**（含首次从无到有；同一选中下不重跑）。若新选中的会话在 `parentOf` 里（它本身是 Router 子会话），沿 `parentOf` 向上收集祖先链；只有当祖先链里存在收起的祖先、且**这些收起的祖先都不在 `manualCollapse` 里**时，才把收起的祖先全部设为 `active` 模式，让选中行可见。**只要有一个收起的祖先是用户手动收起的，整条链什么都不动**。选中变化**不修改** `manualCollapse`。
+- **R3 手动（用户按按钮）**：调 `cycle`。`collapsed` → `all`（显示全部子会话，含不活跃的，清 `manualCollapse`）；`all` → `collapsed`（记 `manualCollapse`）。`toggle` 是两态开关（collapsed ↔ all），供需要简单语义的调用点用。
+- **不活跃隐藏（10 分钟）**：`active` 模式下，子会话若「没在运行 且 当前时间 − 最近一次活动 ≥ 10 分钟」则不渲染；`all` 模式下全部渲染。最近一次活动取以下各项的较新者：会话清单 `sessions.byId[child].updatedAt`、数据源行的 `updatedAt` / `createdAt`、分工记录的 `createdAt`。当前选中的子会话（`currentId` 命中）无论是否不活跃都保持可见（选中例外），并保持其祖先链展开。 WorkspaceBrowser 在确实有 Router 子会话行时开一个每 30 秒触发一次重渲染的计时器（卸载 / 无子会话时关），让一个子会话到 10 分钟那一刻自己消失、重新活动或运行又自己出现。
 
 对应测试点：
 
@@ -335,27 +345,31 @@ createTreeExpansionStore(): {
 | --- | --- |
 | 首帧：选中会话已有 3 个子会话 | 全部收起（R0：记成员基线，不算新增） |
 | 首帧无数据、数据晚到（选中会话下 3 个子会话） | 不展开（R0：第一次从空变成有子会话，记成员基线） |
-| 数据晚到之后又来新成员（父会话是选中会话） | 展开（R1：成员集合变化，不看 `createdAt`） |
+| 数据晚到之后又来新成员（父会话是选中会话） | 进入 active（R1：成员集合变化，不看 `createdAt`） |
 | 数据源撤回再重推（父会话曾被手动收起） | 手动收起保持，不展开（变空时保留 `manualCollapse`，重推记新基线） |
-| 首帧：选中的是一个第二层子会话，祖先是根 | 根展开，第一层父展开，选中行可见（R2） |
-| 选中会话派生出第 1 个子会话 | 先记基线不展开；再来新成员展开并保持（R1） |
-| 选中会话此前手动收起，之后派生新子会话 | 展开，手动标记清掉（R1） |
-| 非选中父会话派生新子会话 | 不展开，也不清它的手动收起标记（R1） |
+| 首帧：选中的是一个第二层子会话，祖先是根 | 根、第一层父都进入 active（R2） |
+| 选中会话派生出第 1 个子会话 | 先记基线不展开；再来新成员进入 active（R1） |
+| 选中会话此前手动收起，之后派生新子会话 | 保持收起（手动收起优先，只有用户再点才展开） |
+| 非选中父会话派生新子会话 | 不展开，也不动它的手动收起标记（R1） |
 | 手动收起 S，点一下别的会话再点回 S | S 仍收起（R2/R3 不清手动标记） |
 | 手动收起祖先 G，之后选中 G 下面的子会话 | G 仍收起（R2 尊重手动标记） |
 | 一个收起祖先是手动收起、另一个收起祖先不是 | 整条祖先链都不动（R2 设计口径） |
 | 同一选中下祖先因数据撤回被清掉 | R2 不重跑，祖先保持收起（只在选中变化时执行） |
-| 非手动收起的祖先 G 处于收起（如初始状态），选中 G 下面的子会话 | G 展开（R2） |
-| 父会话的子会话全部消失再出现（含父会话从 map 消失/空数组） | 消失时清 `knownChildren` / `expanded`、保留 `manualCollapse`；再出现记新基线，不自动展开 |
+| 非手动收起的祖先 G 处于收起（如初始状态），选中 G 下面的子会话 | G 进入 active（R2） |
+| 父会话的子会话全部消失再出现（含父会话从 map 消失/空数组） | 消失时清 `knownChildren` / `modes`、保留 `manualCollapse`；再出现记新基线，不自动展开 |
+| active 模式下有不活跃子会话 | 父行展开按钮旁显示「+N」提示（N = 被隐藏数），点按钮进 all |
+| all 模式下点击展开按钮 | 回 collapsed，记 manualCollapse |
+| 选中的子会话不活跃 | 仍显示，保持祖先链展开（选中例外） |
 
-### 4.7 子行（v2 改主标题；v4 改多层递归与父行箭头位置）
+### 4.7 子行（v2 改主标题；v4 改多层递归与父行箭头位置；v5 改样式与父行徽标）
 
-- 新组件 `RouterChildRow.tsx`：缩进按推导出的 `node.depth` 每层 12px（沿用 `--dsh-workspace-indent` 的写法，子会话 12px、孙辈 24px，不再取工作区嵌套深度）；子行自身有 Router 子会话时也显示展开箭头（`hasChildren` / `expanded` / `onToggleExpand`，与父行共用同一个 `expansionStore`，点箭头 `stopPropagation` 不打开会话）。
-- 多层递归：`WorkspaceBrowser` 的 `RouterChildBranch` 递归渲染子节点（SessionTree 与 FlatList 两处都走它），用 `childrenByParent.get(childSessionId)` 判断该子行是否有下一层、用 `expansionStore.isExpanded(childSessionId)` / `toggle(childSessionId)` 控制展开收起；每层有独立 `role="group"` 容器。
+- 新组件 `RouterChildRow.tsx`：缩进按推导出的 `node.depth` 每层 12px（沿用 `--dsh-workspace-indent` 的写法，子会话 12px、孙辈 24px，不再取工作区嵌套深度）；子行自身有 Router 子会话时也显示展开箭头（`hasChildren` / `expanded` / `onToggleExpand`，与父行共用同一个 `expansionStore`，点箭头 `stopPropagation` 不打开会话）。`hasChildren` 由未过滤的推导结果（`allChildrenByParent`）判断，渲染用过滤后的可见集合（`visibleChildrenByParent`），所以 `active` 模式下被隐藏的子行仍显示自己的展开箭头。
+- 多层递归：`WorkspaceBrowser` 的 `RouterChildBranch` 递归渲染子节点（SessionTree 与 FlatList 两处都走它），用 `allChildrenByParent.get(childSessionId)` 判断该子行是否有下一层、用 `expansionStore.isExpanded(childSessionId)` / `toggle(childSessionId)` 控制展开收起；每层有独立 `role="group"` 容器。
 - 行上的内容：**主标题是会话标题**（`displayTitle`）；角色名作为小标签显示在主标题旁边；工作状态（`workLabel`）作为副文本；运行中显示状态点（与官方行首状态点同源）。运行判定顺序：官方实时状态表 `status?.running`（`useSessionStatus`，键为 childId）→ 会话清单 `sessions.byId[child].running` → 数据源行 `running` → `workLabel === '进行中'`。
 - 点击整行调 `injected.open(childSessionId)`（即 `ctx.uiWorkspace.openSession`）；选中态用官方行同一套类名。
 - 不挂拖拽、菜单、悬停卡片、行尾按钮，不进搜索。
-- 父行的展开箭头只在有 Router 子会话时出现；箭头放在标题前的独立格（`treeToggleCell`），不再占用行首槽，所以父行的官方状态点 / `sidebar.session.row.leading` 第三方条目照常渲染；点箭头只切换展开，不打开会话。
+- 父行的展开箭头只在有 Router 子会话时出现；箭头放在标题前的独立格（`treeToggleCell`），不再占用行首槽，所以父行的官方状态点 / `sidebar.session.row.leading` 第三方条目照常渲染；点箭头只切换展开，不打开会话。collapsed 模式下箭头不渲染，父行右侧的子会话数徽标（`childBadge`）是可点的，点它进 `all` 模式。
+- **样式（v5）**：① 展开按钮放大到约 24×24 热区、图标约 14px，hover 有淡底色圆角高亮，旋转（`arrowOpen`）保持；② 子行左侧画随层级递进的引导线（低对比度竖线，用伪元素实现，不影响 hover / 选中底色），缩进从 `depth * 12px` 加深为 `--dsh-sidebar-row-padding * depth`；③ 父行右侧加子会话数徽标，有活跃子会话时带强调点；④ 沿用现有视觉 token（`--dsw-alias-*` 等）与既有 class 名，不引入新 UI 依赖。
 
 ### 4.8 布局、回滚、生命周期
 

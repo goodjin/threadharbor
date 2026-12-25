@@ -406,28 +406,40 @@ Omit<ComponentProps<typeof ProjectRowItem>, 'group' | 'onToggle' | 'onCreate'> &
 function RouterChildBranch({
   parentId,
   childrenByParent,
+  allChildrenByParent,
   expansionStore,
   currentId,
   now,
   open,
   childTitle,
   t,
+  rowFilter,
+  hiddenInactiveCount,
 }: {
   parentId: string
   childrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>
+  /** Unfiltered derivation — decides whether a child row shows its own toggle. */
+  allChildrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>
   expansionStore: ReturnType<typeof createTreeExpansionStore>
   currentId: string | undefined
   now: number
   open: WorkspaceBrowserProps['open']
   childTitle: (childSessionId: string, roleName?: string) => string
   t: WorkspaceBrowserProps['t']
+  /** Per-parent activity predicate used by `active` mode filtering. */
+  rowFilter?: ((node: RouterChildNode) => boolean) | undefined
+  /** Direct inactive children hidden by `active` mode (drives the "+N" hint). */
+  hiddenInactiveCount?: ReadonlyMap<string, number> | undefined
 }) {
-  const entries = childrenByParent.get(parentId) ?? []
+  const rawEntries = childrenByParent.get(parentId) ?? []
+  if (rawEntries.length === 0) return null
+  const entries = rowFilter === undefined ? rawEntries : rawEntries.filter(rowFilter)
   if (entries.length === 0) return null
+  const hidden = hiddenInactiveCount?.get(parentId) ?? 0
   return (
     <>
       {entries.map((child) => {
-        const kids = childrenByParent.get(child.childSessionId) ?? []
+        const kids = allChildrenByParent.get(child.childSessionId) ?? []
         const hasChildren = kids.length > 0
         const expanded = hasChildren && expansionStore.isExpanded(child.childSessionId)
         return (
@@ -438,6 +450,7 @@ function RouterChildBranch({
                 running: child.running,
                 title: childTitle(child.childSessionId, child.roleName),
                 createdAt: child.createdAt,
+                ...(child.lastActivity !== undefined ? { lastActivity: child.lastActivity } : {}),
                 ...(child.roleName !== undefined ? { roleName: child.roleName } : {}),
                 ...(child.workLabel !== undefined ? { workLabel: child.workLabel } : {}),
               }}
@@ -449,18 +462,22 @@ function RouterChildBranch({
               hasChildren={hasChildren}
               expanded={expanded}
               onToggleExpand={hasChildren ? () => { expansionStore.toggle(child.childSessionId) } : undefined}
+              hiddenInactiveCount={hasChildren ? (hiddenInactiveCount?.get(child.childSessionId) ?? 0) : undefined}
             />
             {expanded && (
               <div role="group">
                 <RouterChildBranch
                   parentId={child.childSessionId}
                   childrenByParent={childrenByParent}
+                  allChildrenByParent={allChildrenByParent}
                   expansionStore={expansionStore}
                   currentId={currentId}
                   now={now}
                   open={open}
                   childTitle={childTitle}
                   t={t}
+                  rowFilter={rowFilter}
+                  hiddenInactiveCount={hiddenInactiveCount}
                 />
               </div>
             )}
@@ -507,12 +524,43 @@ function SessionTree({
   // the same pass (a new child on the selected parent expands it; a hidden
   // selection opens its non-manually-collapsed ancestors).
   const [, forceExpand] = useState(0)
-  // Re-render whenever the expansion store changes (manual toggle, R1/R2).
-  useEffect(() => expansionStore.subscribe(() => { forceExpand(v => v + 1) }), [expansionStore])
-  useEffect(() => {
-    expansionStore.reconcile({ selectedSessionId, childrenByParent: childEntries, parentOf })
+  const [expandVersion, setExpandVersion] = useState(0)
+  // Re-render whenever the expansion store changes (manual toggle, R1/R2);
+  // the version counter also drives the filtered-entry memos so they recompute
+  // when a parent's mode flips.
+  useEffect(() => expansionStore.subscribe(() => {
     forceExpand(v => v + 1)
-  }, [expansionStore, childEntries, parentOf, selectedSessionId])
+    setExpandVersion(v => v + 1)
+  }), [expansionStore])
+  // A 30s tick drives the inactive rule: a child that crosses the 10-minute
+  // boundary disappears on its own, and a freshly active one reappears, while
+  // any Router-subagent row exists. Cleared on unmount / when no children.
+  const hasRouterChildren = routerChildrenByParent.size > 0
+  const [, setNow] = useState(() => Date.now())
+  void hasRouterChildren
+  useEffect(() => {
+    if (!hasRouterChildren) return
+    const timer = window.setInterval(() => { setNow(Date.now()) }, 30_000)
+    return () => { window.clearInterval(timer) }
+  }, [hasRouterChildren])
+  const now = Date.now()
+  // Per-child activity facts (running / last activity) for the inactive rule;
+  // shared by the reconcile and the active-mode filter.
+  const nodeActivityFor = useCallback((node: RouterChildNode): { running: boolean; lastActivity?: number } => {
+    const status = statuses.get(node.childSessionId as SessionId)
+    return { running: status?.running ?? node.running, ...(node.lastActivity === undefined ? {} : { lastActivity: node.lastActivity }) }
+  }, [statuses])
+  useEffect(() => {
+    expansionStore.reconcile({
+      selectedSessionId,
+      childrenByParent: childEntries,
+      parentOf,
+      now,
+      childActivity: new Map([...routerChildrenByParent].flatMap(([parentId, nodes]) =>
+        nodes.map(node => [node.childSessionId, nodeActivityFor(node)] as const))),
+    })
+    forceExpand(v => v + 1)
+  }, [expansionStore, childEntries, parentOf, selectedSessionId, now, routerChildrenByParent, nodeActivityFor])
   // Child row title (N4/N5): the session title when present, else the role
   // name, else the session id — never the localized blank placeholder.
   const childTitle = useCallback((childSessionId: string, roleName?: string): string => {
@@ -601,7 +649,6 @@ function SessionTree({
     setStoredWatermarks(marks => Object.fromEntries(Object.entries(marks).filter(([key]) => !drop(key))))
     setWatermarkMotionKey(key => key + 1)
   }, [storedWatermarks])
-  const now = Date.now()
   const commitSessionDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
     if (sessionDropCommitted.current) return
     sessionDropCommitted.current = true
@@ -654,14 +701,26 @@ function SessionTree({
     return children
   }, [groups, parents])
   // Router-subagent children attached to each rendered parent session id, in
-  // sibling order (already sorted by createdAt then id in the derivation).
+  // sibling order (already sorted by createdAt then id in the derivation),
+  // filtered by the parent's own expand mode (design §4.6 v5): `collapsed`
+  // hides the block, `active` renders only active children plus the selected
+  // one, `all` renders everything.
   const routerChildEntries = useMemo(() => {
     const byParent = new Map<string, RouterChildNode[]>()
     for (const [parentId, nodes] of routerChildrenByParent) {
       if (nodes.length === 0) continue
+      const mode = expansionStore.modeOf(parentId)
+      if (mode === 'collapsed') continue
+      const visible = mode === 'all'
+        ? nodes
+        : nodes.filter(node => {
+          if (node.childSessionId === selectedSessionId) return true
+          return expansionStore.childActiveAt(nodeActivityFor(node), now)
+        })
+      if (visible.length === 0) continue
       const list = byParent.get(parentId)
-      if (list === undefined) byParent.set(parentId, [...nodes])
-      else list.push(...nodes)
+      if (list === undefined) byParent.set(parentId, [...visible])
+      else list.push(...visible)
     }
     for (const list of byParent.values()) {
       list.sort((a, b) => (a.createdAt !== b.createdAt
@@ -669,7 +728,28 @@ function SessionTree({
         : a.childSessionId < b.childSessionId ? -1 : a.childSessionId > b.childSessionId ? 1 : 0))
     }
     return byParent
+  }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId])
+  // Per-child activity facts (running / last activity) for the inactive rule.
+  // Total children per parent (unfiltered) for the count badge and the +N hint.
+  const routerChildTotals = useMemo(() => {
+    const totals = new Map<string, number>()
+    for (const [parentId, nodes] of routerChildrenByParent) {
+      if (nodes.length > 0) totals.set(parentId, nodes.length)
+    }
+    return totals
   }, [routerChildrenByParent])
+  // Per-parent count of direct children hidden by `active` mode — the "+N"
+  // hint shown next to the child row's own expand button when it has kids.
+  const hiddenInactiveByParent = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const [parentId, nodes] of routerChildrenByParent) {
+      const hidden = nodes.filter(node =>
+        node.childSessionId !== selectedSessionId
+        && !expansionStore.childActiveAt(nodeActivityFor(node), now)).length
+      if (hidden > 0) counts.set(parentId, hidden)
+    }
+    return counts
+  }, [expansionStore, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
   const rootGroups = childrenByParent.get(undefined) ?? []
   const workspaceDropAtListStart = rootGroups[0]?.workspaceId !== undefined
     && workspaceDrag?.over?.id === rootGroups[0].workspaceId
@@ -720,13 +800,16 @@ function SessionTree({
       : (half: 'before' | 'after') => {
         commitWorkspaceDrag(workspaceDrag, { id: workspaceId, half })
       }
-    return (
     // Group section: header, descendant Workspaces, and own Session rows. The
     // inter-group breathing room is the section's own margin
     // (WorkspaceBrowser.module.css).
+    return (
       <div
         key={group.key}
-        style={{ '--dsh-workspace-indent': `${depth * 12}px` } as CSSProperties}
+        style={{
+          '--dsh-workspace-indent': `${depth * 12}px`,
+          '--dsh-workspace-group-depth': `${depth}`,
+        } as CSSProperties}
         className={clsx(
           css.groupSection,
           workspaceMarker === 'before' && css.workspaceDropBefore,
@@ -812,11 +895,16 @@ function SessionTree({
           }
           // Router-subagent children nest under their parent SESSION row,
           // keyed by the session id `node.id` (a child session id is never
-          // itself a tree parent in this design). The chevron slot toggles
-          // the block; FlatList has the same wiring keyed off `row.id`.
+          // itself a tree parent in this design). The expand button cycles the
+          // parent's mode (collapsed → all → collapsed); FlatList has the same
+          // wiring keyed off `row.id`.
+          const rawChildren = routerChildrenByParent.get(node.id) ?? []
+          const hasChildren = rawChildren.length > 0
+          const parentMode = expansionStore.modeOf(node.id)
           const childEntries = routerChildEntries.get(node.id) ?? []
-          const hasChildren = childEntries.length > 0
           const childExpanded = hasChildren && expansionStore.isExpanded(node.id)
+          const activeChildren = rawChildren.filter(node =>
+            node.childSessionId === selectedSessionId || expansionStore.childActiveAt(nodeActivityFor(node), now)).length
           return (
             <Fragment key={node.id}>
             <SessionNodeItem
@@ -835,18 +923,30 @@ function SessionTree({
               t={t}
               onToggleExpand={hasChildren ? () => { expansionStore.toggle(node.id) } : undefined}
               expanded={childExpanded}
+              treeState={parentMode}
+              treeChildren={rawChildren.length}
+              treeActiveChildren={activeChildren}
+              onCycleExpand={() => { expansionStore.toggle(node.id) }}
+              visibleChildren={childEntries.length}
             />
             {childExpanded && (
               <div role="group">
                 <RouterChildBranch
                   parentId={node.id}
                   childrenByParent={routerChildrenByParent}
+                  allChildrenByParent={routerChildrenByParent}
                   expansionStore={expansionStore}
                   currentId={current ?? undefined}
                   now={now}
                   open={open}
                   childTitle={childTitle}
                   t={t}
+                  rowFilter={parentMode === 'all'
+                    ? undefined
+                    : (node: RouterChildNode) =>
+                        node.childSessionId === selectedSessionId
+                        || expansionStore.childActiveAt(nodeActivityFor(node), now)}
+                  hiddenInactiveCount={hiddenInactiveByParent}
                 />
               </div>
             )}
@@ -940,7 +1040,8 @@ function FlatList({
   // subscribing re-renders when the producer publishes after mount.
   const sourceRows = useSyncExternalStore(sourcesBridge.subscribe, () => sourcesBridge.rows)
   const routerChildIndex = useRouterChildIndex(list, sourceRows, statuses)
-  const routerChildEntries = routerChildIndex.childrenByParent
+  const routerChildrenByParent = routerChildIndex.childrenByParent
+  const parentOf = routerChildIndex.parentOf
   const [expansionStore] = useState(createTreeExpansionStore)
   // Child row title (N4/N5): session title → role name → session id.
   const childTitle = useCallback((childSessionId: string, roleName?: string): string => {
@@ -951,24 +1052,72 @@ function FlatList({
     return childSessionId
   }, [list])
   const [, forceExpand] = useState(0)
-  const childEntries = useMemo(
-    () => new Map([...routerChildEntries].map(([parentId, nodes]) =>
-      [parentId, nodes.map(node => ({ id: node.childSessionId }))])),
-    [routerChildEntries],
-  )
+  const [expandVersion, setExpandVersion] = useState(0)
   const currentId = panelActive
     ? undefined
     : currentRowSessionId(list)
   const selectedSessionId: string | undefined = currentId ?? revealSessionId
-  useEffect(() => expansionStore.subscribe(() => { forceExpand(v => v + 1) }), [expansionStore])
+  const childEntries = useMemo(
+    () => new Map([...routerChildrenByParent].map(([parentId, nodes]) =>
+      [parentId, nodes.map(node => ({ id: node.childSessionId }))])),
+    [routerChildrenByParent],
+  )
+  // Per-child activity facts (running / last activity) for the inactive rule;
+  // shared by the reconcile and the active-mode filter.
+  const nodeActivityFor = useCallback((node: RouterChildNode): { running: boolean; lastActivity?: number } => {
+    const status = statuses.get(node.childSessionId as SessionId)
+    return { running: status?.running ?? node.running, ...(node.lastActivity === undefined ? {} : { lastActivity: node.lastActivity }) }
+  }, [statuses])
+  // 30s tick drives the inactive rule (see SessionTree); cleared when no
+  // Router-subagent children exist.
+  const hasRouterChildren = routerChildrenByParent.size > 0
+  const [nowTick, setNowTick] = useState(() => Date.now())
+  const now = nowTick
+  useEffect(() => {
+    if (!hasRouterChildren) return
+    const timer = window.setInterval(() => { setNowTick(Date.now()) }, 30_000)
+    return () => { window.clearInterval(timer) }
+  }, [hasRouterChildren])
+  useEffect(() => expansionStore.subscribe(() => {
+    forceExpand(v => v + 1)
+    setExpandVersion(v => v + 1)
+  }), [expansionStore])
   useEffect(() => {
     expansionStore.reconcile({
       selectedSessionId,
       childrenByParent: childEntries,
-      parentOf: routerChildIndex.parentOf,
+      parentOf,
+      now,
+      childActivity: new Map([...routerChildrenByParent].flatMap(([parentId, nodes]) =>
+        nodes.map(node => [node.childSessionId, nodeActivityFor(node)] as const))),
     })
     forceExpand(v => v + 1)
-  }, [expansionStore, childEntries, routerChildIndex.parentOf, selectedSessionId])
+  }, [expansionStore, childEntries, parentOf, selectedSessionId, now, routerChildrenByParent, nodeActivityFor])
+  // Filtered entries + per-parent hidden-inactive counts for the flat rows.
+  const routerChildEntries = useMemo(() => {
+    const byParent = new Map<string, RouterChildNode[]>()
+    for (const [parentId, nodes] of routerChildrenByParent) {
+      const mode = expansionStore.modeOf(parentId)
+      if (mode === 'collapsed') continue
+      const visible = mode === 'all'
+        ? nodes
+        : nodes.filter(node => node.childSessionId === selectedSessionId
+          || expansionStore.childActiveAt(nodeActivityFor(node), now))
+      if (visible.length === 0) continue
+      byParent.set(parentId, [...visible])
+    }
+    return byParent
+  }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
+  const hiddenInactiveByParent = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const [parentId, nodes] of routerChildrenByParent) {
+      const hidden = nodes.filter(node =>
+        node.childSessionId !== selectedSessionId
+        && !expansionStore.childActiveAt(nodeActivityFor(node), now)).length
+      if (hidden > 0) counts.set(parentId, hidden)
+    }
+    return counts
+  }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
@@ -979,7 +1128,6 @@ function FlatList({
     const nextOrder = sessionDragOrder(sessionIds, rows, activeDrag, over)
     if (nextOrder !== undefined) setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder)
   }
-  const now = Date.now()
   return (
     <HoverCardGroup className={clsx(css.treeBody, css.wide)}>
       <AnimatedRows
@@ -1006,8 +1154,9 @@ function FlatList({
             node.blank ? 'after' : half
           // Flat mode nests Router subagents the same way grouped mode does,
           // keyed by the parent SESSION id.
+          const rawChildren = routerChildrenByParent.get(node.id) ?? []
+          const hasChildren = rawChildren.length > 0
           const childEntries = routerChildEntries.get(node.id) ?? []
-          const hasChildren = childEntries.length > 0
           const childExpanded = hasChildren && expansionStore.isExpanded(node.id)
           return (
             <Fragment key={node.id}>
@@ -1047,12 +1196,18 @@ function FlatList({
               t={t}
               onToggleExpand={hasChildren ? () => { expansionStore.toggle(node.id) } : undefined}
               expanded={childExpanded}
+              treeState={expansionStore.modeOf(node.id)}
+              treeChildren={rawChildren.length}
+              treeActiveChildren={0}
+              onCycleExpand={() => { expansionStore.toggle(node.id) }}
+              visibleChildren={childEntries.length}
             />
             {childExpanded && (
               <div role="group">
                 <RouterChildBranch
                   parentId={node.id}
                   childrenByParent={routerChildEntries}
+                  allChildrenByParent={routerChildrenByParent}
                   expansionStore={expansionStore}
                   currentId={currentId ?? undefined}
                   now={now}

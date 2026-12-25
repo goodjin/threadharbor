@@ -1,36 +1,35 @@
 /**
- * Tree expansion state machine (design §4.6, membership-change baseline).
+ * Tree expansion state machine (design §4.6).
  *
- * In-memory only, never persisted. The store answers one question — is this
- * parent session's child block expanded — and applies the reconcile rules:
+ * In-memory only, never persisted. Each parent session row that owns Router
+ * children carries one of three modes:
  *
- * - R0 baseline: the first time a parent goes from no children to having any,
- *   the children present then become the parent's baseline member set — no
- *   auto-expand, including for the currently selected session. This is what
- *   separates "data arrived late" (first push after mount) from "a new child
- *   really arrived". The baseline is the member set itself, NOT a timestamp:
- *   dsh-router's `createdAt` is the assignment record's time (rewritten when
- *   the record is edited), so comparing `createdAt` against a baseline instant
- *   misfires; only a member appearing that was not in the baseline set counts
- *   as new.
- * - R1: a *new member* under the *selected* session expands it (even after a
- *   manual collapse — the marker is cleared). Children of non-selected parents
- *   never expand and never clear markers.
- * - Parent goes empty (including a parent absent from the next map): only
- *   `knownChildren` and `expanded` for that parent are cleared;
- *   `manualCollapse` survives (re-push keeps the user's collapse).
- * - R2: when the selected session *changes* and it is a tree child, collect
- *   its ancestor chain. Only when at least one ancestor is collapsed and NO
- *   collapsed ancestor is manually collapsed, open every collapsed ancestor.
- *   If any collapsed ancestor is manually collapsed, nothing moves. R2 runs
- *   only when the selection changed (never re-opens ancestors on unrelated
- *   reconciles).
- * - R3: manual toggle. Collapse records the parent id; expand clears it.
+ * - `collapsed` — the child block is not rendered at all.
+ * - `active` — the auto-expanded mode: only the ACTIVE children render (see
+ *   {@link childActiveAt}), except the currently selected child which always
+ *   renders (§4.6 v5, "选中例外"). Entered by R1 (a new member under the
+ *   selected parent) and by R2 (the selection moved into this parent's
+ *   subtree).
+ * - `all` — every child renders, active and inactive. Entered by a manual
+ *   toggle from `collapsed` or `active`.
+ *
+ * The store also keeps the R0 member-set baseline (so "data arrived late" is
+ * distinguished from "a new child really arrived"), the `manualCollapse`
+ * markers (a user collapse survives data retract + re-push, and R1 must not
+ * re-open a manually collapsed parent — the user's word stands), and the
+ * selected-session ancestor-chain rule R2.
  */
 
 /** One child entry the state machine compares (identity only). */
 export interface ChildEntry {
   readonly id: string
+}
+
+/** One child's activity facts the state machine needs (§4.6 v5). */
+export interface ChildActivity {
+  readonly running: boolean
+  /** Last activity time (ms); the derivation leaves it undefined when unknown. */
+  readonly lastActivity?: number
 }
 
 /** What `reconcile` sees on each call. */
@@ -41,38 +40,84 @@ export interface ExpansionReconcileInput {
   readonly childrenByParent: ReadonlyMap<string, readonly ChildEntry[]>
   /** Child → parent links from the tree derivation. */
   readonly parentOf: ReadonlyMap<string, string>
+  /** Per-child activity facts (running / last activity), keyed by child id. */
+  readonly childActivity?: ReadonlyMap<string, ChildActivity>
+  /** Epoch ms — the "now" the inactive rule reads (injected for testability). */
+  readonly now?: number
 }
+
+/** Parent expansion mode. */
+export type ExpansionMode = 'collapsed' | 'active' | 'all'
 
 /**
  * Create the expansion store.
- * @returns query + reconcile + toggle + subscribe.
+ * @returns query + reconcile + toggle + cycle + subscribe.
  */
 export function createTreeExpansionStore() {
-  const expanded = new Set<string>()
-  const manualCollapse = new Set<string>()
+  // Mode per parent. A parent absent from the map is `collapsed` with no
+  // baseline — the default until it first shows children (R0).
+  const modes = new Map<string, ExpansionMode>()
   // Each parent's baseline member set: the children seen when the parent first
   // had any. A member absent from this set is a new child (R1).
   const knownChildren = new Map<string, Set<string>>()
+  // The user explicitly collapsed this parent; R1 must not auto-expand it
+  // again until the user expands it by hand.
+  const manualCollapse = new Set<string>()
   let lastSelected: string | undefined
   const listeners = new Set<() => void>()
   const notify = (): void => {
     for (const listener of [...listeners]) listener()
   }
 
-  const isExpanded = (id: string): boolean => expanded.has(id)
-  const toggle = (id: string): void => {
-    if (expanded.has(id)) {
-      expanded.delete(id)
+  const modeOf = (id: string): ExpansionMode => modes.get(id) ?? 'collapsed'
+  const isExpanded = (id: string): boolean => modeOf(id) !== 'collapsed'
+  const isManuallyCollapsed = (id: string): boolean => manualCollapse.has(id)
+
+  /** The three-state manual cycle (design §4.6 v5). */
+  const applyMode = (id: string, mode: ExpansionMode): void => {
+    if (mode === 'collapsed') {
+      modes.delete(id)
       manualCollapse.add(id)
     } else {
-      expanded.add(id)
+      modes.set(id, mode)
       manualCollapse.delete(id)
     }
     notify()
   }
+  /**
+   * Manual toggle (design §4.6 v5). The marker is a two-state switch over
+   * "expanded": collapsed → all (show everything, clearing any manual-collapse
+   * marker), expanded (active or all) → collapsed (recording the marker). The
+   * finer collapsed → active → all → collapsed rotation lives on the button
+   * via {@link cycle}.
+   */
+  const toggle = (id: string): void => {
+    applyMode(id, modeOf(id) === 'collapsed' ? 'all' : 'collapsed')
+  }
+  /**
+   * The next mode when the user presses the expand button (three-state
+   * rotation: collapsed → all → collapsed). An `active` parent is treated as
+   * expanded, so pressing the button on it shows every child (`all`).
+   */
+  const cycle = (id: string): ExpansionMode => {
+    return modeOf(id) === 'collapsed' ? 'all' : 'collapsed'
+  }
+
+  /**
+   * Whether one child counts as active right now (§4.6 v5): running, or last
+   * activity within INACTIVE_AFTER_MS. The caller filters the rendered set;
+   * the state machine itself stays time-agnostic except for this predicate.
+   */
+  const childActiveAt = (child: ChildActivity, now: number): boolean => {
+    if (child.running) return true
+    if (child.lastActivity === undefined) return true
+    return now - child.lastActivity < 10 * 60 * 1000
+  }
 
   const reconcile = (input: ExpansionReconcileInput): void => {
     const { selectedSessionId, childrenByParent, parentOf } = input
+    const now = input.now ?? Date.now()
+    const childActivity = input.childActivity ?? new Map<string, ChildActivity>()
     let changed = false
     for (const [parentId, children] of childrenByParent) {
       if (children.length === 0) continue
@@ -88,25 +133,29 @@ export function createTreeExpansionStore() {
       knownChildren.set(parentId, current)
       if (fresh.length === 0) continue
       changed = true
-      // R1: only the selected session's new members auto-expand (and clear a
-      // previous manual collapse). Other parents: no expand, no marker touch.
-      if (parentId === selectedSessionId && !expanded.has(parentId)) {
-        expanded.add(parentId)
+      // R1: a NEW member under the SELECTED parent expands it — unless the
+      // user has manually collapsed it (their collapse stands; only their own
+      // button re-opens it, clearing the marker).
+      if (parentId === selectedSessionId && modeOf(parentId) === 'collapsed' && !manualCollapse.has(parentId)) {
+        modes.set(parentId, 'active')
         manualCollapse.delete(parentId)
       }
     }
-    // Parents that vanished from the map or lost every child: drop the
-    // baseline and expansion, keep `manualCollapse` so a data retract +
-    // re-push does not lose the user's collapse.
-    for (const parentId of [...knownChildren.keys()]) {
+    // Parents that vanished from the map or lost every child: drop the mode
+    // and the baseline, keep `manualCollapse` so a data retract + re-push does
+    // not lose the user's collapse. A parent that is still present keeps its
+    // mode — `active` mode is exactly "hide the inactive ones", not "collapse".
+    for (const parentId of [...modes.keys(), ...knownChildren.keys()]) {
       const children = childrenByParent.get(parentId)
       if (children !== undefined && children.length > 0) continue
       knownChildren.delete(parentId)
-      if (expanded.delete(parentId)) changed = true
+      if (modes.delete(parentId)) changed = true
     }
     // R2: only when the selection changes, open the newly selected tree
-    // child's ancestor chain. If any collapsed ancestor is manually collapsed,
-    // leave the whole chain alone.
+    // child's ancestor chain. Any collapsed ancestor that the user manually
+    // collapsed blocks the whole chain (the user's word stands), matching the
+    // pre-v5 R2 behaviour; otherwise every collapsed ancestor enters `active`
+    // mode so the newly selected child is visible.
     if (selectedSessionId !== lastSelected) {
       lastSelected = selectedSessionId
       if (selectedSessionId !== undefined) {
@@ -115,11 +164,11 @@ export function createTreeExpansionStore() {
         let cursor = parentOf.get(selectedSessionId)
         while (cursor !== undefined && !seen.has(cursor)) {
           seen.add(cursor)
-          if (!expanded.has(cursor)) collapsed.push(cursor)
+          if (modeOf(cursor) === 'collapsed') collapsed.push(cursor)
           cursor = parentOf.get(cursor)
         }
         if (collapsed.length > 0 && !collapsed.some(id => manualCollapse.has(id))) {
-          for (const id of collapsed) expanded.add(id)
+          for (const id of collapsed) modes.set(id, 'active')
           changed = true
         }
       }
@@ -132,5 +181,7 @@ export function createTreeExpansionStore() {
     return () => { listeners.delete(listener) }
   }
 
-  return { isExpanded, toggle, reconcile, subscribe }
+  return {
+    isExpanded, isManuallyCollapsed, toggle, cycle, modeOf, childActiveAt, reconcile, subscribe,
+  }
 }

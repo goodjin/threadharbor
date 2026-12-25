@@ -528,6 +528,11 @@ export function SessionNodeItem({
   node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuOpener,
   useContextMenu, onReveal, drag, home, useSessionAccess, t,
   onToggleExpand, expanded,
+  treeState = 'collapsed',
+  treeChildren = 0,
+  treeActiveChildren,
+  visibleChildren = treeChildren,
+  onCycleExpand,
 }: {
   useContextMenu: WorkspaceBrowserProps['useContextMenu']
   renderFactorySlot: WorkspaceBrowserProps['renderFactorySlot']
@@ -544,11 +549,24 @@ export function SessionNodeItem({
   drag?: RowDragProps | undefined
   /** Host account home; POSIX home-rooted hover paths display as `~`. */
   home?: string | undefined
-  t: RowTranslate
+  t: RowTranslate | import('./tree-locale.ts').TreeTranslate
   /** Tree integration: this session has Router-subagent children; show the expand marker and toggle the block. */
   onToggleExpand?: (() => void) | undefined
   /** Tree integration: the child block is currently expanded. */
   expanded?: boolean | undefined
+  /**
+   * Tree integration (§4.6 v5): the parent's own expand mode — 'collapsed'
+   * hides the marker, 'active'/'all' render it (rotated when children show).
+   */
+  treeState?: 'collapsed' | 'active' | 'all'
+  /** Total Router-subagent children this parent owns (drives the count badge). */
+  treeChildren?: number
+  /** Active child count in 'active' mode; when present the badge reads "N 个活跃". */
+  treeActiveChildren?: number | undefined
+  /** Children that will render in the current mode (drives the +N hint). */
+  visibleChildren?: number
+  /** Tree integration: the user pressed the expand button; the store cycles the mode. */
+  onCycleExpand?: (() => void) | undefined
 } & Pick<WorkspaceBrowserProps, 'useSessionAccess'> & PropsRenderSlots<
   | 'sidebar.workspaces.session.row.action'
   | 'sidebar.session.row.trailing'
@@ -664,18 +682,33 @@ export function SessionNodeItem({
           ? <SessionStatusDots statuses={statuses} />
           : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
       </span>
-      {onToggleExpand !== undefined && (
-        <span className={css.treeToggleCell}>
+      {/* Parent-row expand button (§4.6 v5): collapsed → all → collapsed. The
+          marker and its button only appear when the parent is not collapsed, so
+          the official leading slot / status dots and third-party row-leading
+          entries render unchanged on collapsed parents. */}
+      {treeState !== 'collapsed' && (
+        <span className={css.treeToggleCell} data-tree-state={treeState}>
           <button
             type="button"
             className={clsx(css.treeChevron, css.chevron, expanded && css.arrowOpen)}
             data-tree-open={expanded || undefined}
             data-tree-toggle
+            data-tree-state={treeState}
             aria-expanded={expanded}
-            onClick={(e) => { e.stopPropagation(); onToggleExpand() }}
+            onClick={(e) => { e.stopPropagation(); (onCycleExpand ?? onToggleExpand)?.() }}
           >
             <IconTriangleRightFillRegular />
           </button>
+          {treeState === 'active' && treeChildren > visibleChildren && (
+            <span
+              className={css.treeMore}
+              data-tree-more={treeChildren - visibleChildren}
+              data-tree-hidden-count={treeChildren - visibleChildren}
+              aria-label={(t as import('./tree-locale.ts').TreeTranslate)('tree.moreHiddenAria', { n: treeChildren - visibleChildren })}
+            >
+              {(t as import('./tree-locale.ts').TreeTranslate)('tree.moreHidden', { n: treeChildren - visibleChildren })}
+            </span>
+          )}
         </span>
       )}
       <MarqueeText
@@ -697,6 +730,24 @@ export function SessionNodeItem({
             {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
           </span>
           {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
+          {/* Subagent-count badge (§4.6 v5, style 3): total children, with an
+              emphasis dot while any child is active. Renders after the trailing
+              slot so it never displaces the official status/time area. */}
+          {treeChildren > 0 && (
+            <button
+              type="button"
+              className={css.childBadge}
+              data-child-count={treeChildren}
+              data-tree-badge-toggle={treeState === 'collapsed' ? '' : undefined}
+              aria-label={(t as import('./tree-locale.ts').TreeTranslate)('tree.childCount', { n: treeChildren })}
+              onClick={(e) => { e.stopPropagation(); (onCycleExpand ?? onToggleExpand)?.() }}
+            >
+              {treeActiveChildren !== undefined && treeActiveChildren > 0 && (
+                <span className={css.childBadgeDot} data-child-active={treeActiveChildren} aria-hidden="true" />
+              )}
+              {(t as import('./tree-locale.ts').TreeTranslate)('tree.childCount', { n: treeChildren })}
+            </button>
+          )}
           {row.pinned && !row.archived && <PinnedIndicator t={t} />}
         </span>
       )}

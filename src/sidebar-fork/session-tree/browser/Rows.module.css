@@ -481,34 +481,6 @@
   color: var(--dsw-alias-label-caption);
 }
 
-/* Tree integration: a session row with Router-subagent children carries the
-   expand chevron in its leading slot (replacing the status dot). The chevron
-   toggles the child block only — it never opens the session. The glyph rides
-   the folder-chevron colour and rotates like the folder arrow when open. */
-.treeChevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--dsw-alias-label-caption);
-  cursor: pointer;
-}
-
-.treeChevron svg {
-  transition: transform 150ms var(--ds-ease-in-out);
-}
-
-/* Open state rides the same class the folder chevron uses (.arrowOpen). */
-:global(.arrowOpen) .treeChevron svg {
-  transform: rotate(90deg);
-}
-
-/* Fallback for the rare case the chevron renders outside a folder row. */
-.treeChevronOpen svg {
-  transform: rotate(90deg);
-}
 
 /* The role name beside a Router child row's title: one step quieter than
    the title, never competing with it (design §4.7). */
@@ -530,11 +502,120 @@
    leading slot and status dots keep their own cell on parent rows. */
 .treeToggleCell {
   flex: none;
-  width: 16px;
-  height: 20px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   margin-inline-start: calc(-1 * var(--dsh-sidebar-label-gap));
   margin-inline-end: 2px;
+}
+
+/* Expand button (parent rows and child rows alike): ~24x24 hit area with a
+   ~14-16px glyph (§4.6 style 1). The chevron rides the folder-chevron colour
+   and rotates when the child block shows. */
+.treeChevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-caption);
+  cursor: pointer;
+  transition: background-color 120ms var(--ds-ease-in-out);
+}
+
+.treeChevron svg {
+  width: 14px;
+  height: 14px;
+  transition: transform 150ms var(--ds-ease-in-out);
+}
+
+@media (hover: hover) {
+  .treeChevron:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+    border-radius: var(--dsw-radius-xs);
+  }
+}
+
+/* The "+N" hint beside an expanded parent's button (§4.6 v5): quiet, low
+   contrast, never competing with the count badge or the row time. */
+.treeMore {
+  flex: none;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-caption);
+  white-space: nowrap;
+}
+
+/* Parent-row subagent-count badge (§4.6 style 3): total children with an
+   emphasis dot while any child is active. Small and low-contrast so it never
+   fights the official status/time area. */
+.childBadge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+}
+
+.childBadgeDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-business-primary);
+}
+
+/* Child-row guide line and deeper indent (§4.6 style 2): a continuous vertical
+   rule per level, low contrast, behind the row's own background so hover and
+   selection fills are never tinted. Each level steps the indent in by
+   --dsh-sidebar-row-padding so nested rows read deeper than the 12px workspace
+   nesting above them. */
+.sessionRow[class*='routerChild'] {
+  --dsh-workspace-indent: calc(var(--dsh-sidebar-row-padding) * var(--dsh-router-child-depth, 1));
+  position: relative;
+}
+
+@media (hover: hover) {
+  .sessionRow[class*='routerChild']:hover {
+    z-index: 1;
+  }
+}
+
+/* One guide line per ancestor level, drawn on the row itself (continuous
+   across siblings), stopping just short of the row's own box. */
+.sessionRow[class*='routerChild'][data-depth='2']::before,
+.sessionRow[class*='routerChild'][data-depth='3']::before,
+.sessionRow[class*='routerChild'][data-depth='4']::before,
+.sessionRow[class*='routerChild'][data-depth='5']::before,
+.sessionRow[class*='routerChild'][data-depth='6']::before,
+.sessionRow[class*='routerChild'][data-depth='7']::before,
+.sessionRow[class*='routerChild'][data-depth='8']::before {
+  content: '';
+  position: absolute;
+  inset-block: 3px;
+  inset-inline-start: calc(var(--dsh-sidebar-row-padding) * 0.5 - 5px);
+  width: 1px;
+  background: var(--dsw-alias-border-l4);
+  pointer-events: none;
+}
+
+/* Depth ≥ 3 adds a second line, one per extra level. */
+.sessionRow[class*='routerChild'][data-depth='3']::after,
+.sessionRow[class*='routerChild'][data-depth='4']::after,
+.sessionRow[class*='routerChild'][data-depth='5']::after,
+.sessionRow[class*='routerChild'][data-depth='6']::after,
+.sessionRow[class*='routerChild'][data-depth='7']::after,
+.sessionRow[class*='routerChild'][data-depth='8']::after {
+  content: '';
+  position: absolute;
+  inset-block: 3px;
+  inset-inline-start: calc(var(--dsh-sidebar-row-padding) * 1.5 - 5px);
+  width: 1px;
+  background: var(--dsw-alias-border-l4);
+  pointer-events: none;
 }

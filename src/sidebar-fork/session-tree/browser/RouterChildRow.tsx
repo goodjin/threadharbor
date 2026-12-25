@@ -23,6 +23,7 @@ import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives/client
 import { relativeTime } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import css from './Rows.module.css'
 import type { RowTranslate } from './Rows.tsx'
+import type { TreeTranslate } from './tree-locale.ts'
 
 /** One child row's display facts, derived by the tree integration layer. */
 export interface RouterChildRowData {
@@ -35,10 +36,34 @@ export interface RouterChildRowData {
   /** Directory title of the child session; falls back to the raw id. */
   title: string
   createdAt: number
+  /**
+   * Last activity time (ms): max(createdAt, updatedAt, latest activity seen in
+   * the session list — status timestamp, running heartbeat, completion, or a
+   * fresh push). Drives the inactive-hiding rule (design §4.6 v5): a child
+   * inactive for longer than INACTIVE_AFTER_MS is hidden unless selected.
+   */
+  lastActivity?: number
 }
 
 /** One running/idle state the dot can show, aligned with the row's copy. */
 type ChildDotState = StateDotState
+
+/**
+ * Inactive hiding (design §4.6 v5): a Router child is "inactive" when it is
+ * not running and its last activity is at least this far in the past. In
+ * `active` mode only active children render; in `all` mode everything does.
+ */
+export const INACTIVE_AFTER_MS = 10 * 60 * 1000
+
+/** True when the child counts as active right now (running, or active recently). */
+export function isChildActive(
+  child: Pick<RouterChildRowData, 'running' | 'lastActivity' | 'createdAt'>,
+  now: number,
+): boolean {
+  if (child.running) return true
+  const lastActivity = child.lastActivity ?? child.createdAt
+  return now - lastActivity < INACTIVE_AFTER_MS
+}
 
 /** Resolve the dot state shown before the child title. */
 function childDotState(child: RouterChildRowData): ChildDotState {
@@ -62,24 +87,31 @@ export function RouterChildRow({
   hasChildren = false,
   expanded = false,
   onToggleExpand,
+  hiddenInactiveCount,
 }: {
   child: RouterChildRowData
   /** Currently selected session id; the row highlights when it matches. */
   currentId: string | undefined
-  /** Epoch ms for relative-time formatting. */
+  /** Epoch ms for relative-time formatting and the inactive rule. */
   now: number
   /** Open a session by id — the browser's own `open` callback. */
   onOpen: (id: string) => void
   /** Nesting depth below the tree root; drives the indent (root children 1). */
   depth: number
   /** The browser root's locale seat. */
-  t: RowTranslate
+  t: RowTranslate | TreeTranslate
   /** Whether this child has Router children of its own (multi-level tree). */
   hasChildren?: boolean | undefined
   /** Whether this child's own children are currently shown. */
   expanded?: boolean | undefined
   /** Toggle this child's children; omitted for leaf rows. */
   onToggleExpand?: (() => void) | undefined
+  /**
+   * In `active` mode: how many of this child's direct children are hidden as
+   * inactive. Rendered as a "+N" affordance beside the expand marker (§4.6
+   * v5); omitted in `all` mode.
+   */
+  hiddenInactiveCount?: number | undefined
 }) {
   const selected = child.childSessionId === currentId
   const dotState = childDotState(child)
@@ -89,10 +121,14 @@ export function RouterChildRow({
       className={clsx(css.sessionRow, selected && css.selected)}
       data-row-key={`router-child:${child.childSessionId}`}
       data-depth={depth}
+      data-active={isChildActive(child, now) || undefined}
       role="treeitem"
       aria-selected={selected}
       aria-expanded={hasChildren ? expanded : undefined}
-      style={{ '--dsh-workspace-indent': `${depth * 12}px` } as React.CSSProperties}
+      style={{
+        '--dsh-workspace-indent': `${depth * 12}px`,
+        '--dsh-router-child-depth': `${depth}`,
+      } as React.CSSProperties}
       onClick={() => { onOpen(child.childSessionId) }}
     >
       <span className={css.slot}>
@@ -107,8 +143,18 @@ export function RouterChildRow({
             aria-expanded={expanded}
             onClick={(e) => { e.stopPropagation(); onToggleExpand?.() }}
           >
-            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l5 4-5 4z" fill="currentColor" /></svg>
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l5 4-5 4z" fill="currentColor" /></svg>
           </button>
+        )}
+        {hiddenInactiveCount !== undefined && hiddenInactiveCount > 0 && (
+          <span
+            className={css.treeMore}
+            data-tree-more={hiddenInactiveCount}
+            data-tree-hidden-count={hiddenInactiveCount}
+            aria-label={(t as TreeTranslate)('tree.moreHiddenAria', { n: hiddenInactiveCount })}
+          >
+            {(t as TreeTranslate)('tree.moreHidden', { n: hiddenInactiveCount })}
+          </span>
         )}
       </span>
       <span className={css.title}>{child.title || child.roleName || child.childSessionId}</span>

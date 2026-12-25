@@ -139,30 +139,35 @@ describe('createTreeExpansionStore — R1 选中会话自动展开', () => {
     expect(store.isExpanded('root')).toBe(true)
   })
 
-  it('选中会话此前手动收起，之后派生新子会话 → 展开，手动标记清掉（R1）', () => {
+  it('选中会话此前手动收起，之后派生新子会话 → 保持收起（手动收起优先，只有用户再点才展开）', () => {
     const store = createTreeExpansionStore()
     store.reconcile({
       selectedSessionId: 'root',
       childrenByParent: kids([['root', ['w1']]]),
       parentOf: new Map([['w1', 'root']]),
     })
-    // 来一个新成员 → 自动展开。
+    // 来一个新成员 → 自动展开（active）。
     store.reconcile({
       selectedSessionId: 'root',
       childrenByParent: kids([['root', ['w1', 'w1b']]]),
       parentOf: new Map([['w1', 'root'], ['w1b', 'root']]),
     })
     expect(store.isExpanded('root')).toBe(true)
-    // 用户手动收起。
+    // 用户手动收起（all → collapsed，记 manualCollapse）。
     store.toggle('root') // 收起
     expect(store.isExpanded('root')).toBe(false)
-    // 之后又来一个新成员 → 再次展开，手动标记清掉。
+    expect(store.isManuallyCollapsed('root')).toBe(true)
+    // 之后又来一个新成员 → 仍收起：手动收起优先。
     store.reconcile({
       selectedSessionId: 'root',
       childrenByParent: kids([['root', ['w1', 'w1b', 'w2']]]),
       parentOf: new Map([['w1', 'root'], ['w1b', 'root'], ['w2', 'root']]),
     })
+    expect(store.isExpanded('root')).toBe(false)
+    // 用户再点一下（三态循环 all→collapsed→…：collapsed→all）→ 展开，手动标记清掉。
+    store.toggle('root')
     expect(store.isExpanded('root')).toBe(true)
+    expect(store.isManuallyCollapsed('root')).toBe(false)
   })
 
   it('非选中父会话派生新子会话 → 不展开（R1 只作用于选中会话）', () => {
@@ -210,7 +215,34 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
     expect(store.isExpanded('root')).toBe(false)
   })
 
-  it('只要有一个收起的祖先是手动收起的，整条祖先链都不动（R2 设计口径）', () => {
+  it('R1 手动收起标记在三态循环后清除（all → collapsed → all）', () => {
+    const store = createTreeExpansionStore()
+    store.reconcile({
+      selectedSessionId: 'root',
+      childrenByParent: kids([['root', ['w1']]]),
+      parentOf: new Map([['w1', 'root']]),
+    })
+    store.reconcile({
+      selectedSessionId: 'root',
+      childrenByParent: kids([['root', ['w1', 'w2']]]),
+      parentOf: new Map([['w1', 'root'], ['w2', 'root']]),
+    })
+    expect(store.isExpanded('root')).toBe(true)
+    store.toggle('root') // all → collapsed（手动）
+    expect(store.isManuallyCollapsed('root')).toBe(true)
+    store.toggle('root') // collapsed → all（手动标记清掉）
+    expect(store.isExpanded('root')).toBe(true)
+    expect(store.isManuallyCollapsed('root')).toBe(false)
+    // 再来新成员：R1 直接进 active，不再被手动标记挡住。
+    store.reconcile({
+      selectedSessionId: 'root',
+      childrenByParent: kids([['root', ['w1', 'w2', 'w3']]]),
+      parentOf: new Map([['w1', 'root'], ['w2', 'root'], ['w3', 'root']]),
+    })
+    expect(store.isExpanded('root')).toBe(true)
+  })
+
+  it('祖先链里有手动收起的祖先 → 整条链都不动（R2 设计口径）', () => {
     const store = createTreeExpansionStore()
     // 先选中 w1，让 root 展开；再手动收起 root。
     store.reconcile({
