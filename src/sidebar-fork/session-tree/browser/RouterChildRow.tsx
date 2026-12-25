@@ -14,7 +14,11 @@
  * row-end actions: a child session is a leaf display, not a reorderable
  * workspace member. Indentation comes from `--dsh-workspace-indent`, the same
  * CSS variable the workspace group rows use, so child rows line up beneath
- * their parent at every nesting depth.
+ * their parent at every nesting depth. The row also draws its tree
+ * connectors (§4.7 v6): the trunk line descending from the parent's arrow
+ * column and the elbow reaching into this row's content start — a middle
+ * sibling keeps the trunk running (├), the last one closes it (└), painted
+ * behind the row fill so hover and selection tints stay unpolluted.
  */
 
 import clsx from 'clsx'
@@ -87,6 +91,7 @@ export function RouterChildRow({
   hasChildren = false,
   expanded = false,
   onCycleExpand,
+  isLast = true,
   hiddenInactiveCount,
   treeT,
 }: {
@@ -110,6 +115,13 @@ export function RouterChildRow({
   /** Cycle this child's own mode; omitted for leaf rows. */
   onCycleExpand?: (() => void) | undefined
   /**
+   * Whether this child is the last sibling at its level. Drives the elbow
+   * connector's shape: a middle child keeps its trunk line running through
+   * (`├`), the last one stops the trunk at the elbow (`└`) — the tree
+   * connectors (§4.7 v6).
+   */
+  isLast?: boolean | undefined
+  /**
    * In `active` mode: how many of this child's direct children are hidden as
    * inactive. Rendered as a "+N" affordance beside the expand marker (§4.6
    * v5); omitted in `all` mode.
@@ -124,6 +136,9 @@ export function RouterChildRow({
       className={clsx(css.sessionRow, css.routerChildRow, selected && css.selected)}
       data-row-key={`router-child:${child.childSessionId}`}
       data-depth={depth}
+      // The elbow shape: last sibling at its level closes the trunk (└);
+      // middle siblings keep it running through (├) — the tree connectors.
+      data-tree-last={isLast || undefined}
       data-active={isChildActive(child, now) || undefined}
       role="treeitem"
       aria-selected={selected}

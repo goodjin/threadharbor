@@ -441,7 +441,7 @@ function RouterChildBranch({
   const hidden = hiddenInactiveCount?.get(parentId) ?? 0
   return (
     <>
-      {entries.map((child) => {
+      {entries.map((child, index) => {
         const kids = allChildrenByParent.get(child.childSessionId) ?? []
         const hasChildren = kids.length > 0
         const expanded = hasChildren && expansionStore.isExpanded(child.childSessionId)
@@ -466,6 +466,7 @@ function RouterChildBranch({
               hasChildren={hasChildren}
               expanded={expanded}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(child.childSessionId) } : undefined}
+              isLast={index === entries.length - 1}
               hiddenInactiveCount={hasChildren && expansionStore.modeOf(child.childSessionId) === 'active'
                 ? (hiddenInactiveCount?.get(child.childSessionId) ?? 0)
                 : undefined}

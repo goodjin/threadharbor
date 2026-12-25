@@ -10,7 +10,7 @@
 
 import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
 // The real `/client` entry self-bootstraps through `window.__ModuleLoader__.load`
@@ -165,6 +165,31 @@ describe('子行渲染（设计 §4.7）', () => {
     await act(async () => { mounted.root.unmount() })
   })
 
+  it('末位子行带 data-tree-last（└），中间子行不带（主干穿过，├）', async () => {
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    await act(async () => {
+      root.render(createElement(Fragment, null,
+        createElement(RouterChildRow, {
+          child: { childSessionId: 'c1', title: '第一个', running: false, createdAt: 1 },
+          currentId: undefined, now: 1_000_000, onOpen: vi.fn(), depth: 1, t,
+          isLast: false,
+        }),
+        createElement(RouterChildRow, {
+          child: { childSessionId: 'c2', title: '最后一个', running: false, createdAt: 1 },
+          currentId: undefined, now: 1_000_000, onOpen: vi.fn(), depth: 1, t,
+          isLast: true,
+        }),
+      ))
+    })
+    const rows = container.querySelectorAll('[data-row-key^="router-child:"]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.getAttribute('data-tree-last')).toBeNull()
+    expect(rows[1]!.getAttribute('data-tree-last')).toBe('true')
+    await act(async () => { root.unmount() })
+  })
+
   it('点击行调用打开会话（回调收到会话 id）', async () => {
     const container = document.createElement('div')
     document.body.append(container)
@@ -230,6 +255,22 @@ describe('Rows.module.css — 子行引导线与缩进（§4.6 style 2）', () =
     expect(css).toMatch(/\.routerChildRow::before\s*\{/)
     expect(css).toMatch(/--dsh-router-child-depth/)
     expect(css).toMatch(/--dsw-alias-border-l4/)
+  })
+
+  it('树形连接线：肘线伪元素、主干列变量、末位子行收住主干（├/└）', () => {
+    // The elbow layer: ::after traces trunk + arm on every child row.
+    expect(css).toMatch(/\.routerChildRow::after\s*\{/)
+    // The trunk column is computed from the sidebar variables (the parent's
+    // arrow column), not hard-coded pixels.
+    expect(css).toMatch(/--dsh-router-trunk-x/)
+    expect(css).toMatch(/--dsh-sidebar-row-padding/)
+    // Middle siblings let the trunk run through; the last sibling (rendered
+    // with data-tree-last) stops it at the elbow.
+    expect(css).toMatch(/\.routerChildRow\[data-tree-last='true'\]::after\s*\{/)
+    // Connectors never intercept clicks or tint row backgrounds.
+    expect(css).toMatch(/\.routerChildRow::after\s*\{[\s\S]*?pointer-events:\s*none/)
+    // Depth 1 has no ancestor trunks (its own elbow only).
+    expect(css).toMatch(/\.routerChildRow\[data-depth='1'\]::before\s*\{[\s\S]*?background-image:\s*none/)
   })
 
   it('不再用 [class*=\'routerChild\'] 子串匹配（哈希后会失效）', () => {

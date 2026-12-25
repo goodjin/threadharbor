@@ -570,15 +570,40 @@
   background: var(--dsw-alias-state-business-primary);
 }
 
-/* Child-row guide line and deeper indent (§4.6 style 2): one continuous
-   vertical rule per ancestor level, low contrast, painted behind the row's
-   own background so hover and selection fills are never tinted. Each level
-   steps the indent in by --dsh-sidebar-row-padding so nested rows read deeper
-   than the 12px workspace nesting above them. The rule class is applied
-   directly on the child row (not a [class*='…'] substring match, which CSS
-   modules hashing would break) so the selector always hits. */
+/* Child-row tree connectors (§4.7 v6): the row keeps its per-level indent
+   (--dsh-workspace-indent steps in by --dsh-sidebar-row-padding per depth) and
+   paints the connector on two pseudo-element layers, both behind the row's
+   own background:
+
+   • `::before` — ancestor trunks (levels deeper than this row). One 1px rule
+     per ancestor level k, painted as a repeating-linear-gradient whose period
+     is one indent step and whose stripe sits at
+     inline-start = (k + 0.5) · row-padding − 5px, so the column aligns with
+     that ancestor's arrow cell; it runs the full block height, continuous
+     across siblings and through middle children.
+   • `::after` — this row's own elbow. A single diagonal-gradient layer
+     traces the trunk from the row's top edge (the parent row's bottom, so
+     the child block reads as one tree) down to the elbow's center and then
+     turns inline toward the row content; the hard-stop band between the
+     legs is a few px wide, which reads as a rounded corner. Middle
+     siblings (no data-tree-last) keep the trunk continuing past the elbow
+     to the bottom edge (├); the last one stops it at the elbow (└). The
+     trunk sits at the parent's arrow column — depth minus one own levels
+     from the row's padding-inline-start edge, computed from variables —
+     and the arm reaches the row's content start (title / status dot).
+
+   The rules ride on background layers with pointer-events: none, so hover and
+   selection fills never tint or cover them. Colors come from the border
+   token, so both themes adapt. No layout change: no height, indent or click
+   target is touched. */
 .routerChildRow {
   --dsh-workspace-indent: calc(var(--dsh-sidebar-row-padding) * var(--dsh-router-child-depth, 1));
+  /* Parent's arrow column: depth minus one own levels from the row's
+     padding-inline-start edge. */
+  --dsh-router-trunk-x: calc(var(--dsh-sidebar-row-padding) * (var(--dsh-router-child-depth, 1) - 1) - 5px);
+  /* Elbow vertical center: inside the leading slot, whose height tracks the
+     row and whose content centers vertically. */
+  --dsh-router-elbow-y: 16px;
   position: relative;
 }
 
@@ -588,13 +613,11 @@
   }
 }
 
-/* One guide line per ancestor level. A single 1px stripe is too thin to
-   carry more than one rule, so the lines are painted as a repeating
-   linear-gradient whose period is one indent step and whose stripe is the
-   line colour: column k (0 = nearest ancestor) gets a vertical line at
-   inline-start = (k + 0.5) * row-padding − 5px, for every k < depth. The
-   gradient repeats vertically so the line is continuous down the column and
-   across siblings. */
+/* One trunk rule per ancestor level (column k, k = 0 nearest ancestor … up to
+   7): a single 1px stripe is too thin for one gradient to carry more than
+   one rule, so the whole ancestor column block is painted as one
+   repeating-linear-gradient whose period is one indent step; column k's line
+   sits at inline-start = (k + 0.5) · row-padding − 5px. */
 .routerChildRow::before {
   content: '';
   position: absolute;
@@ -609,4 +632,41 @@
     transparent var(--dsh-sidebar-row-padding)
   );
   pointer-events: none;
+}
+
+/* Own elbow: a single diagonal-gradient layer traces the path from the
+   trunk's top edge down to the elbow's center, then the horizontal arm into
+   the row. The hard-stop band between the two legs is a few px wide, which
+   reads as a rounded corner; the color is the border token, so both themes
+   adapt. Middle siblings (data-tree-last absent) extend the vertical leg
+   past the elbow to the bottom edge (├); the last sibling's trunk stops at
+   the elbow (└). */
+.routerChildRow::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-start: var(--dsh-router-trunk-x);
+  width: calc(100% - var(--dsh-router-trunk-x));
+  background-image: linear-gradient(
+    to bottom right,
+    var(--dsw-alias-border-l4) 0,
+    var(--dsw-alias-border-l4) 7px,
+    transparent 7px,
+    transparent 100%
+  );
+  background-size: 100% calc(100% - var(--dsh-router-elbow-y));
+  background-position: 0 0;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+/* Last sibling at a level: the trunk stops at the elbow (└ instead of ├). */
+.routerChildRow[data-tree-last='true']::after {
+  background-size: 100% var(--dsh-router-elbow-y);
+}
+
+/* Depth 1 has no ancestor trunks — only its own elbow. */
+.routerChildRow[data-depth='1']::before {
+  background-image: none;
 }

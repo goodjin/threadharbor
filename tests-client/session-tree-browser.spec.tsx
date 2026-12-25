@@ -313,8 +313,50 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     await act(async () => { mounted.root.unmount() })
   })
 
-  it('数据源缺席：整树平铺（父行无展开标记、无子行）', async () => {
-    const mounted = await mountBrowser({ withSource: false })
+  it('树形连接线（§4.7 v6）：中间子行不带 data-tree-last，末位子行带（├ / └），孙辈同样接线', async () => {
+    const rows: SessionTreeSourceRow[] = [
+      // Sibling order is createdAt ascending (router-children derivation), so
+      // these timestamps make child-1 / child-2 the middle children and
+      // child-3 the last one.
+      { childSessionId: 'child-1', parentSessionId: 'parent', roleName: '前端程序员', workLabel: '进行中', createdAt: 100 },
+      { childSessionId: 'child-2', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '待处理', createdAt: 200 },
+      { childSessionId: 'child-3', parentSessionId: 'parent', roleName: '评审员', workLabel: '待处理', createdAt: 300 },
+      // child-1's own child → grandchild row must render with the same wiring.
+      { childSessionId: 'grand-1', parentSessionId: 'child-1', roleName: '架构设计工程师', workLabel: '已完成', createdAt: 50 },
+    ]
+    const mounted = await mountBrowser({ sourceRows: rows })
+    const parentRow = row(mounted.container, 'session:parent')!
+    // Expand the parent into `all` mode so every child renders.
+    await act(async () => {
+      parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await act(async () => { await Promise.resolve() })
+    const child1 = row(mounted.container, 'router-child:child-1')!
+    const child2 = row(mounted.container, 'router-child:child-2')!
+    const child3 = row(mounted.container, 'router-child:child-3')!
+    expect(child1).not.toBeNull()
+    expect(child2).not.toBeNull()
+    expect(child3).not.toBeNull()
+    // ├ for the middle children, └ for the last one — the elbow shapes that
+    // make the tree readable at a glance.
+    expect(child1.getAttribute('data-tree-last')).toBeNull()
+    expect(child2.getAttribute('data-tree-last')).toBeNull()
+    expect(child3.getAttribute('data-tree-last')).toBe('true')
+    // Expand child-1: its grandchild renders with the same last-sibling
+    // wiring (a lone grandchild is the last of its level).
+    await act(async () => {
+      child1.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    const grand = row(mounted.container, 'router-child:grand-1')!
+    expect(grand).not.toBeNull()
+    expect(grand.getAttribute('data-depth')).toBe('2')
+    expect(grand.getAttribute('data-tree-last')).toBe('true')
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('数据源缺席：整树平铺（父行无展开标记、无子行）', async () => {    const mounted = await mountBrowser({ withSource: false })
     const parentRow = row(mounted.container, 'session:parent')
     expect(parentRow).not.toBeNull()
     expect(row(mounted.container, 'session:solo')).not.toBeNull()
