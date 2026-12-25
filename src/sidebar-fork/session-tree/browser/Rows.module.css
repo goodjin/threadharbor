@@ -570,52 +570,43 @@
   background: var(--dsw-alias-state-business-primary);
 }
 
-/* Child-row guide line and deeper indent (§4.6 style 2): a continuous vertical
-   rule per level, low contrast, behind the row's own background so hover and
-   selection fills are never tinted. Each level steps the indent in by
-   --dsh-sidebar-row-padding so nested rows read deeper than the 12px workspace
-   nesting above them. */
-.sessionRow[class*='routerChild'] {
+/* Child-row guide line and deeper indent (§4.6 style 2): one continuous
+   vertical rule per ancestor level, low contrast, painted behind the row's
+   own background so hover and selection fills are never tinted. Each level
+   steps the indent in by --dsh-sidebar-row-padding so nested rows read deeper
+   than the 12px workspace nesting above them. The rule class is applied
+   directly on the child row (not a [class*='…'] substring match, which CSS
+   modules hashing would break) so the selector always hits. */
+.routerChildRow {
   --dsh-workspace-indent: calc(var(--dsh-sidebar-row-padding) * var(--dsh-router-child-depth, 1));
   position: relative;
 }
 
 @media (hover: hover) {
-  .sessionRow[class*='routerChild']:hover {
+  .routerChildRow:hover {
     z-index: 1;
   }
 }
 
-/* One guide line per ancestor level, drawn on the row itself (continuous
-   across siblings), stopping just short of the row's own box. */
-.sessionRow[class*='routerChild'][data-depth='2']::before,
-.sessionRow[class*='routerChild'][data-depth='3']::before,
-.sessionRow[class*='routerChild'][data-depth='4']::before,
-.sessionRow[class*='routerChild'][data-depth='5']::before,
-.sessionRow[class*='routerChild'][data-depth='6']::before,
-.sessionRow[class*='routerChild'][data-depth='7']::before,
-.sessionRow[class*='routerChild'][data-depth='8']::before {
+/* One guide line per ancestor level. A single 1px stripe is too thin to
+   carry more than one rule, so the lines are painted as a repeating
+   linear-gradient whose period is one indent step and whose stripe is the
+   line colour: column k (0 = nearest ancestor) gets a vertical line at
+   inline-start = (k + 0.5) * row-padding − 5px, for every k < depth. The
+   gradient repeats vertically so the line is continuous down the column and
+   across siblings. */
+.routerChildRow::before {
   content: '';
   position: absolute;
-  inset-block: 3px;
+  inset-block: 0;
   inset-inline-start: calc(var(--dsh-sidebar-row-padding) * 0.5 - 5px);
-  width: 1px;
-  background: var(--dsw-alias-border-l4);
-  pointer-events: none;
-}
-
-/* Depth ≥ 3 adds a second line, one per extra level. */
-.sessionRow[class*='routerChild'][data-depth='3']::after,
-.sessionRow[class*='routerChild'][data-depth='4']::after,
-.sessionRow[class*='routerChild'][data-depth='5']::after,
-.sessionRow[class*='routerChild'][data-depth='6']::after,
-.sessionRow[class*='routerChild'][data-depth='7']::after,
-.sessionRow[class*='routerChild'][data-depth='8']::after {
-  content: '';
-  position: absolute;
-  inset-block: 3px;
-  inset-inline-start: calc(var(--dsh-sidebar-row-padding) * 1.5 - 5px);
-  width: 1px;
-  background: var(--dsw-alias-border-l4);
+  width: calc(var(--dsh-sidebar-row-padding) * var(--dsh-router-child-depth, 1));
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--dsw-alias-border-l4) 0,
+    var(--dsw-alias-border-l4) 1px,
+    transparent 1px,
+    transparent var(--dsh-sidebar-row-padding)
+  );
   pointer-events: none;
 }

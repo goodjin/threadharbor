@@ -10,14 +10,14 @@
  *   renders (§4.6 v5, "选中例外"). Entered by R1 (a new member under the
  *   selected parent) and by R2 (the selection moved into this parent's
  *   subtree).
- * - `all` — every child renders, active and inactive. Entered by a manual
- *   toggle from `collapsed` or `active`.
+ * - `all` — every child renders, active and inactive. Entered by the user's
+ *   button (`cycle`) from `collapsed` or `active`.
  *
  * The store also keeps the R0 member-set baseline (so "data arrived late" is
  * distinguished from "a new child really arrived"), the `manualCollapse`
- * markers (a user collapse survives data retract + re-push, and R1 must not
- * re-open a manually collapsed parent — the user's word stands), and the
- * selected-session ancestor-chain rule R2.
+ * markers (a user collapse survives data retract + re-push, and a later R1
+ * auto-expand clears it again), and the selected-session ancestor-chain
+ * rule R2 (a manually collapsed ancestor still blocks the whole chain).
  */
 
 /** One child entry the state machine compares (identity only). */
@@ -51,7 +51,7 @@ export type ExpansionMode = 'collapsed' | 'active' | 'all'
 
 /**
  * Create the expansion store.
- * @returns query + reconcile + toggle + cycle + subscribe.
+ * @returns query + reconcile + cycle + subscribe.
  */
 export function createTreeExpansionStore() {
   // Mode per parent. A parent absent from the map is `collapsed` with no
@@ -60,8 +60,10 @@ export function createTreeExpansionStore() {
   // Each parent's baseline member set: the children seen when the parent first
   // had any. A member absent from this set is a new child (R1).
   const knownChildren = new Map<string, Set<string>>()
-  // The user explicitly collapsed this parent; R1 must not auto-expand it
-  // again until the user expands it by hand.
+  // The user explicitly collapsed this parent. R1 clears the marker when a
+  // new member arrives under the SELECTED parent (the data wins over the
+  // collapse); R2 still respects it (a manually collapsed ancestor blocks the
+  // whole auto-open chain).
   const manualCollapse = new Set<string>()
   let lastSelected: string | undefined
   const listeners = new Set<() => void>()
@@ -85,22 +87,14 @@ export function createTreeExpansionStore() {
     notify()
   }
   /**
-   * Manual toggle (design §4.6 v5). The marker is a two-state switch over
-   * "expanded": collapsed → all (show everything, clearing any manual-collapse
-   * marker), expanded (active or all) → collapsed (recording the marker). The
-   * finer collapsed → active → all → collapsed rotation lives on the button
-   * via {@link cycle}.
+   * The user's expand button (design §4.6 v5). Two moves: `collapsed` →
+   * `all` (show every child, clearing any manual-collapse marker), anything
+   * expanded (`active` or `all`) → `collapsed` (recording the marker). Both
+   * the parent row button and the child row button call this — no other
+   * entry mutates the mode by hand.
    */
-  const toggle = (id: string): void => {
+  const cycle = (id: string): void => {
     applyMode(id, modeOf(id) === 'collapsed' ? 'all' : 'collapsed')
-  }
-  /**
-   * The next mode when the user presses the expand button (three-state
-   * rotation: collapsed → all → collapsed). An `active` parent is treated as
-   * expanded, so pressing the button on it shows every child (`all`).
-   */
-  const cycle = (id: string): ExpansionMode => {
-    return modeOf(id) === 'collapsed' ? 'all' : 'collapsed'
   }
 
   /**
@@ -133,10 +127,11 @@ export function createTreeExpansionStore() {
       knownChildren.set(parentId, current)
       if (fresh.length === 0) continue
       changed = true
-      // R1: a NEW member under the SELECTED parent expands it — unless the
-      // user has manually collapsed it (their collapse stands; only their own
-      // button re-opens it, clearing the marker).
-      if (parentId === selectedSessionId && modeOf(parentId) === 'collapsed' && !manualCollapse.has(parentId)) {
+      // R1: a NEW member under the SELECTED parent expands it into `active`
+      // and clears any manual-collapse marker — the dispatch wins over an
+      // earlier collapse (original §4.6 rule). Non-selected parents: no
+      // expand, no marker touch.
+      if (parentId === selectedSessionId) {
         modes.set(parentId, 'active')
         manualCollapse.delete(parentId)
       }
@@ -182,6 +177,6 @@ export function createTreeExpansionStore() {
   }
 
   return {
-    isExpanded, isManuallyCollapsed, toggle, cycle, modeOf, childActiveAt, reconcile, subscribe,
+    isExpanded, isManuallyCollapsed, cycle, modeOf, childActiveAt, reconcile, subscribe,
   }
 }

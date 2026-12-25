@@ -1,12 +1,14 @@
 /**
  * Parent-row expand marker (design §4.7 / §8).
  *
- * The session row carries the tree expander only when the integration passes
- * `onToggleExpand` (a parent with Router children); otherwise the row renders
- * exactly like the official flat list. Clicking the marker toggles the block;
- * `expanded` reflects the state machine's answer. The full browser mount
- * (dozens of host hooks) is out of unit scope — this mounts `SessionNodeItem`
- * directly with stub seats, the same pattern the child-row spec uses.
+ * The session row carries the tree expander whenever it has Router
+ * children (any mode, including the collapsed default) — the marker is the
+ * only entry into the block, so a collapsed parent must still show it.
+ * `treeChildren` drives both the marker and the count badge; `treeState`
+ * drives the +N hint (only `active`) and the badge's shortcut form (only
+ * `collapsed`). The full browser mount (dozens of host hooks) is out of unit
+ * scope — this mounts `SessionNodeItem` directly with stub seats, the same
+ * pattern the child-row spec uses.
  *
  * @vitest-environment jsdom
  */
@@ -87,26 +89,34 @@ afterEach(() => {
 
 describe('父行展开标记（§4.7 / §8）', () => {
   it('父行（有 Router 子会话）出现展开/收起标记；默认收起，点击切换', async () => {
-    const onToggleExpand = vi.fn()
-    const { container, root } = await mount({ node: node(), onToggleExpand, treeState: 'all', expanded: false, visibleChildren: 2 })
-    // debug
+    const onCycleExpand = vi.fn()
+    const { container, root } = await mount({ node: node(), onCycleExpand, treeState: 'all', expanded: false, visibleChildren: 2, treeChildren: 2 })
     const button = toggleButton(container)
     expect(button.getAttribute('aria-expanded')).toBe('false')
     await act(async () => { button.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-    // The button drives the store cycle; the legacy onToggleExpand seat is
-    // the fallback entry when onCycleExpand is absent.
-    expect(onToggleExpand).toHaveBeenCalledTimes(1)
+    expect(onCycleExpand).toHaveBeenCalledTimes(1)
+    await act(async () => { root.unmount() })
+  })
+
+  it('折叠态也有展开箭头（marker 是唯一入口，collapsed 也要渲染）', async () => {
+    const onCycleExpand = vi.fn()
+    const { container, root } = await mount({ node: node(), onCycleExpand, treeState: 'collapsed', expanded: false, treeChildren: 3 })
+    const button = toggleButton(container)
+    expect(button).not.toBeNull()
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => { button.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(onCycleExpand).toHaveBeenCalledTimes(1)
     await act(async () => { root.unmount() })
   })
 
   it('expanded 为真时标记呈展开态', async () => {
-    const { container, root } = await mount({ node: node(), onToggleExpand: vi.fn(), treeState: 'all', expanded: true, visibleChildren: 2 })
+    const { container, root } = await mount({ node: node(), onCycleExpand: vi.fn(), treeState: 'all', expanded: true, treeChildren: 2 })
     expect(toggleButton(container).getAttribute('aria-expanded')).toBe('true')
     await act(async () => { root.unmount() })
   })
 
   it('没有子会话的父行不画标记（与官方平铺一致）', async () => {
-    const { container, root } = await mount({ node: node(), onToggleExpand: undefined })
+    const { container, root } = await mount({ node: node(), treeChildren: 0 })
     expect(container.querySelector('button[data-tree-toggle]')).toBeNull()
     await act(async () => { root.unmount() })
   })
@@ -117,9 +127,10 @@ describe('父行展开标记（§4.7 / §8）', () => {
       : null) as unknown as Parameters<typeof SessionNodeItem>[0]['renderSlot']
     const { container, root } = await mount({
       node: node(),
-      onToggleExpand: vi.fn(),
-      treeState: 'all',
+      onCycleExpand: vi.fn(),
+      treeState: 'collapsed',
       expanded: false,
+      treeChildren: 2,
       visibleChildren: 2,
       renderSlot,
     })
@@ -130,5 +141,27 @@ describe('父行展开标记（§4.7 / §8）', () => {
     const leading = container.querySelector('[data-leading-entry]')!
     expect(toggle.parentElement).not.toBe(leading.parentElement)
     await act(async () => { root.unmount() })
+  })
+
+  it('折叠态：徽标可点（快捷方式），active 态：徽标是纯文本 +N 提示在箭头旁', async () => {
+    // collapsed: badge is a button (shortcut) and there is no +N hint.
+    const collapsed = await mount({ node: node(), treeState: 'collapsed', treeChildren: 3, visibleChildren: 1 })
+    const collapsedBadge = collapsed.container.querySelector<HTMLButtonElement>('button[data-child-count]')
+    expect(collapsedBadge).not.toBeNull()
+    expect(collapsed.container.querySelector('[data-tree-more]')).toBeNull()
+    await act(async () => { collapsed.root.unmount() })
+
+    // active: badge is a plain span (not a button) and the +N hint renders.
+    const active = await mount({ node: node(), treeState: 'active', treeChildren: 3, visibleChildren: 1 })
+    expect(active.container.querySelector('button[data-child-count]')).toBeNull()
+    expect(active.container.querySelector('[data-child-count]')).not.toBeNull()
+    expect(active.container.querySelector('[data-tree-more]')).not.toBeNull()
+    await act(async () => { active.root.unmount() })
+
+    // all: badge is a plain span, no +N hint.
+    const all = await mount({ node: node(), treeState: 'all', treeChildren: 3, visibleChildren: 3 })
+    expect(all.container.querySelector('button[data-child-count]')).toBeNull()
+    expect(all.container.querySelector('[data-tree-more]')).toBeNull()
+    await act(async () => { all.root.unmount() })
   })
 })

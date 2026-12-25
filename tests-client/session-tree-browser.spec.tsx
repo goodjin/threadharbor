@@ -263,14 +263,20 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     expect(parentRow).not.toBeNull()
     expect(row(mounted.container, 'session:solo')).not.toBeNull()
     // Parent has Router children → the row carries the subagent-count badge
-    // (the entry point in collapsed mode); no dedicated expand marker yet.
+    // AND the expand marker (the marker is the only entry into the block, so
+    // it renders even in the collapsed default). The badge is a shortcut
+    // button here; neither has been clicked yet so no child rows render.
     expect(parentRow!.querySelector('[data-child-count]')).not.toBeNull()
-    expect(parentRow!.querySelector('button[data-tree-toggle]')).toBeNull()
+    const collapsedToggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
+    expect(collapsedToggle).not.toBeNull()
+    expect(collapsedToggle!.getAttribute('aria-expanded')).toBe('false')
+    expect(parentRow!.querySelector('button[data-child-count]')).not.toBeNull()
     expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).toBeNull()
     // Parent row's "n 个子智能体运行中" indicator is the official projection count.
     expect(parentRow!.textContent).toContain(t('status.subagentsRunning.other', { n: 2 }))
 
-    // Expand via the count badge → the marker appears and child rows render.
+    // Expand via the count badge (shortcut) → the marker flips to expanded and
+    // child rows render.
     const badge = parentRow!.querySelector<HTMLButtonElement>('button[data-child-count]')!
     await act(async () => { badge.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     const toggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
@@ -363,9 +369,10 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
       const grand = row(mounted.container, 'router-child:grand-1')!
       expect(grand).not.toBeNull()
       expect(grand.getAttribute('data-depth')).toBe('2')
-      // Indentation increases with the derived depth (12px per level).
-      expect(child1.style.getPropertyValue('--dsh-workspace-indent')).toBe('12px')
-      expect(grand.style.getPropertyValue('--dsh-workspace-indent')).toBe('24px')
+      // Depth is carried on --dsh-router-child-depth; the CSS rule class
+      // turns it into the per-level indent.
+      expect(child1.style.getPropertyValue('--dsh-router-child-depth')).toBe('1')
+      expect(grand.style.getPropertyValue('--dsh-router-child-depth')).toBe('2')
       expect(grand.textContent).toContain('架构设计工程师')
       // Grandchild is a leaf: no expand marker of its own.
       expect(grand.querySelector('button[data-tree-toggle]')).toBeNull()

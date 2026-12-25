@@ -8,6 +8,7 @@
  * @vitest-environment jsdom
  */
 
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -145,14 +146,23 @@ describe('子行渲染（设计 §4.7）', () => {
     await act(async () => { idle.root.unmount() })
   })
 
-  it('按层缩进：根的孩子为 1 层，孙子为 2 层（每层 12px）', async () => {
+  it('按层缩进：深度经 --dsh-router-child-depth 传给 CSS 类计算', async () => {
     const depth1 = await mount({ childSessionId: 'c1', title: 't', running: false, createdAt: 1 }, { depth: 1 })
-    expect(row(depth1.container).getAttribute('style')).toContain('--dsh-workspace-indent: 12px')
+    expect(row(depth1.container).getAttribute('style')).toContain('--dsh-router-child-depth: 1')
     await act(async () => { depth1.root.unmount() })
 
     const depth3 = await mount({ childSessionId: 'c3', title: 't', running: false, createdAt: 1 }, { depth: 3 })
-    expect(row(depth3.container).getAttribute('style')).toContain('--dsh-workspace-indent: 36px')
+    expect(row(depth3.container).getAttribute('style')).toContain('--dsh-router-child-depth: 3')
     await act(async () => { depth3.root.unmount() })
+  })
+
+  it('引导线与缩进规则类挂上（CSS modules 哈希后仍存在 routerChildRow）', async () => {
+    const mounted = await mount({ childSessionId: 'c1', title: 't', running: false, createdAt: 1 }, { depth: 2 })
+    const el = row(mounted.container)
+    // The rule class is applied (CSS modules hashes the name but keeps the
+    // local-name fragment in the generated class).
+    expect(el.className).toMatch(/routerChildRow/)
+    await act(async () => { mounted.root.unmount() })
   })
 
   it('点击行调用打开会话（回调收到会话 id）', async () => {
@@ -201,5 +211,28 @@ describe('子行渲染（设计 §4.7）', () => {
     const enRow = await mount({ childSessionId: 'c', title: 't', running: false, createdAt: then }, { now: 1_000_000, dict: en })
     expect(row(enRow.container).textContent).toContain(fmt(en, 'time.minutes', { n: 5 }))
     await act(async () => { enRow.root.unmount() })
+  })
+})
+
+describe('Rows.module.css — 子行引导线与缩进（§4.6 style 2）', () => {
+  // Resolved against the repo root (process.cwd() under vitest) with a
+  // file:// URL so readFileSync accepts it under jsdom, where
+  // import.meta.url is not a file: URL.
+  const css = readFileSync(
+    new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
+    'utf8',
+  )
+
+  it('引导线规则类存在且按深度画线（depth 1 也画）', () => {
+    // 专用规则类（不是 [class*=…] 子串匹配，CSS modules 哈希后照样命中）
+    expect(css).toMatch(/\.routerChildRow\s*\{[\s\S]*?--dsh-workspace-indent[\s\S]*?\}/)
+    // 引导线伪元素按 --dsh-router-child-depth 铺满整列，depth 1 也有一条线
+    expect(css).toMatch(/\.routerChildRow::before\s*\{/)
+    expect(css).toMatch(/--dsh-router-child-depth/)
+    expect(css).toMatch(/--dsw-alias-border-l4/)
+  })
+
+  it('不再用 [class*=\'routerChild\'] 子串匹配（哈希后会失效）', () => {
+    expect(css).not.toMatch(/\[class\*=['"]routerChild['"]\]/)
   })
 })

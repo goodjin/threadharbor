@@ -70,9 +70,9 @@ describe('createTreeExpansionStore — 父会话变空与手动收起保持', ()
   it('父会话的子会话全部消失再出现：消失时保留 manualCollapse，再出现不自动展开', () => {
     const store = createTreeExpansionStore()
     // root 原是展开的（例如 R1 自动展开或用户手动展开过），用户手动收起。
-    store.toggle('root') // 展开
+    store.cycle('root') // 展开
     expect(store.isExpanded('root')).toBe(true)
-    store.toggle('root') // 收起
+    store.cycle('root') // 收起
     expect(store.isExpanded('root')).toBe(false)
     // 子会话消失（数据源撤回：父会话从 map 里消失）。
     store.reconcile({ selectedSessionId: 'other', childrenByParent: new Map(), parentOf: new Map() })
@@ -87,8 +87,8 @@ describe('createTreeExpansionStore — 父会话变空与手动收起保持', ()
 
   it('数据源撤回再重推（父会话曾被手动收起）→ 手动收起保持，不展开', () => {
     const store = createTreeExpansionStore()
-    store.toggle('root') // 展开
-    store.toggle('root') // 收起
+    store.cycle('root') // 展开
+    store.cycle('root') // 收起
     store.reconcile({ selectedSessionId: 'other', childrenByParent: new Map(), parentOf: new Map() })
     store.reconcile({
       selectedSessionId: 'other',
@@ -139,7 +139,7 @@ describe('createTreeExpansionStore — R1 选中会话自动展开', () => {
     expect(store.isExpanded('root')).toBe(true)
   })
 
-  it('选中会话此前手动收起，之后派生新子会话 → 保持收起（手动收起优先，只有用户再点才展开）', () => {
+  it('选中会话此前手动收起，之后派生新子会话 → 自动展开并清手动标记（R1 原语义）', () => {
     const store = createTreeExpansionStore()
     store.reconcile({
       selectedSessionId: 'root',
@@ -154,18 +154,15 @@ describe('createTreeExpansionStore — R1 选中会话自动展开', () => {
     })
     expect(store.isExpanded('root')).toBe(true)
     // 用户手动收起（all → collapsed，记 manualCollapse）。
-    store.toggle('root') // 收起
+    store.cycle('root') // 收起
     expect(store.isExpanded('root')).toBe(false)
     expect(store.isManuallyCollapsed('root')).toBe(true)
-    // 之后又来一个新成员 → 仍收起：手动收起优先。
+    // 之后又来一个新成员 → 自动展开（active）并清掉手动标记。
     store.reconcile({
       selectedSessionId: 'root',
       childrenByParent: kids([['root', ['w1', 'w1b', 'w2']]]),
       parentOf: new Map([['w1', 'root'], ['w1b', 'root'], ['w2', 'root']]),
     })
-    expect(store.isExpanded('root')).toBe(false)
-    // 用户再点一下（三态循环 all→collapsed→…：collapsed→all）→ 展开，手动标记清掉。
-    store.toggle('root')
     expect(store.isExpanded('root')).toBe(true)
     expect(store.isManuallyCollapsed('root')).toBe(false)
   })
@@ -205,7 +202,7 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
       childrenByParent: new Map(),
       parentOf: new Map([['w1', 'root']]),
     })
-    store.toggle('root') // 手动收起根
+    store.cycle('root') // 手动收起根
     // 选中 root 下的子会话 w1：root 是手动收起的，R2 不打开它。
     store.reconcile({
       selectedSessionId: 'w1',
@@ -213,6 +210,29 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
       parentOf: new Map([['w1', 'root']]),
     })
     expect(store.isExpanded('root')).toBe(false)
+  })
+
+  it('cycle 三态：collapsed → all → collapsed，手动标记随之清除/记录', () => {
+    const store = createTreeExpansionStore()
+    store.reconcile({
+      selectedSessionId: 'root',
+      childrenByParent: kids([['root', ['w1']]]),
+      parentOf: new Map([['w1', 'root']]),
+    })
+    // 初始：collapsed
+    expect(store.modeOf('root')).toBe('collapsed')
+    // cycle → all（清手动标记）
+    store.cycle('root')
+    expect(store.modeOf('root')).toBe('all')
+    expect(store.isManuallyCollapsed('root')).toBe(false)
+    // cycle → collapsed（记手动标记）
+    store.cycle('root')
+    expect(store.modeOf('root')).toBe('collapsed')
+    expect(store.isManuallyCollapsed('root')).toBe(true)
+    // 再 cycle → all（清手动标记）
+    store.cycle('root')
+    expect(store.modeOf('root')).toBe('all')
+    expect(store.isManuallyCollapsed('root')).toBe(false)
   })
 
   it('R1 手动收起标记在三态循环后清除（all → collapsed → all）', () => {
@@ -228,9 +248,9 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
       parentOf: new Map([['w1', 'root'], ['w2', 'root']]),
     })
     expect(store.isExpanded('root')).toBe(true)
-    store.toggle('root') // all → collapsed（手动）
+    store.cycle('root') // all → collapsed（手动）
     expect(store.isManuallyCollapsed('root')).toBe(true)
-    store.toggle('root') // collapsed → all（手动标记清掉）
+    store.cycle('root') // collapsed → all（手动标记清掉）
     expect(store.isExpanded('root')).toBe(true)
     expect(store.isManuallyCollapsed('root')).toBe(false)
     // 再来新成员：R1 直接进 active，不再被手动标记挡住。
@@ -251,7 +271,7 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
       parentOf: new Map([['w1', 'root'], ['w2', 'w1']]),
     })
     expect(store.isExpanded('root')).toBe(true)
-    store.toggle('root') // 手动收起 root
+    store.cycle('root') // 手动收起 root
     // 此时 w1 处于收起（非手动）。选中 w2：祖先链 root(手动收起) + w1(收起)。
     // 有一个收起的祖先是手动收起的 → 什么都不动：w1 也不能被打开。
     store.reconcile({
@@ -306,8 +326,8 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
       childrenByParent: new Map(),
       parentOf: new Map([['w1', 'root']]),
     })
-    store.toggle('root') // 展开
-    store.toggle('root') // 收起（手动收起，记 manualCollapse）
+    store.cycle('root') // 展开
+    store.cycle('root') // 收起（手动收起，记 manualCollapse）
     expect(store.isExpanded('root')).toBe(false)
     // 选中别的会话。
     store.reconcile({

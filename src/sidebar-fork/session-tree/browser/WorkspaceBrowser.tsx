@@ -461,8 +461,10 @@ function RouterChildBranch({
               t={t}
               hasChildren={hasChildren}
               expanded={expanded}
-              onToggleExpand={hasChildren ? () => { expansionStore.toggle(child.childSessionId) } : undefined}
-              hiddenInactiveCount={hasChildren ? (hiddenInactiveCount?.get(child.childSessionId) ?? 0) : undefined}
+              onCycleExpand={hasChildren ? () => { expansionStore.cycle(child.childSessionId) } : undefined}
+              hiddenInactiveCount={hasChildren && expansionStore.modeOf(child.childSessionId) === 'active'
+                ? (hiddenInactiveCount?.get(child.childSessionId) ?? 0)
+                : undefined}
             />
             {expanded && (
               <div role="group">
@@ -921,12 +923,11 @@ function SessionTree({
               home={home}
               useSessionAccess={useSessionAccess}
               t={t}
-              onToggleExpand={hasChildren ? () => { expansionStore.toggle(node.id) } : undefined}
               expanded={childExpanded}
               treeState={parentMode}
               treeChildren={rawChildren.length}
               treeActiveChildren={activeChildren}
-              onCycleExpand={() => { expansionStore.toggle(node.id) }}
+              onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
               visibleChildren={childEntries.length}
             />
             {childExpanded && (
@@ -1194,12 +1195,11 @@ function FlatList({
               }}
               home={home}
               t={t}
-              onToggleExpand={hasChildren ? () => { expansionStore.toggle(node.id) } : undefined}
               expanded={childExpanded}
               treeState={expansionStore.modeOf(node.id)}
               treeChildren={rawChildren.length}
               treeActiveChildren={0}
-              onCycleExpand={() => { expansionStore.toggle(node.id) }}
+              onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
               visibleChildren={childEntries.length}
             />
             {childExpanded && (

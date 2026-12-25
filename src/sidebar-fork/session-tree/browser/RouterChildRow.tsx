@@ -86,7 +86,7 @@ export function RouterChildRow({
   t,
   hasChildren = false,
   expanded = false,
-  onToggleExpand,
+  onCycleExpand,
   hiddenInactiveCount,
 }: {
   child: RouterChildRowData
@@ -104,8 +104,8 @@ export function RouterChildRow({
   hasChildren?: boolean | undefined
   /** Whether this child's own children are currently shown. */
   expanded?: boolean | undefined
-  /** Toggle this child's children; omitted for leaf rows. */
-  onToggleExpand?: (() => void) | undefined
+  /** Cycle this child's own mode; omitted for leaf rows. */
+  onCycleExpand?: (() => void) | undefined
   /**
    * In `active` mode: how many of this child's direct children are hidden as
    * inactive. Rendered as a "+N" affordance beside the expand marker (§4.6
@@ -118,7 +118,7 @@ export function RouterChildRow({
   const showDot = dotState !== 'idle'
   return (
     <div
-      className={clsx(css.sessionRow, selected && css.selected)}
+      className={clsx(css.sessionRow, css.routerChildRow, selected && css.selected)}
       data-row-key={`router-child:${child.childSessionId}`}
       data-depth={depth}
       data-active={isChildActive(child, now) || undefined}
@@ -126,7 +126,6 @@ export function RouterChildRow({
       aria-selected={selected}
       aria-expanded={hasChildren ? expanded : undefined}
       style={{
-        '--dsh-workspace-indent': `${depth * 12}px`,
         '--dsh-router-child-depth': `${depth}`,
       } as React.CSSProperties}
       onClick={() => { onOpen(child.childSessionId) }}
@@ -141,7 +140,7 @@ export function RouterChildRow({
             data-tree-toggle
             data-child-toggle
             aria-expanded={expanded}
-            onClick={(e) => { e.stopPropagation(); onToggleExpand?.() }}
+            onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
           >
             <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l5 4-5 4z" fill="currentColor" /></svg>
           </button>
