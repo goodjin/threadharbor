@@ -87,14 +87,14 @@ export function createTreeExpansionStore() {
     notify()
   }
   /**
-   * The user's expand button (design §4.6 v5). Two moves: `collapsed` →
-   * `all` (show every child, clearing any manual-collapse marker), anything
-   * expanded (`active` or `all`) → `collapsed` (recording the marker). Both
-   * the parent row button and the child row button call this — no other
-   * entry mutates the mode by hand.
+   * The user's expand button (design §4.6 v5). `collapsed` → `all` and
+   * `active` → `all` (show every child, clearing any manual-collapse
+   * marker); `all` → `collapsed` (recording the marker). Both the parent row
+   * button and the child row button call this — no other entry mutates the
+   * mode by hand.
    */
   const cycle = (id: string): void => {
-    applyMode(id, modeOf(id) === 'collapsed' ? 'all' : 'collapsed')
+    applyMode(id, modeOf(id) === 'all' ? 'collapsed' : 'all')
   }
 
   /**

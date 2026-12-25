@@ -312,7 +312,7 @@ buildRouterChildTree(rows, childrenOf, maxDepth = 8)
 ```ts
 createTreeExpansionStore(): {
   isExpanded(id): boolean
-  cycle(id): void           // 用户按按钮：collapsed → all → collapsed（统一入口，父行/子行共用）
+  cycle(id): void           // 用户按按钮：collapsed → all、active → all、all → collapsed（统一入口，父行/子行共用）
   modeOf(id): ExpansionMode
   isManuallyCollapsed(id): boolean
   childActiveAt(child, now): boolean

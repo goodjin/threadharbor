@@ -153,8 +153,9 @@ describe('createTreeExpansionStore — R1 选中会话自动展开', () => {
       parentOf: new Map([['w1', 'root'], ['w1b', 'root']]),
     })
     expect(store.isExpanded('root')).toBe(true)
-    // 用户手动收起（all → collapsed，记 manualCollapse）。
-    store.cycle('root') // 收起
+    // 用户手动收起（active → all → collapsed，记 manualCollapse）。
+    store.cycle('root') // active → all
+    store.cycle('root') // all → collapsed
     expect(store.isExpanded('root')).toBe(false)
     expect(store.isManuallyCollapsed('root')).toBe(true)
     // 之后又来一个新成员 → 自动展开（active）并清掉手动标记。
@@ -235,6 +236,29 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
     expect(store.isManuallyCollapsed('root')).toBe(false)
   })
 
+  it('active 下按展开按钮进 all（显示全部），再按回 collapsed', () => {
+    const store = createTreeExpansionStore()
+    store.reconcile({
+      selectedSessionId: 'root',
+      childrenByParent: kids([['root', ['w1']]]),
+      parentOf: new Map([['w1', 'root']]),
+    })
+    store.reconcile({
+      selectedSessionId: 'root',
+      childrenByParent: kids([['root', ['w1', 'w2']]]),
+      parentOf: new Map([['w1', 'root'], ['w2', 'root']]),
+    })
+    // R1 进入 active（自动展开，只显示活跃子会话）
+    expect(store.modeOf('root')).toBe('active')
+    // active 下按按钮 → all（显示全部，含不活跃的）
+    store.cycle('root')
+    expect(store.modeOf('root')).toBe('all')
+    // all 下再按 → collapsed（记手动收起）
+    store.cycle('root')
+    expect(store.modeOf('root')).toBe('collapsed')
+    expect(store.isManuallyCollapsed('root')).toBe(true)
+  })
+
   it('R1 手动收起标记在三态循环后清除（all → collapsed → all）', () => {
     const store = createTreeExpansionStore()
     store.reconcile({
@@ -248,6 +272,7 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
       parentOf: new Map([['w1', 'root'], ['w2', 'root']]),
     })
     expect(store.isExpanded('root')).toBe(true)
+    store.cycle('root') // active → all
     store.cycle('root') // all → collapsed（手动）
     expect(store.isManuallyCollapsed('root')).toBe(true)
     store.cycle('root') // collapsed → all（手动标记清掉）
@@ -271,6 +296,7 @@ describe('createTreeExpansionStore — R2 选中变化打开祖先链', () => {
       parentOf: new Map([['w1', 'root'], ['w2', 'w1']]),
     })
     expect(store.isExpanded('root')).toBe(true)
+    store.cycle('root') // active → all
     store.cycle('root') // 手动收起 root
     // 此时 w1 处于收起（非手动）。选中 w2：祖先链 root(手动收起) + w1(收起)。
     // 有一个收起的祖先是手动收起的 → 什么都不动：w1 也不能被打开。
