@@ -313,7 +313,7 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     await act(async () => { mounted.root.unmount() })
   })
 
-  it('树形连接线（§4.7 v6）：中间子行不带 data-tree-last，末位子行带（├ / └），孙辈同样接线', async () => {
+  it('树形连接线（§4.7 v7）：中间子行不带 data-tree-last，末位子行带（├ / └），孙辈同样接线', async () => {
     const rows: SessionTreeSourceRow[] = [
       // Sibling order is createdAt ascending (router-children derivation), so
       // these timestamps make child-1 / child-2 the middle children and
@@ -356,12 +356,32 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     await act(async () => { mounted.root.unmount() })
   })
 
-  it('数据源缺席：整树平铺（父行无展开标记、无子行）', async () => {    const mounted = await mountBrowser({ withSource: false })
+  it('数据源缺席：整树平铺（父行无展开标记、无子行）', async () => {
+    const mounted = await mountBrowser({ withSource: false })
     const parentRow = row(mounted.container, 'session:parent')
     expect(parentRow).not.toBeNull()
     expect(row(mounted.container, 'session:solo')).not.toBeNull()
     expect(parentRow!.querySelector('button[data-tree-toggle]')).toBeNull()
     expect(mounted.container.querySelector('[data-row-key^="router-child:"]')).toBeNull()
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('v7：父行与子行的运行状态点带放大尺寸（16px），普通会话行保持默认', async () => {
+    const mounted = await mountBrowser()
+    const parentRow = row(mounted.container, 'session:parent')!
+    // parent row's own running state is the official subagent projection
+    // (ongoing, 2 subagents) → enlarged dot.
+    expect(parentRow.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBe('16')
+    // Expand the parent so child rows render.
+    const badge = parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
+    await act(async () => { badge.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await act(async () => { await Promise.resolve() })
+    const child1 = row(mounted.container, 'router-child:child-1')!
+    expect(child1.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBe('16')
+    // A plain (childless) session row keeps the default dot size.
+    const solo = row(mounted.container, 'session:solo')!
+    const soloDot = solo.querySelector('[data-state-dot]')
+    if (soloDot !== null) expect(soloDot.getAttribute('data-state-dot-size')).toBeNull()
     await act(async () => { mounted.root.unmount() })
   })
 

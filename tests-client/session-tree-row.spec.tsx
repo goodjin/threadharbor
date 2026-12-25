@@ -14,6 +14,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
@@ -141,6 +142,46 @@ describe('父行展开标记（§4.7 / §8）', () => {
     const leading = container.querySelector('[data-leading-entry]')!
     expect(toggle.parentElement).not.toBe(leading.parentElement)
     await act(async () => { root.unmount() })
+  })
+
+  it('v7：父行运行状态点放大（16px 持续旋转 loader / 11px 实心点），普通行保持默认 14/10', async () => {
+    // A parent row (children) enlarges the dot whatever its own state, so the
+    // running animation beside the arrow has room.
+    const parentRunning = await mount({ node: node({ running: true }), treeChildren: 2, treeState: 'all', expanded: true })
+    expect(parentRunning.container.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBe('16')
+    await act(async () => { parentRunning.root.unmount() })
+
+    // failed shows a dot only alongside completed (the unread/error pair).
+    const parentFailed = await mount({ node: node({ failed: true, completed: true }), treeChildren: 2 })
+    expect(parentFailed.container.querySelector('[data-state-dot="error"]')?.getAttribute('data-state-dot-size')).toBe('16')
+    await act(async () => { parentFailed.root.unmount() })
+
+    const parentDone = await mount({ node: node({ completed: true }), treeChildren: 2 })
+    expect(parentDone.container.querySelector('[data-state-dot="done"]')?.getAttribute('data-state-dot-size')).toBe('16')
+    await act(async () => { parentDone.root.unmount() })
+
+    // A plain (childless) row keeps the default dot size.
+    const plain = await mount({ node: node({ running: true, runningSubagentCount: 0 }), treeChildren: 0 })
+    expect(plain.container.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBeNull()
+    await act(async () => { plain.root.unmount() })
+  })
+
+  it('v7：箭头与状态点之间有间距（toggle cell 不再负 margin 贴住行首槽）', async () => {
+    const css = readFileSync(
+      new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
+      'utf8',
+    )
+    // The toggle cell keeps a positive gap from the status slot.
+    expect(css).toContain('margin-inline-start: 6px')
+    // No negative margin pulling the arrow toward the status dot.
+    expect(css).not.toContain('margin-inline-start: calc(-1')
+    // Only rows that actually carry the arrow cell tighten the title gap;
+    // plain rows keep the original 6px label gap.
+    expect(css).toContain('.sessionRow:has(.treeToggleCell) .title')
+    expect(css).toContain('.sessionRow .title')
+    // The arrow glyph is bigger than the old 14px.
+    expect(css).toContain('width: 16px')
+    expect(css).toContain('height: 16px')
   })
 
   it('折叠态：徽标可点（快捷方式），active 态：徽标是纯文本 +N 提示在箭头旁', async () => {

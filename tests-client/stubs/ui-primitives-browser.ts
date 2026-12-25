@@ -36,9 +36,13 @@ export function Tooltip({ children }: NothingProps & { children?: ReactNS.ReactN
   return React.createElement(React.Fragment, null, children as ReactNS.ReactNode)
 }
 
-/** State dot: carries the state so tests can assert running vs idle. */
-export function StateDot({ state }: { state?: string } & NothingProps) {
-  return React.createElement('span', { 'data-state-dot': state ?? 'idle' })
+/** State dot: carries the state and size so tests can assert running vs idle
+ *  and the enlarged parent-row dot (§4.7 v7). */
+export function StateDot({ state, size }: { state?: string; size?: number } & NothingProps) {
+  return React.createElement('span', {
+    'data-state-dot': state ?? 'idle',
+    ...(size === undefined ? {} : { 'data-state-dot-size': String(size) }),
+  })
 }
 
 /** Same selector the official primitives export (dialog + menu popups). */

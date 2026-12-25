@@ -21,7 +21,19 @@ export const Button = nothing
 export const Modal = nothing
 export const Menu = nothing
 export const Tooltip = nothing
-export const StateDot = nothing
+
+/**
+ * Stand-in for `StateDot`: renders a span carrying the state and the size
+ * the row asked for, so parent-row specs can assert the enlarged dot (§4.7
+ * v7) and child-row specs the same. Test-only — build and runtime resolve the
+ * real primitives.
+ */
+export function StateDot({ state, size }: { state: string; size?: number } & Record<string, unknown>) {
+  return React.createElement('span', {
+    'data-state-dot': state,
+    ...(size === undefined ? {} : { 'data-state-dot-size': String(size) }),
+  })
+}
 /** Same selector the official primitives export (dialog + menu popups). */
 export const modalSelector = '[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]'
 

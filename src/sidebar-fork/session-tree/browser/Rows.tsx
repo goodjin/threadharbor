@@ -41,6 +41,13 @@ const DRAG_PREVIEW_PROPERTIES = [
   '--dsh-sidebar-paint-inset',
 ] as const
 
+/**
+ * Enlarged status-dot size on parent rows that own Router subagents (design
+ * §4.7 v7): 16px for the ongoing spinner, 11px for solid states. Child rows
+ * use the same values.
+ */
+const TREE_STATUS_DOT_SIZE = 16
+
 /** Drag data type carrying a dragged Session row's id. */
 const SESSION_DRAG_TYPE: SessionDragType = 'application/x-dsh-session'
 
@@ -365,11 +372,16 @@ function sessionStatuses(
   return [{ state: 'idle', label: t('status.idle') }]
 }
 
-/** Primary status dot plus every status's screen-reader label, shared by the search and session rows. */
-function SessionStatusDots({ statuses }: { statuses: readonly [SessionStatus, ...SessionStatus[]] }) {
+/**
+ * Primary status dot plus every status's screen-reader label, shared by the
+ * search and session rows. Parent tree rows and child rows ask for a larger
+ * dot (16px ongoing spinner / 11px solid) so the running animation has room
+ * and reads clearly beside the expand arrow (design §4.7 v7).
+ */
+function SessionStatusDots({ statuses, size }: { statuses: readonly [SessionStatus, ...SessionStatus[]]; size?: number | undefined }) {
   return (
     <>
-      <StateDot state={statuses[0].state} />
+      <StateDot state={statuses[0].state} size={size} />
       {statuses.map(status => (
         <span className={css.visuallyHidden} key={status.label}>{status.label}</span>
       ))}
@@ -582,6 +594,10 @@ export function SessionNodeItem({
   const statuses = sessionStatuses(node, t)
   const primaryStatus = statuses[0]
   const showStatus = primaryStatus.state !== 'idle'
+  // Parent rows that own Router subagents enlarge their status dot (16px
+  // ongoing / 11px solid) so the running animation has room and stays clear
+  // of the expand arrow (design §4.7 v7).
+  const statusDotSize = treeChildren > 0 ? TREE_STATUS_DOT_SIZE : undefined
   // Archived rows hold their in-place grayed slot, so manual reorder cannot
   // move them. Pinned rows drag within the pinned block: the browser gates
   // their drop targets to fellow pinned rows.
@@ -681,14 +697,15 @@ export function SessionNodeItem({
           and third-party row-leading entries render unchanged on parent rows. */}
       <span className={css.slot}>
         {!row.archived && !row.blank && (showStatus
-          ? <SessionStatusDots statuses={statuses} />
+          ? <SessionStatusDots statuses={statuses} size={statusDotSize} />
           : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
       </span>
       {/* Parent-row expand button (§4.6 v5): cycle is collapsed → all →
           collapsed, so the marker renders whenever the row has children —
           included the collapsed state — and the official leading slot /
           status dots and third-party row-leading entries keep their own cell
-          beside it. */}
+          beside it. The cell sits a clear gap away from the status dot, and
+          the chevron's hover fill (§4.7 v7) stays inside the row. */}
       {treeChildren > 0 && (
         <span className={css.treeToggleCell} data-tree-state={treeState}>
           <button

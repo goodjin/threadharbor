@@ -135,7 +135,13 @@ describe('子行渲染（设计 §4.7）', () => {
     const running = await mount({
       childSessionId: 'child-1', title: '实现登录页', workLabel: '进行中', running: true, createdAt: 1,
     })
-    expect(row(running.container).textContent).toContain('进行中')
+    const el = row(running.container)
+    expect(el.textContent).toContain('进行中')
+    // v7: the running dot is enlarged (16px ongoing spinner) to match the
+    // parent rows.
+    const dot = el.querySelector('[data-state-dot="ongoing"]')
+    expect(dot).not.toBeNull()
+    expect(dot!.getAttribute('data-state-dot-size')).toBe('16')
     await act(async () => { running.root.unmount() })
 
     const idle = await mount({
@@ -143,6 +149,7 @@ describe('子行渲染（设计 §4.7）', () => {
     })
     // 空闲无工作状态标签，回退到相对时间（createdAt 很旧 → 年桶）。
     expect(row(idle.container).textContent).not.toContain('进行中')
+    expect(row(idle.container).querySelector('[data-state-dot]')).toBeNull()
     await act(async () => { idle.root.unmount() })
   })
 
@@ -239,7 +246,7 @@ describe('子行渲染（设计 §4.7）', () => {
   })
 })
 
-describe('Rows.module.css — 子行引导线与缩进（§4.6 style 2）', () => {
+describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
   // Resolved against the repo root (process.cwd() under vitest) with a
   // file:// URL so readFileSync accepts it under jsdom, where
   // import.meta.url is not a file: URL.
@@ -254,11 +261,12 @@ describe('Rows.module.css — 子行引导线与缩进（§4.6 style 2）', () =
     // 引导线伪元素按 --dsh-router-child-depth 铺满整列，depth 1 也有一条线
     expect(css).toMatch(/\.routerChildRow::before\s*\{/)
     expect(css).toMatch(/--dsh-router-child-depth/)
-    expect(css).toMatch(/--dsw-alias-border-l4/)
+    // v7：引导线换用更深一档的 border token（用户要求「稍微深一点颜色」）。
+    expect(css).toMatch(/--dsw-alias-border-l3/)
   })
 
   it('树形连接线：肘线伪元素、主干列变量、末位子行收住主干（├/└）', () => {
-    // The elbow layer: ::after traces trunk + arm on every child row.
+    // The elbow layer: ::after draws one rounded-corner elbow per child row.
     expect(css).toMatch(/\.routerChildRow::after\s*\{/)
     // The trunk column is computed from the sidebar variables (the parent's
     // arrow column), not hard-coded pixels.
@@ -275,5 +283,32 @@ describe('Rows.module.css — 子行引导线与缩进（§4.6 style 2）', () =
 
   it('不再用 [class*=\'routerChild\'] 子串匹配（哈希后会失效）', () => {
     expect(css).not.toMatch(/\[class\*=['"]routerChild['"]\]/)
+  })
+
+  it('v7：主干是干净的 2px 竖线（repeating-linear-gradient，非对角渐变楔）', () => {
+    // The old diagonal wedge is gone; the trunk is a repeating gradient
+    // whose stripe is 2px and whose period is one indent step.
+    expect(css).not.toMatch(/to bottom right/)
+    expect(css).toContain('repeating-linear-gradient')
+    expect(css).toContain('var(--dsw-alias-border-l3) 2px')
+    // The trunk bleeds past the row edges so it stays continuous across the
+    // row gap introduced by the frame.
+    expect(css).toContain('inset-block: -2px')
+  })
+
+  it('v7：肘线是圆角 └（--dsh-router-elbow-radius 硬停带），不是斜楔', () => {
+    expect(css).toContain('--dsh-router-elbow-radius')
+    expect(css).toContain('var(--dsw-alias-border-l3) calc(100% - var(--dsh-router-elbow-radius))')
+  })
+
+  it('v7：每行一个框 + 行间距（inset 1px 边框 + margin-block）', () => {
+    expect(css).toContain('margin-block: 2px')
+    expect(css).toContain('inset 0 0 0 1px')
+    expect(css).toContain('border-radius: var(--dsw-radius-md)')
+    expect(css).toContain('overflow: hidden')
+    // The selected frame steps up one border token; the drag preview opts out.
+    expect(css).toContain('.sessionRow.selected,')
+    expect(css).toContain('.routerChildRow.selected')
+    expect(css).toContain('.dragPreview')
   })
 })

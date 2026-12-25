@@ -53,6 +53,12 @@ export interface RouterChildRowData {
 type ChildDotState = StateDotState
 
 /**
+ * Enlarged status-dot size on child rows (design §4.7 v7): 16px for the
+ * ongoing spinner, 11px for solid states — same as parent rows.
+ */
+const CHILD_STATUS_DOT_SIZE = 16
+
+/**
  * Inactive hiding (design §4.6 v5): a Router child is "inactive" when it is
  * not running and its last activity is at least this far in the past. In
  * `active` mode only active children render; in `all` mode everything does.
@@ -73,6 +79,11 @@ export function isChildActive(
 function childDotState(child: RouterChildRowData): ChildDotState {
   if (child.running) return 'ongoing'
   return 'idle'
+}
+
+/** Resolve the enlarged dot size shown before the child title (design §4.7 v7). */
+function childDotSize(): number {
+  return CHILD_STATUS_DOT_SIZE
 }
 
 /** Localized compact relative time ("刚刚"/"5分钟" in zh, "now"/"5min" in en). */
@@ -131,6 +142,7 @@ export function RouterChildRow({
   const selected = child.childSessionId === currentId
   const dotState = childDotState(child)
   const showDot = dotState !== 'idle'
+  const dotSize = childDotSize()
   return (
     <div
       className={clsx(css.sessionRow, css.routerChildRow, selected && css.selected)}
@@ -149,7 +161,7 @@ export function RouterChildRow({
       onClick={() => { onOpen(child.childSessionId) }}
     >
       <span className={css.slot}>
-        {showDot && <StateDot state={dotState} />}
+        {showDot && <StateDot state={dotState} size={dotSize} />}
         {hasChildren && (
           <button
             type="button"
