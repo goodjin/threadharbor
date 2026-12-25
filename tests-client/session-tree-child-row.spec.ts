@@ -255,57 +255,37 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     'utf8',
   )
 
-  it('引导线规则类存在且按深度画线（depth 1 也画）', () => {
-    // 专用规则类（不是 [class*=…] 子串匹配，CSS modules 哈希后照样命中）
+  it('引导线规则类存在且按深度画线（专用规则类，不用 [class*] 子串）', () => {
     expect(css).toMatch(/\.routerChildRow\s*\{[\s\S]*?--dsh-workspace-indent[\s\S]*?\}/)
-    // 引导线伪元素按 --dsh-router-child-depth 铺满整列，depth 1 也有一条线
+    expect(css).not.toMatch(/\[class\*=['"]routerChild[^'"]*['"]\]/)
     expect(css).toMatch(/\.routerChildRow::before\s*\{/)
     expect(css).toMatch(/--dsh-router-child-depth/)
-    // v7：引导线换用更深一档的 border token（用户要求「稍微深一点颜色」）。
-    expect(css).toMatch(/--dsw-alias-border-l3/)
   })
 
-  it('树形连接线：肘线伪元素、主干列变量、末位子行收住主干（├/└）', () => {
-    // The elbow layer: ::after draws one rounded-corner elbow per child row.
-    expect(css).toMatch(/\.routerChildRow::after\s*\{/)
-    // The trunk column is computed from the sidebar variables (the parent's
-    // arrow column), not hard-coded pixels.
-    expect(css).toMatch(/--dsh-router-trunk-x/)
-    expect(css).toMatch(/--dsh-sidebar-row-padding/)
-    // Middle siblings let the trunk run through; the last sibling (rendered
-    // with data-tree-last) stops it at the elbow.
-    expect(css).toMatch(/\.routerChildRow\[data-tree-last='true'\]::after\s*\{/)
-    // Connectors never intercept clicks or tint row backgrounds.
+  it('树形连接线：主干 + 肘臂 + 末位停止（├ / └）', () => {
+    // Ancestor trunks: repeating gradient, 2px stripe of the deeper border
+    // token, period one indent step, bleeding across the row gap.
+    expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?repeating-linear-gradient[\s\S]*?var\(--dsw-alias-border-l3\) 2px/)
+    expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?inset-block:\s*-2px/)
+    // Own trunk: a plain 2px vertical rule in the parent's arrow column.
+    expect(css).toMatch(/\.routerChildRow::after\s*\{[\s\S]*?width:\s*2px[\s\S]*?background:\s*var\(--dsw-alias-border-l3\)/)
     expect(css).toMatch(/\.routerChildRow::after\s*\{[\s\S]*?pointer-events:\s*none/)
-    // Depth 1 has no ancestor trunks (its own elbow only).
-    expect(css).toMatch(/\.routerChildRow\[data-depth='1'\]::before\s*\{[\s\S]*?background-image:\s*none/)
-  })
-
-  it('不再用 [class*=\'routerChild\'] 子串匹配（哈希后会失效）', () => {
-    expect(css).not.toMatch(/\[class\*=['"]routerChild['"]\]/)
-  })
-
-  it('v7：主干是干净的 2px 竖线（repeating-linear-gradient，非对角渐变楔）', () => {
-    // The old diagonal wedge is gone; the trunk is a repeating gradient
-    // whose stripe is 2px and whose period is one indent step.
+    // Last sibling stops the trunk at the elbow (└ instead of ├).
+    expect(css).toMatch(/\.routerChildRow\[data-tree-last='true'\]::after\s*\{[\s\S]*?bottom:\s*auto/)
+    // Elbow arm: the row paints a 2px horizontal rule from the trunk column
+    // into the row content, using the same deeper border token.
+    expect(css).toContain('--dsh-router-arm-len')
+    expect(css).toContain('background-size: var(--dsh-router-arm-len) 2px')
+    expect(css).toContain('background-position: var(--dsh-router-trunk-x) calc(var(--dsh-router-elbow-y) - 1px)')
+    // The old diagonal wedge and the hard-stop rounded-corner gradient are gone.
     expect(css).not.toMatch(/to bottom right/)
-    expect(css).toContain('repeating-linear-gradient')
-    expect(css).toContain('var(--dsw-alias-border-l3) 2px')
-    // The trunk bleeds past the row edges so it stays continuous across the
-    // row gap introduced by the frame.
-    expect(css).toContain('inset-block: -2px')
-  })
-
-  it('v7：肘线是圆角 └（--dsh-router-elbow-radius 硬停带），不是斜楔', () => {
-    expect(css).toContain('--dsh-router-elbow-radius')
-    expect(css).toContain('var(--dsw-alias-border-l3) calc(100% - var(--dsh-router-elbow-radius))')
+    expect(css).not.toContain('--dsh-router-elbow-radius')
   })
 
   it('v7：每行一个框 + 行间距（inset 1px 边框 + margin-block）', () => {
     expect(css).toContain('margin-block: 2px')
     expect(css).toContain('inset 0 0 0 1px')
     expect(css).toContain('border-radius: var(--dsw-radius-md)')
-    expect(css).toContain('overflow: hidden')
     // The selected frame steps up one border token; the drag preview opts out.
     expect(css).toContain('.sessionRow.selected,')
     expect(css).toContain('.routerChildRow.selected')

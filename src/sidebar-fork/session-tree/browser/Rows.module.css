@@ -582,41 +582,42 @@
 
 /* Child-row tree connectors (design §4.7 v7): the row keeps its per-level
    indent (`--dsh-workspace-indent` steps in by `--dsh-sidebar-row-padding`
-   per depth) and paints the connector on two pseudo-element layers, both
-   behind the row content:
+   per depth) and draws the connector from three plain rules, all behind the
+   row content (`pointer-events: none`, z-index 0):
 
-   • `::before` — ancestor trunks (levels deeper than this row). One 2px
-     clean vertical rule per ancestor level k, painted as a
-     repeating-linear-gradient whose period is one indent step; column k's
-     line sits at inline-start = (k + 0.5) · row-padding − 6px, so the column
-     aligns with that ancestor's arrow cell. The stripe bleeds 2px past each
-     block edge (`inset-block: -2px`) so trunks stay continuous across the
-     row gap introduced by the frame. Depth 1 has no ancestors, so it paints
-     nothing.
-   • `::after` — this row's own elbow, painted as one rounded corner (like
-     the box-drawing └ character): a vertical leg from the row's top edge
-     down to the elbow point (`--dsh-router-trunk-x`, the parent's arrow
-     column), a `--dsh-router-elbow-radius` turn, then the horizontal arm
-     into the row's content start. Middle siblings (no `data-tree-last`) keep
-     the leg running to the bottom edge (├); the last sibling stops it at the
-     elbow (└) via `background-size` and `data-tree-last`.
+   • `::before` — ancestor trunks (one line per ancestor column k = 0 … depth-2),
+     painted as a repeating-linear-gradient whose period is one indent step;
+     column k's line sits at inline-start = (k + 0.5) · row-padding − 6px,
+     aligned with that ancestor's arrow column, and bleeds 2px past the row
+     edges (`inset-block: -2px`) so the line stays continuous across the row
+     gap introduced by the frame. Depth 1 has no ancestor columns (width 0).
+   • `::after` — this row's own trunk: a plain 2px vertical rule in the
+     parent's arrow column (`--dsh-router-trunk-x`), from the top edge (bled
+     2px) to the bottom edge (bled 2px) — the middle-sibling ├. The last
+     sibling at a level (`data-tree-last`) stops the trunk at the elbow (└).
+   • the row's own background-image — the elbow's horizontal arm: a 2px rule
+     at the elbow line (`--dsh-router-elbow-y`), from the trunk column into
+     the row's content start (`--dsh-router-arm-len`), so trunk + arm read as
+     ├ / └ without any diagonal gradient wedge.
 
-   Colors use the deeper `--dsw-alias-border-l3` token so both themes adapt.
-   Both layers are background-only with `pointer-events: none`, so hover and
-   selection fills never tint or cover them. No layout change: no height,
-   indent or click target is touched. */
+   The colour is the deeper `--dsw-alias-border-l3` token so both themes adapt.
+   No layout change: no height, indent or click target is touched. */
 .routerChildRow {
   --dsh-workspace-indent: calc(var(--dsh-sidebar-row-padding) * var(--dsh-router-child-depth, 1));
-  /* Parent's arrow column: depth minus one own levels from the row's
-     padding-inline-start edge. */
-  --dsh-router-trunk-x: calc(var(--dsh-sidebar-row-padding) * (var(--dsh-router-child-depth, 1) - 1) - 5px);
-  /* Elbow vertical center: inside the leading slot, whose height tracks the
-     row and whose content centers vertically. */
+  /* Parent's arrow column (the trunk column), measured from the padding box. */
+  --dsh-router-trunk-x: calc(var(--dsh-sidebar-row-padding) * (var(--dsh-router-child-depth, 1) - 1) - 6px);
+  /* Elbow vertical center: the row is 32px tall and rows center their content. */
   --dsh-router-elbow-y: 16px;
-  /* Elbow corner radius: the rounded turn from the vertical leg into the
-     horizontal arm (design §4.7 v7). */
-  --dsh-router-elbow-radius: 6px;
+  /* Arm length: from the trunk column to the row's content start (the leading
+     slot). It is the same at every depth because indent + trunk step together. */
+  --dsh-router-arm-len: calc(var(--dsh-sidebar-row-padding) * 2 - var(--dsh-sidebar-paint-inset) + 6px);
   position: relative;
+  /* Elbow's horizontal arm: a 2px rule at the elbow line from the trunk column
+     into the row content, so trunk + arm read as the box-drawing ├ / └. */
+  background-image: linear-gradient(var(--dsw-alias-border-l3), var(--dsw-alias-border-l3));
+  background-size: var(--dsh-router-arm-len) 2px;
+  background-position: var(--dsh-router-trunk-x) calc(var(--dsh-router-elbow-y) - 1px);
+  background-repeat: no-repeat;
 }
 
 @media (hover: hover) {
@@ -625,17 +626,18 @@
   }
 }
 
-/* One trunk rule per ancestor level (column k, k = 0 nearest ancestor … up to
-   7): a single 2px stripe is too thin for one gradient to carry more than
-   one rule, so the whole ancestor column block is painted as one
-   repeating-linear-gradient whose period is one indent step; column k's line
-   sits at inline-start = (k + 0.5) · row-padding − 6px. */
+/* Ancestor trunks: one 2px vertical rule per ancestor column (k = 0 … depth-2),
+   painted as a repeating gradient whose period is one indent step and whose
+   stripe sits at inline-start = (k + 0.5) · row-padding − 6px, aligned with
+   that ancestor's arrow column. The block bleeds 2px past the row edges so the
+   lines stay continuous across the row gap introduced by the frame. Depth 1 has
+   no ancestor columns: the block width is 0 and nothing paints. */
 .routerChildRow::before {
   content: '';
   position: absolute;
   inset-block: -2px;
   inset-inline-start: calc(var(--dsh-sidebar-row-padding) * 0.5 - 6px);
-  width: calc(var(--dsh-sidebar-row-padding) * var(--dsh-router-child-depth, 1));
+  width: calc(var(--dsh-sidebar-row-padding) * (var(--dsh-router-child-depth, 1) - 1));
   background-image: repeating-linear-gradient(
     to right,
     var(--dsw-alias-border-l3) 0,
@@ -647,53 +649,33 @@
   z-index: 0;
 }
 
-/* Own elbow: a single rounded-corner layer — the gradient's hard stops turn
-   the vertical leg into the horizontal arm with a `--dsh-router-elbow-radius`
-   radius, like the └ glyph. Middle siblings (data-tree-last absent) extend
-   the vertical leg past the elbow to the bottom edge (├); the last sibling's
-   trunk stops at the elbow (└). The color is the deeper border token, so
-   both themes adapt. */
+/* Own trunk: a plain 2px vertical rule in the parent's arrow column, from the
+   top of the row (bleeding 2px into the gap above) to the bottom edge (bleeding
+   2px into the gap below) — the middle-sibling ├. The last sibling at a level
+   stops the trunk at the elbow instead (└). */
 .routerChildRow::after {
   content: '';
   position: absolute;
-  top: 0;
-  bottom: 0;
   inset-inline-start: var(--dsh-router-trunk-x);
-  width: calc(100% - var(--dsh-router-trunk-x));
-  background-image: linear-gradient(
-    to bottom,
-    transparent 0,
-    transparent calc(100% - var(--dsh-router-elbow-radius)),
-    var(--dsw-alias-border-l3) calc(100% - var(--dsh-router-elbow-radius)),
-    var(--dsw-alias-border-l3) 100%
-  );
-  background-size: 100% var(--dsh-router-elbow-y);
-  background-position: 0 0;
-  background-repeat: no-repeat;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--dsw-alias-border-l3);
   pointer-events: none;
   z-index: 0;
 }
 
-/* Last sibling at a level: the trunk stops at the elbow (└ instead of ├). */
 .routerChildRow[data-tree-last='true']::after {
-  background-size: 100% var(--dsh-router-elbow-y);
+  bottom: auto;
+  height: calc(var(--dsh-router-elbow-y) + 2px);
 }
 
-/* Depth 1 has no ancestor trunks — only its own elbow. */
-.routerChildRow[data-depth='1']::before {
-  background-image: none;
-}
-
-/* ==========================================================================
-   Row frame (design §4.7 v7): every session row — top-level and child —
-   carries a visible 1px low-contrast frame and the rows keep a small gap so
-   the list reads as separate cards rather than one continuous stripe. The
-   frame rides on `box-shadow: inset` so it paints under the hover/selection
-   fill without a layout change; the fill stays translucent so the frame edge
-   remains visible on both themes. The gap is a row margin, so the virtual
-   list's measured heights pick it up and the insert-marker rules (positioned
-   against the row's -7px offsets) keep working. The drag-preview row opts
-   out: it keeps the flat official look while the drag is in flight. */
+/* Row frame and gap (design §4.7 v7): every session row — top-level and child —
+   carries a visible 1px low-contrast frame and the rows keep a small gap so the
+   list reads as separate items rather than one continuous stripe. The frame
+   rides on `box-shadow: inset` so it paints under the hover/selection fill
+   without a layout change and without needing overflow: hidden (connectors
+   bleed past the row edges into the gap). */
 .sessionRow,
 .routerChildRow {
   margin-block: 2px;
@@ -701,7 +683,6 @@
     inset 0 0 0 1px var(--dsw-alias-border-l4),
     inset 0 0 0 var(--dsh-sidebar-paint-inset) var(--dsw-alias-border-l4);
   border-radius: var(--dsw-radius-md);
-  overflow: hidden;
 }
 
 .sessionRow.selected,
@@ -720,9 +701,4 @@
 .routerChildRow > * {
   position: relative;
   z-index: 1;
-}
-
-/* Depth 1 has no ancestor trunks — only its own elbow. */
-.routerChildRow[data-depth='1']::before {
-  background-image: none;
 }
