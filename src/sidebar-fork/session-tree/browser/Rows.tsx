@@ -690,11 +690,7 @@ export function SessionNodeItem({
            replaces the old state dot + expand arrow: it renders before the
            title, and the official leading slot / third-party row-leading
            entries keep their own cell beside it. */}
-      <span className={css.slot}>
-        {!row.archived && !row.blank && (showStatus
-          ? <SessionStatusDots statuses={statuses} />
-          : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
-      </span>
+      {!row.archived && !row.blank && renderSlot('sidebar.session.row.leading', { sessionId: node.id })}
       {/* Parent-row role icon (§4.7 v9): the row's ONE glyph — the expand
           button when it owns Router children (the icon itself carries
           data-tree-toggle / data-tree-state / data-tree-open and cycles the

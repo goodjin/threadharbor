@@ -684,21 +684,24 @@ button.roleIcon {
 .routerChildRow {
   /* Two characters per depth level (≈28px at the 14px sidebar font). */
   --dsh-router-indent-step: 2em;
-  /* Depth-1 children hang directly under their parent: padding box only. */
+  /* The parent (depth−1) sits (depth−1) steps in; its content box starts
+     there and its icon centre is (row-padding − paint-inset + 6px cell
+     margin + half the 24px icon button = 27px) inside that content box. */
   --dsh-router-depth-offset: calc((var(--dsh-router-child-depth, 1) - 1) * var(--dsh-router-indent-step));
-  /* The parent's role-icon column, measured from this row's border box:
-     the parent's content starts at the depth offset, its icon centre is
-     16px (the icon cell's margin-start 6px + half the 20px glyph) inside
-     that content box. */
-  --dsh-router-trunk-x: calc(var(--dsh-router-depth-offset) + 16px);
+  --dsh-router-trunk-x: calc(
+    var(--dsh-router-depth-offset)
+    + var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset)
+    + 6px + 12px
+  );
   /* Elbow vertical centre: the row is 32px tall and rows centre their
      content. */
   --dsh-router-elbow-y: 16px;
-  /* Elbow arm length: from the trunk column to the row's own icon centre
-     (the same column formula one level down), so the arm always lands on
-     this row's icon. */
-  --dsh-router-arm-len: calc(100% + var(--dsh-sidebar-paint-inset));
-  --dsh-workspace-indent: var(--dsh-router-depth-offset);
+  /* Elbow arm length: from the parent's icon column (the trunk) to this
+     row's own icon centre — exactly one indent step (2em). */
+  --dsh-router-arm-len: var(--dsh-router-indent-step);
+  /* Each depth level indents two characters (2em) — depth 1 sits one step
+     in from the top-level parent row. */
+  --dsh-workspace-indent: calc(var(--dsh-router-indent-step) * var(--dsh-router-child-depth, 1));
   position: relative;
   /* Elbow's horizontal arm: a 2px rule at the elbow line from the trunk
      column to the row's own icon centre, so trunk + arm read as the box

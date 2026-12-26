@@ -280,9 +280,17 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     // Elbow arm: the row paints a 2px horizontal rule from the trunk column
     // into the row content, so trunk + arm read as ├ / └.
     expect(css).toContain('--dsh-router-arm-len')
-    // Indent: two characters per depth level (2em, ≈28px at 14px font).
+    // Indent: two characters per depth level (2em, ≈28px at 14px font), and
+    // every level (depth 1 included) sits one step in from its parent.
     expect(css).toContain('--dsh-router-indent-step: 2em')
     expect(css).toContain('--dsh-router-depth-offset')
+    expect(css).toContain('--dsh-workspace-indent: calc(var(--dsh-router-indent-step) * var(--dsh-router-child-depth, 1))')
+    // The arm spans exactly one indent step: from the parent icon column to
+    // this row's own icon centre.
+    expect(css).toContain('--dsh-router-arm-len: var(--dsh-router-indent-step)')
+    // The trunk column is derived from the same variables (padding − paint
+    // inset + the icon cell's margin and half the icon), never a bare pixel.
+    expect(css).toMatch(/--dsh-router-trunk-x:[\s\S]*?--dsh-sidebar-row-padding/)
     // The old diagonal wedge is gone.
     expect(css).not.toMatch(/to bottom right/)
   })

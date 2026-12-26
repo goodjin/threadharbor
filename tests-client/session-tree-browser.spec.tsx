@@ -288,8 +288,10 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     // No "+N inactive" hint anywhere in the tree (dropped with the v8 readout).
     expect(mounted.container.querySelector('[data-tree-more]')).toBeNull()
     expect(mounted.container.textContent).not.toContain('不活跃')
-    // Parent row's "n 个子智能体运行中" indicator is the official projection count.
-    expect(parentRow!.textContent).toContain(t('status.subagentsRunning.other', { n: 2 }))
+    // v9: the single role icon replaced the old status dot and its projection
+    // label on the row — exactly one icon per session, no status text remains.
+    expect(parentRow!.querySelectorAll('[data-role-icon]').length).toBe(1)
+    expect(parentRow!.textContent).not.toContain(t('status.subagentsRunning.other', { n: 2 }))
 
     // Expand via the count badge (shortcut) → the marker flips to expanded and
     // child rows render.
