@@ -129,10 +129,10 @@
   margin: 0 12px 0 var(--dsh-sidebar-label-gap);
 }
 
-/* Parent rows carry the expand-arrow cell right after the status slot, so the
-   title keeps only a ~2-4px gap to the arrow (design §4.7 v7). Rows without
-   the arrow keep the original 6px label gap. */
-.sessionRow:has(.treeToggleCell) .title {
+/* Parent rows carry the role-icon cell right after the status slot, so the
+   title keeps only a ~2-4px gap to the icon (design §4.7 v9). Rows without
+   the icon keep the original 12px label gap. */
+.sessionRow:has(.roleIconCell) .title {
   margin-left: 2px;
 }
 
@@ -505,6 +505,98 @@
   }
 }
 
+/* Dedicated cell for the row's role icon (design §4.7 v9): one ~20px glyph
+   that replaces both the state dot and the expand arrow. The cell keeps a
+   clear gap from the status slot and a small gap to the title. */
+.roleIconCell {
+  flex: none;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: 6px;
+  margin-inline-end: 2px;
+}
+
+/* The role icon itself (parent rows and child rows alike): ~20px glyph, label
+   grey that brightens on hover. When the row owns children the icon is a
+   button (the row's expand control); otherwise it is a decorative span. The
+   running state adds breathing + a rotating outer arc (see below). */
+.roleIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  color: var(--dsw-alias-label-caption);
+}
+
+button.roleIcon {
+  padding: 2px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  transition: background-color 120ms var(--ds-ease-in-out);
+}
+
+.roleIcon svg {
+  width: 20px;
+  height: 20px;
+}
+
+@media (hover: hover) {
+  button.roleIcon:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+    border-radius: var(--dsw-radius-xs);
+  }
+}
+
+/* Active (running) icon animation (design §4.7 v9): the glyph gently breathes
+   (scale + opacity, ~1.6s) while a thin arc circles just outside it (~1.4s
+   per turn). Both ride on pseudo-elements so the glyph's own hit area and
+   layout never change; `prefers-reduced-motion` stops both (static icon). */
+@keyframes roleIconBreathe {
+  0%, 100% { transform: scale(0.94); opacity: 0.72; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+
+@keyframes roleIconSpin {
+  to { transform: rotate(360deg); }
+}
+
+.roleIcon.iconRunning svg {
+  animation: roleIconBreathe 1.6s var(--ds-ease-in-out) infinite;
+}
+
+.roleIcon.iconRunning::after {
+  content: '';
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--dsw-alias-state-business-primary);
+  border-inline-end-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+  animation: roleIconSpin 1.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roleIcon.iconRunning svg {
+    animation: none;
+  }
+
+  .roleIcon.iconRunning::after {
+    animation: none;
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrow {
+    animation: none;
+    transition: none;
+  }
+}
+
 /* Dedicated cell for the Router-subagent expand chevron so the official
    leading slot and status dots keep their own cell on parent rows. The cell
    keeps a clear gap (6-8px) from the status dot — no negative margin — and
@@ -570,40 +662,47 @@
   background: var(--dsw-alias-state-business-primary);
 }
 
-/* Child-row tree connectors (design §4.7 v7): the row keeps its per-level
-   indent (`--dsh-workspace-indent` steps in by `--dsh-sidebar-row-padding`
-   per depth) and draws the connector from three plain rules, all behind the
-   row content (`pointer-events: none`, z-index 0):
+/* Child-row tree connectors (design §4.7 v10): the user asked for ONLY the
+   "parent → its direct children" connector — the old cross-level ancestor
+   trunks are gone. Each child row draws, behind the row fill
+   (`pointer-events: none`, z-index 0):
 
-   • `::before` — ancestor trunks (one line per ancestor column k = 0 … depth-2),
-     painted as a repeating-linear-gradient whose period is one indent step;
-     column k's line sits at inline-start = (k + 0.5) · row-padding − 6px,
-     aligned with that ancestor's arrow column, and bleeds 2px past the row
-     edges (`inset-block: -2px`) so the line stays continuous across the row
-     gap introduced by the frame. Depth 1 has no ancestor columns (width 0).
-   • `::after` — this row's own trunk: a plain 2px vertical rule in the
-     parent's arrow column (`--dsh-router-trunk-x`), from the top edge (bled
-     2px) to the bottom edge (bled 2px) — the middle-sibling ├. The last
-     sibling at a level (`data-tree-last`) stops the trunk at the elbow (└).
-   • the row's own background-image — the elbow's horizontal arm: a 2px rule
-     at the elbow line (`--dsh-router-elbow-y`), from the trunk column into
-     the row's content start (`--dsh-router-arm-len`), so trunk + arm read as
-     ├ / └ without any diagonal gradient wedge.
+   • `::before` — the 2px vertical line dropping from the parent's role-icon
+     column, aligned with the parent icon's centre (the parent's content box
+     starts at (depth−1) · 2em and its icon centre sits 16px inside that). It
+     bleeds 2px past the row edges (`inset-block: -2px`) so the line stays
+     continuous across the row gap; between two consecutive children the
+     lower child's top bleed overlaps the upper child's bottom bleed. The
+     last sibling's trunk stops at the elbow (└, below).
+   • the row's own background-image — the 2px horizontal elbow arm from the
+     trunk column into the row's role-icon cell.
 
-   The colour is the `--dsw-alias-label-caption` grey (darker than the old border-l4 line, same tone as the chevrons) so both themes adapt.
-   No layout change: no height, indent or click target is touched. */
+   Indentation (design §4.7 v10): each depth level steps in by 2em (two CJK
+   characters at the 14px sidebar font). Every connector dimension derives
+   from the same two variables — the indent step and the icon's centre
+   offset — so no pixel constants are duplicated. */
 .routerChildRow {
-  --dsh-workspace-indent: calc(var(--dsh-sidebar-row-padding) * var(--dsh-router-child-depth, 1));
-  /* Parent's arrow column (the trunk column), measured from the padding box. */
-  --dsh-router-trunk-x: calc(var(--dsh-sidebar-row-padding) * (var(--dsh-router-child-depth, 1) - 1) - 6px);
-  /* Elbow vertical center: the row is 32px tall and rows center their content. */
+  /* Two characters per depth level (≈28px at the 14px sidebar font). */
+  --dsh-router-indent-step: 2em;
+  /* Depth-1 children hang directly under their parent: padding box only. */
+  --dsh-router-depth-offset: calc((var(--dsh-router-child-depth, 1) - 1) * var(--dsh-router-indent-step));
+  /* The parent's role-icon column, measured from this row's border box:
+     the parent's content starts at the depth offset, its icon centre is
+     16px (the icon cell's margin-start 6px + half the 20px glyph) inside
+     that content box. */
+  --dsh-router-trunk-x: calc(var(--dsh-router-depth-offset) + 16px);
+  /* Elbow vertical centre: the row is 32px tall and rows centre their
+     content. */
   --dsh-router-elbow-y: 16px;
-  /* Arm length: from the trunk column to the row's content start (the leading
-     slot). It is the same at every depth because indent + trunk step together. */
-  --dsh-router-arm-len: calc(var(--dsh-sidebar-row-padding) * 2 - var(--dsh-sidebar-paint-inset) + 6px);
+  /* Elbow arm length: from the trunk column to the row's own icon centre
+     (the same column formula one level down), so the arm always lands on
+     this row's icon. */
+  --dsh-router-arm-len: calc(100% + var(--dsh-sidebar-paint-inset));
+  --dsh-workspace-indent: var(--dsh-router-depth-offset);
   position: relative;
-  /* Elbow's horizontal arm: a 2px rule at the elbow line from the trunk column
-     into the row content, so trunk + arm read as the box-drawing ├ / └. */
+  /* Elbow's horizontal arm: a 2px rule at the elbow line from the trunk
+     column to the row's own icon centre, so trunk + arm read as the box
+     drawing ├ / └. */
   background-image: linear-gradient(var(--dsw-alias-label-caption), var(--dsw-alias-label-caption));
   background-size: var(--dsh-router-arm-len) 2px;
   background-position: var(--dsh-router-trunk-x) calc(var(--dsh-router-elbow-y) - 1px);
@@ -616,34 +715,12 @@
   }
 }
 
-/* Ancestor trunks: one 2px vertical rule per ancestor column (k = 0 … depth-2),
-   painted as a repeating gradient whose period is one indent step and whose
-   stripe sits at inline-start = (k + 0.5) · row-padding − 6px, aligned with
-   that ancestor's arrow column. The block bleeds 2px past the row edges so the
-   lines stay continuous across the row gap introduced by the frame. Depth 1 has
-   no ancestor columns: the block width is 0 and nothing paints. */
+/* Trunk from the parent's icon column: a plain 2px vertical rule from the
+   top edge (bled 2px into the gap above so the line reaches the parent's
+   own icon/last line) down to the bottom edge (bled 2px so it meets the
+   next sibling's trunk start) — the middle-sibling ├. The last sibling at
+   a level (`data-tree-last`) stops the trunk at the elbow instead (└). */
 .routerChildRow::before {
-  content: '';
-  position: absolute;
-  inset-block: -2px;
-  inset-inline-start: calc(var(--dsh-sidebar-row-padding) * 0.5 - 6px);
-  width: calc(var(--dsh-sidebar-row-padding) * (var(--dsh-router-child-depth, 1) - 1));
-  background-image: repeating-linear-gradient(
-    to right,
-    var(--dsw-alias-label-caption) 0,
-    var(--dsw-alias-label-caption) 2px,
-    transparent 2px,
-    transparent var(--dsh-sidebar-row-padding)
-  );
-  pointer-events: none;
-  z-index: 0;
-}
-
-/* Own trunk: a plain 2px vertical rule in the parent's arrow column, from the
-   top of the row (bleeding 2px into the gap above) to the bottom edge (bleeding
-   2px into the gap below) — the middle-sibling ├. The last sibling at a level
-   stops the trunk at the elbow instead (└). */
-.routerChildRow::after {
   content: '';
   position: absolute;
   inset-inline-start: var(--dsh-router-trunk-x);
@@ -655,7 +732,7 @@
   z-index: 0;
 }
 
-.routerChildRow[data-tree-last='true']::after {
+.routerChildRow[data-tree-last='true']::before {
   bottom: auto;
   height: calc(var(--dsh-router-elbow-y) + 2px);
 }

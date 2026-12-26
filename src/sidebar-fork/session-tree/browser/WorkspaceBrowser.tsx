@@ -813,7 +813,6 @@ function SessionTree({
         key={group.key}
         style={{
           '--dsh-workspace-indent': `${depth * 12}px`,
-          '--dsh-workspace-group-depth': `${depth}`,
         } as CSSProperties}
         className={clsx(
           css.groupSection,

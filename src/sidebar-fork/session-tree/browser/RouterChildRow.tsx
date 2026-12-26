@@ -4,7 +4,7 @@
  *
  * Content (N4/N5): session title as the main title (when unavailable it
  * falls back to the role name, then the session id), the role name as a small
- * tag beside it, the work state label verbatim, and a running dot driven by
+ * tag beside it, the work state label verbatim, and a running state driven by
  * the session list's running state for the child (falling back to work state
  * "进行中" when the list cannot supply it — resolved by the caller). A click
  * anywhere on the row opens the child in the middle panel through the
@@ -12,19 +12,24 @@
  *
  * The row carries no drag wiring, no context menu, no hover card and no
  * row-end actions: a child session is a leaf display, not a reorderable
- * workspace member. Indentation comes from `--dsh-workspace-indent`, the same
- * CSS variable the workspace group rows use, so child rows line up beneath
- * their parent at every nesting depth. The row also draws its tree
- * connectors (§4.7 v6): the trunk line descending from the parent's arrow
- * column and the elbow reaching into this row's content start — a middle
- * sibling keeps the trunk running (├), the last one closes it (└), painted
- * behind the row fill so hover and selection tints stay unpolluted.
+ * workspace member. Indentation comes from `--dsh-router-indent-step` per
+ * depth (2em), the same variable family the parent row's role icon and the
+ * tree connectors use, so children line up beneath their parent at every
+ * nesting depth. The row draws its tree connector (§4.7 v10): a 2px vertical
+ * line from the parent's icon column down the row plus the elbow reaching
+ * into this row's content start — a middle sibling keeps the trunk running
+ * (├), the last one closes it (└, `data-tree-last`), painted behind the row
+ * fill so hover and selection tints stay unpolluted.
+ *
+ * The leading cell is ONE role icon (§4.7 v9): mapped from the role name via
+ * `resolveRoleIcon`; it is itself the expand button when the child owns
+ * children of its own (three-state cycle, same store as the parent), a plain
+ * decorative glyph otherwise. A running child animates the icon.
  */
 
 import clsx from 'clsx'
-import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { relativeTime } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { resolveRoleIcon } from './role-icons.ts'
 import css from './Rows.module.css'
 import type { RowTranslate } from './Rows.tsx'
 import type { TreeTranslate } from './tree-locale.ts'
@@ -32,7 +37,7 @@ import type { TreeTranslate } from './tree-locale.ts'
 /** One child row's display facts, derived by the tree integration layer. */
 export interface RouterChildRowData {
   childSessionId: string
-  /** Role name from the data-source row; renders as a small tag. */
+  /** Role name from the data-source row; maps to the row's role icon. */
   roleName?: string
   /** Coarse work label ("待处理" / "进行中" / "已完成" …). */
   workLabel?: string
@@ -49,15 +54,6 @@ export interface RouterChildRowData {
   lastActivity?: number
 }
 
-/** One running/idle state the dot can show, aligned with the row's copy. */
-type ChildDotState = StateDotState
-
-/**
- * Enlarged status-dot size on child rows (design §4.7 v7): 16px for the
- * ongoing spinner, 11px for solid states — same as parent rows.
- */
-const CHILD_STATUS_DOT_SIZE = 16
-
 /**
  * Inactive hiding (design §4.6 v5): a Router child is "inactive" when it is
  * not running and its last activity is at least this far in the past. In
@@ -73,17 +69,6 @@ export function isChildActive(
   if (child.running) return true
   const lastActivity = child.lastActivity ?? child.createdAt
   return now - lastActivity < INACTIVE_AFTER_MS
-}
-
-/** Resolve the dot state shown before the child title. */
-function childDotState(child: RouterChildRowData): ChildDotState {
-  if (child.running) return 'ongoing'
-  return 'idle'
-}
-
-/** Resolve the enlarged dot size shown before the child title (design §4.7 v7). */
-function childDotSize(): number {
-  return CHILD_STATUS_DOT_SIZE
 }
 
 /** Localized compact relative time ("刚刚"/"5分钟" in zh, "now"/"5min" in en). */
@@ -128,14 +113,13 @@ export function RouterChildRow({
    * Whether this child is the last sibling at its level. Drives the elbow
    * connector's shape: a middle child keeps its trunk line running through
    * (`├`), the last one stops the trunk at the elbow (`└`) — the tree
-   * connectors (§4.7 v6).
+   * connectors (§4.7 v10).
    */
   isLast?: boolean | undefined
 }) {
   const selected = child.childSessionId === currentId
-  const dotState = childDotState(child)
-  const showDot = dotState !== 'idle'
-  const dotSize = childDotSize()
+  const roleIcon = resolveRoleIcon(child.roleName)
+  const running = child.running
   return (
     <div
       className={clsx(css.sessionRow, css.routerChildRow, selected && css.selected)}
@@ -153,21 +137,31 @@ export function RouterChildRow({
       } as React.CSSProperties}
       onClick={() => { onOpen(child.childSessionId) }}
     >
-      <span className={css.slot}>
-        {showDot && <StateDot state={dotState} size={dotSize} />}
-        {hasChildren && (
-          <button
-            type="button"
-            className={clsx(css.treeChevron, css.chevron, expanded && css.arrowOpen)}
-            data-tree-open={expanded || undefined}
-            data-tree-toggle
-            data-child-toggle
-            aria-expanded={expanded}
-            onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
-          >
-            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2l5 4-5 4z" fill="currentColor" /></svg>
-          </button>
-        )}
+      <span className={css.roleIconCell}>
+        {hasChildren
+          ? (
+            <button
+              type="button"
+              className={clsx(css.roleIcon, css.chevron, running && css.iconRunning)}
+              data-tree-open={expanded || undefined}
+              data-tree-toggle
+              data-role-icon={roleIcon.id}
+              data-icon-running={running || undefined}
+              aria-expanded={expanded}
+              onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
+            >
+              {roleIcon.element()}
+            </button>
+          )
+          : (
+            <span
+              className={clsx(css.roleIcon, css.chevron, running && css.iconRunning)}
+              data-role-icon={roleIcon.id}
+              data-icon-running={running || undefined}
+            >
+              {roleIcon.element()}
+            </span>
+          )}
       </span>
       <span className={css.title}>{child.title || child.roleName || child.childSessionId}</span>
       {child.roleName !== undefined && (

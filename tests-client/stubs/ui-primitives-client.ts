@@ -56,6 +56,9 @@ export const IconFlatListOutlineRegular = nothing
 export const IconFolderCloseRegular = nothing
 export const IconFolderOpenRegular = nothing
 export const IconNewChatOutlineRegular = nothing
+export const IconCodeOutlineRegular = nothing
+export const IconTerminalOutlineRegular = nothing
+export const IconUsersOutlineRegular = nothing
 export const IconPinFillRegular = nothing
 export const IconPlusOutlineRegular = nothing
 export const IconProjectAddOutlineRegular = nothing
@@ -65,6 +68,19 @@ export const IconSlidersTwoOutlineRegular = nothing
 export const IconTriangleRightFillRegular = nothing
 export const IconUnarchiveOutlineRegular = nothing
 export const IconWorkspaceTreeOutlineRegular = nothing
+
+export const IconAgentPresetOutlineRegular = nothing
+export const IconBrowseOutlineRegular = nothing
+export const IconCompareSplitOutlineRegular = nothing
+export const IconDataOutlineRegular = nothing
+export const IconEyeOutlineRegular = nothing
+export const IconGaugeOutlineRegular = nothing
+export const IconInspectOutlineRegular = nothing
+export const IconLayersOutlineRegular = nothing
+export const IconLinkOutlineRegular = nothing
+export const IconShieldOutlineRegular = nothing
+export const IconSparkleRegular = nothing
+export const IconUploadOutlineRegular = nothing
 
 export type StateDotState = 'done' | 'warning' | 'ongoing' | 'error' | 'idle'
 

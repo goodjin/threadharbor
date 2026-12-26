@@ -153,26 +153,30 @@ describe('父行展开标记（§4.7 / §8）', () => {
     await act(async () => { root.unmount() })
   })
 
-  it('v7：父行运行状态点放大（16px 持续旋转 loader / 11px 实心点），普通行保持默认 14/10', async () => {
-    // A parent row (children) enlarges the dot whatever its own state, so the
-    // running animation beside the arrow has room.
+  it('v9：父行角色图标按运行状态打 data-icon-running（有子会话用主管图标，无子会话用默认图标）', async () => {
+    // A parent row (children) renders the supervisor icon; running marks it.
     const parentRunning = await mount({ node: node({ running: true }), treeChildren: 2, treeState: 'all', expanded: true })
-    expect(parentRunning.container.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBe('16')
+    const parentIcon = parentRunning.container.querySelector('[data-role-icon]')
+    expect(parentIcon).not.toBeNull()
+    expect(parentIcon!.getAttribute('data-role-icon')).toBe('supervisor')
+    expect(parentIcon!.getAttribute('data-icon-running')).toBe('true')
+    // The running state no longer enlarges a state dot on parent rows; the
+    // row-leading slot (the official third-party entry point) stays empty.
+    expect(parentRunning.container.querySelector('[data-state-dot-size="16"]')).toBeNull()
     await act(async () => { parentRunning.root.unmount() })
 
-    // failed shows a dot only alongside completed (the unread/error pair).
-    const parentFailed = await mount({ node: node({ failed: true, completed: true }), treeChildren: 2 })
-    expect(parentFailed.container.querySelector('[data-state-dot="error"]')?.getAttribute('data-state-dot-size')).toBe('16')
-    await act(async () => { parentFailed.root.unmount() })
-
-    const parentDone = await mount({ node: node({ completed: true }), treeChildren: 2 })
-    expect(parentDone.container.querySelector('[data-state-dot="done"]')?.getAttribute('data-state-dot-size')).toBe('16')
-    await act(async () => { parentDone.root.unmount() })
-
-    // A plain (childless) row keeps the default dot size.
+    // A plain (childless) row renders the default preset icon; running marks it.
     const plain = await mount({ node: node({ running: true, runningSubagentCount: 0 }), treeChildren: 0 })
-    expect(plain.container.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBeNull()
+    const plainIcon = plain.container.querySelector('[data-role-icon]')
+    expect(plainIcon).not.toBeNull()
+    expect(plainIcon!.getAttribute('data-role-icon')).toBe('default')
+    expect(plainIcon!.getAttribute('data-icon-running')).toBe('true')
     await act(async () => { plain.root.unmount() })
+
+    // An idle plain row carries no running marker.
+    const idle = await mount({ node: node({ running: false }), treeChildren: 0 })
+    expect(idle.container.querySelector('[data-icon-running]')).toBeNull()
+    await act(async () => { idle.root.unmount() })
   })
 
   it('v7：箭头与状态点之间有间距（toggle cell 不再负 margin 贴住行首槽）', async () => {
@@ -186,7 +190,7 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(css).not.toContain('margin-inline-start: calc(-1')
     // Only rows that actually carry the arrow cell tighten the title gap;
     // plain rows keep the original 6px label gap.
-    expect(css).toContain('.sessionRow:has(.treeToggleCell) .title')
+    expect(css).toContain('.sessionRow:has(.roleIconCell) .title')
     expect(css).toContain('.sessionRow .title')
     // The arrow glyph is bigger than the old 14px.
     expect(css).toContain('width: 16px')

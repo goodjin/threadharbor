@@ -68,6 +68,7 @@ async function mount(child: {
       onOpen: vi.fn(),
       depth: options.depth ?? 1,
       t: localT,
+      treeT: localT,
     }))
   })
   return { container, root }
@@ -131,25 +132,27 @@ describe('子行渲染（设计 §4.7）', () => {
     await act(async () => { root.unmount() })
   })
 
-  it('工作状态标签照常显示；运行中与空闲都不崩（状态点由原语渲染，stub 为空）', async () => {
+  it('工作状态标签照常显示；角色图标按 roleName 渲染，运行中子行图标打 data-icon-running', async () => {
     const running = await mount({
-      childSessionId: 'child-1', title: '实现登录页', workLabel: '进行中', running: true, createdAt: 1,
+      childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', workLabel: '进行中', running: true, createdAt: 1,
     })
     const el = row(running.container)
     expect(el.textContent).toContain('进行中')
-    // v7: the running dot is enlarged (16px ongoing spinner) to match the
-    // parent rows.
-    const dot = el.querySelector('[data-state-dot="ongoing"]')
-    expect(dot).not.toBeNull()
-    expect(dot!.getAttribute('data-state-dot-size')).toBe('16')
+    // §4.7 v9: the leading cell is the role icon, not a state dot. A running
+    // child marks the icon so the CSS animation applies.
+    const icon = el.querySelector('[data-role-icon]')
+    expect(icon).not.toBeNull()
+    expect(icon!.querySelector('[data-state-dot]')).toBeNull()
+    expect(icon!.getAttribute('data-icon-running')).toBe('true')
     await act(async () => { running.root.unmount() })
 
     const idle = await mount({
-      childSessionId: 'child-1', title: '实现登录页', running: false, createdAt: 1,
+      childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', running: false, createdAt: 1,
     })
+    const idleEl = row(idle.container)
     // 空闲无工作状态标签，回退到相对时间（createdAt 很旧 → 年桶）。
-    expect(row(idle.container).textContent).not.toContain('进行中')
-    expect(row(idle.container).querySelector('[data-state-dot]')).toBeNull()
+    expect(idleEl.textContent).not.toContain('进行中')
+    expect(idleEl.querySelector('[data-icon-running]')).toBeNull()
     await act(async () => { idle.root.unmount() })
   })
 
@@ -262,24 +265,26 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     expect(css).toMatch(/--dsh-router-child-depth/)
   })
 
-  it('树形连接线：主干 + 肘臂 + 末位停止（├ / └）', () => {
-    // Ancestor trunks: repeating gradient, 2px stripe of the deeper border
-    // token, period one indent step, bleeding across the row gap.
-    expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?repeating-linear-gradient[\s\S]*?var\(--dsw-alias-label-caption\) 2px/)
-    expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?inset-block:\s*-2px/)
-    // Own trunk: a plain 2px vertical rule in the parent's arrow column.
-    expect(css).toMatch(/\.routerChildRow::after\s*\{[\s\S]*?width:\s*2px[\s\S]*?background:\s*var\(--dsw-alias-label-caption\)/)
-    expect(css).toMatch(/\.routerChildRow::after\s*\{[\s\S]*?pointer-events:\s*none/)
+  it('树形连接线（§4.7 v10）：只留「父→直接子」连接线，去跨层长树线，缩进 2em', () => {
+    // v10: the old cross-level ancestor trunk (repeating gradient spanning
+    // (depth-1) columns) is GONE — only each row's own parent-icon-column
+    // connector remains.
+    expect(css).not.toMatch(/repeating-linear-gradient/)
+    // Own trunk: a plain 2px vertical rule in the parent's icon column
+    // (`--dsh-router-trunk-x`), bleeding 2px past the row edges so the line
+    // stays continuous across the row gap.
+    expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?width:\s*2px[\s\S]*?var\(--dsw-alias-label-caption\)/)
+    expect(css).toMatch(/\.routerChildRow::before\s*\{[\s\S]*?top:\s*-2px[\s\S]*?bottom:\s*-2px/)
     // Last sibling stops the trunk at the elbow (└ instead of ├).
-    expect(css).toMatch(/\.routerChildRow\[data-tree-last='true'\]::after\s*\{[\s\S]*?bottom:\s*auto/)
+    expect(css).toMatch(/\.routerChildRow\[data-tree-last='true'\]::before\s*\{[\s\S]*?bottom:\s*auto/)
     // Elbow arm: the row paints a 2px horizontal rule from the trunk column
-    // into the row content, using the same deeper border token.
+    // into the row content, so trunk + arm read as ├ / └.
     expect(css).toContain('--dsh-router-arm-len')
-    expect(css).toContain('background-size: var(--dsh-router-arm-len) 2px')
-    expect(css).toContain('background-position: var(--dsh-router-trunk-x) calc(var(--dsh-router-elbow-y) - 1px)')
-    // The old diagonal wedge and the hard-stop rounded-corner gradient are gone.
+    // Indent: two characters per depth level (2em, ≈28px at 14px font).
+    expect(css).toContain('--dsh-router-indent-step: 2em')
+    expect(css).toContain('--dsh-router-depth-offset')
+    // The old diagonal wedge is gone.
     expect(css).not.toMatch(/to bottom right/)
-    expect(css).not.toContain('--dsh-router-elbow-radius')
   })
 
   it('v7：每行一个框 + 行间距（inset 1px 边框 + margin-block）', () => {

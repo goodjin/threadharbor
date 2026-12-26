@@ -305,22 +305,26 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     expect(child2).not.toBeNull()
     expect(child3).not.toBeNull()
     expect(child4).not.toBeNull()
-    // child-1: title, role tag, work label, running dot (session list running=true).
+    // child-1: title, role tag, work label, running role icon (session list
+    // running=true → the role icon carries data-icon-running).
     expect(child1!.textContent).toContain('实现登录页')
     expect(child1!.textContent).toContain('前端程序员')
     expect(child1!.textContent).toContain('进行中')
-    expect(child1!.querySelector('[data-state-dot="ongoing"]')).not.toBeNull()
+    const child1Icon = child1!.querySelector('[data-role-icon]')
+    expect(child1Icon).not.toBeNull()
+    expect(child1Icon!.getAttribute('data-role-icon')).toBe('coder')
+    expect(child1Icon!.getAttribute('data-icon-running')).toBe('true')
     // child-2: untitled → role name fallback; work label verbatim; running from list.
     expect(child2!.textContent).toContain('测试工程师')
     expect(child2!.textContent).toContain('待处理')
-    expect(child2!.querySelector('[data-state-dot="ongoing"]')).not.toBeNull()
+    expect(child2!.querySelector('[data-icon-running="true"]') ?? child2!.querySelector('[data-icon-running]')).not.toBeNull()
     // child-3: absent from the session list → workLabel "待处理" means idle (no dot);
     // no session title → role name is the title fallback.
     expect(child3!.textContent).toContain('调研员')
     expect(child3!.querySelector('[data-state-dot]')).toBeNull()
-    // child-4: absent from the session list → workLabel "进行中" shows the running dot.
+    // child-4: absent from the session list → workLabel "进行中" drives running.
     expect(child4!.textContent).toContain('评审员')
-    expect(child4!.querySelector('[data-state-dot="ongoing"]')).not.toBeNull()
+    expect(child4!.querySelector('[data-icon-running]')).not.toBeNull()
 
     // Clicking the child row opens that child session.
     await act(async () => { child1!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
@@ -381,12 +385,17 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     await act(async () => { mounted.root.unmount() })
   })
 
-  it('v7：父行与子行的运行状态点带放大尺寸（16px），普通会话行保持默认', async () => {
+  it('v9：父行角色图标=主管（有子会话）并随运行状态打 data-icon-running；子行按角色映射', async () => {
     const mounted = await mountBrowser()
     const parentRow = row(mounted.container, 'session:parent')!
     // parent row's own running state is the official subagent projection
-    // (ongoing, 2 subagents) → enlarged dot.
-    expect(parentRow.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBe('16')
+    // (ongoing, 2 subagents) → the supervisor role icon is running. The
+    // running state derives from the official live projection (subagent
+    // catalog count), not the parent session's own `running` flag.
+    const parentIcon = parentRow.querySelector('[data-role-icon]')
+    expect(parentIcon).not.toBeNull()
+    expect(parentIcon!.getAttribute('data-role-icon')).toBe('supervisor')
+    expect(parentRow.querySelector('[data-icon-running="true"]')).not.toBeNull()
     // Expand the parent so child rows render.
     await act(async () => {
       parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
@@ -394,11 +403,14 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     })
     await act(async () => { await Promise.resolve() })
     const child1 = row(mounted.container, 'router-child:child-1')!
-    expect(child1.querySelector('[data-state-dot="ongoing"]')?.getAttribute('data-state-dot-size')).toBe('16')
-    // A plain (childless) session row keeps the default dot size.
+    // 前端程序员 → coder icon, running.
+    expect(child1.querySelector('[data-role-icon="coder"]')).not.toBeNull()
+    expect(child1.querySelector('[data-icon-running]')).not.toBeNull()
+    // A plain (childless) session row renders the default preset icon.
     const solo = row(mounted.container, 'session:solo')!
-    const soloDot = solo.querySelector('[data-state-dot]')
-    if (soloDot !== null) expect(soloDot.getAttribute('data-state-dot-size')).toBeNull()
+    const soloIcon = solo.querySelector('[data-role-icon]')
+    expect(soloIcon).not.toBeNull()
+    expect(soloIcon!.getAttribute('data-role-icon')).toBe('default')
     await act(async () => { mounted.root.unmount() })
   })
 

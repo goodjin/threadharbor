@@ -1,10 +1,11 @@
 /**
  * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
  * 0.3.0-rc.2): tree integration — Router-subagent child rows nested under
- * parent session rows, expand/collapse markers on parent rows (the row's own
- * status dots, e.g. "n 个子智能体运行中", stay alongside the marker), child
- * row rendering with role-name tag, verbatim work label, running dot and
- * indentation. Unrelated parts stay official-original.
+ * parent session rows, one role icon per row (design §4.7 v9): the icon sits
+ * where the expand arrow and the state dot used to be and is itself the
+ * expand button when the row owns children; running sessions animate the
+ * icon (breathing body + a rotating outer arc). Unrelated parts stay
+ * official-original.
  *
  * Workspace browser tree row components (figma Cell set 14:3080): pure presentational —
  * all data and callbacks arrive via props. Hover swaps (folder->chevron,
@@ -23,7 +24,7 @@ import {
   HoverCard, IconArchiveOutlineRegular, MarqueeText,
   IconFolderCloseRegular, IconFolderOpenRegular,
   IconNewChatOutlineRegular, IconPinFillRegular,
-  IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, relativeTime, StateDot, Tooltip, useHoverMarquee, useRowDragPreview,
+  IconUnarchiveOutlineRegular, relativeTime, StateDot, Tooltip, useHoverMarquee, useRowDragPreview,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { StateDotState } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -32,6 +33,7 @@ import { abbreviateHomePath } from '../vendor/workspace-path.ts'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionDragType, WorkspaceBrowserProps } from './contract/slots.ts'
 import type { GroupNode, SearchResultNode, SessionNode } from './tree.ts'
+import { parentRoleIcon } from './role-icons.ts'
 import css from './Rows.module.css'
 
 /** Sidebar-owned layout values needed by row copies mounted outside the sidebar. */
@@ -41,12 +43,8 @@ const DRAG_PREVIEW_PROPERTIES = [
   '--dsh-sidebar-paint-inset',
 ] as const
 
-/**
- * Enlarged status-dot size on parent rows that own Router subagents (design
- * §4.7 v7): 16px for the ongoing spinner, 11px for solid states. Child rows
- * use the same values.
- */
-const TREE_STATUS_DOT_SIZE = 16
+/** Role-icon size on session rows (design §4.7 v9). */
+const ROLE_ICON_SIZE = 20
 
 /** Drag data type carrying a dragged Session row's id. */
 const SESSION_DRAG_TYPE: SessionDragType = 'application/x-dsh-session'
@@ -248,9 +246,6 @@ function ProjectRow({
       <span className={clsx(css.slot, css.folder, active && css.folderActive)}>
         {row.expanded ? <IconFolderOpenRegular /> : <IconFolderCloseRegular />}
       </span>
-      <span className={clsx(css.slot, css.chevron)}>
-        <IconTriangleRightFillRegular className={clsx(css.arrow, row.expanded && css.arrowOpen)} />
-      </span>
       <span className={css.projectText}>
         <span className={css.title}>{label}</span>
       </span>
@@ -373,15 +368,13 @@ function sessionStatuses(
 }
 
 /**
- * Primary status dot plus every status's screen-reader label, shared by the
- * search and session rows. Parent tree rows and child rows ask for a larger
- * dot (16px ongoing spinner / 11px solid) so the running animation has room
- * and reads clearly beside the expand arrow (design §4.7 v7).
+ * Primary status plus every status's screen-reader label, used by the search
+ * row (the session tree row shows its state through the role icon instead).
  */
-function SessionStatusDots({ statuses, size }: { statuses: readonly [SessionStatus, ...SessionStatus[]]; size?: number | undefined }) {
+function SessionStatusDots({ statuses }: { statuses: readonly [SessionStatus, ...SessionStatus[]] }) {
   return (
     <>
-      <StateDot state={statuses[0].state} size={size} />
+      <StateDot state={statuses[0].state} />
       {statuses.map(status => (
         <span className={css.visuallyHidden} key={status.label}>{status.label}</span>
       ))}
@@ -594,10 +587,12 @@ export function SessionNodeItem({
   const statuses = sessionStatuses(node, t)
   const primaryStatus = statuses[0]
   const showStatus = primaryStatus.state !== 'idle'
-  // Parent rows that own Router subagents enlarge their status dot (16px
-  // ongoing / 11px solid) so the running animation has room and stays clear
-  // of the expand arrow (design §4.7 v7).
-  const statusDotSize = treeChildren > 0 ? TREE_STATUS_DOT_SIZE : undefined
+  // One role icon per row (design §4.7 v9): the supervisor glyph when the row
+  // owns Router children (a dispatch root), otherwise the default preset. The
+  // running flag — the row's own running state OR running direct subagents
+  // (the official live projection) — drives the icon's breathing animation.
+  const roleIcon = parentRoleIcon(treeChildren > 0)
+  const iconRunning = row.running || row.runningSubagentCount > 0
   // Archived rows hold their in-place grayed slot, so manual reorder cannot
   // move them. Pinned rows drag within the pinned block: the browser gates
   // their drop targets to fellow pinned rows.
@@ -688,37 +683,50 @@ export function SessionNodeItem({
         }}
     >
       {/* Pending interaction and own or descendant activity outrank the
-          unread reminder, which returns after activity stops
-          and clears after the visible content is acknowledged. Archived rows keep the slot
-          blank — the grayed row carries the archived look — and their live
-          status stays on the hover card only. The Router-subagent expand
-          chevron gets its own cell before the title (design §4.7) so the
-          official leading slot / status dots (e.g. "n 个子智能体运行中")
-          and third-party row-leading entries render unchanged on parent rows. */}
+           unread reminder, which returns after activity stops
+           and clears after the visible content is acknowledged. Archived rows keep the slot
+           blank — the grayed row carries the archived look — and their live
+           status stays on the hover card only. The role icon (design §4.7 v9)
+           replaces the old state dot + expand arrow: it renders before the
+           title, and the official leading slot / third-party row-leading
+           entries keep their own cell beside it. */}
       <span className={css.slot}>
         {!row.archived && !row.blank && (showStatus
-          ? <SessionStatusDots statuses={statuses} size={statusDotSize} />
+          ? <SessionStatusDots statuses={statuses} />
           : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
       </span>
-      {/* Parent-row expand button (§4.6 v5): cycle is collapsed → all →
-          collapsed, so the marker renders whenever the row has children —
-          included the collapsed state — and the official leading slot /
-          status dots and third-party row-leading entries keep their own cell
-          beside it. The cell sits a clear gap away from the status dot, and
-          the chevron's hover fill (§4.7 v7) stays inside the row. */}
-      {treeChildren > 0 && (
-        <span className={css.treeToggleCell} data-tree-state={treeState}>
-          <button
-            type="button"
-            className={clsx(css.treeChevron, css.chevron, expanded && css.arrowOpen)}
-            data-tree-open={expanded || undefined}
-            data-tree-toggle
-            data-tree-state={treeState}
-            aria-expanded={expanded}
-            onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
-          >
-            <IconTriangleRightFillRegular />
-          </button>
+      {/* Parent-row role icon (§4.7 v9): the row's ONE glyph — the expand
+          button when it owns Router children (the icon itself carries
+          data-tree-toggle / data-tree-state / data-tree-open and cycles the
+          three-state mode), otherwise a decorative default/session icon. The
+          running state animates the icon (breathing + outer arc). */}
+      {!row.blank && (
+        <span className={css.roleIconCell}>
+          {treeChildren > 0
+            ? (
+              <button
+                type="button"
+                className={clsx(css.roleIcon, css.chevron, iconRunning && css.iconRunning)}
+                data-tree-open={expanded || undefined}
+                data-tree-toggle
+                data-tree-state={treeState}
+                data-role-icon={roleIcon.id}
+                data-icon-running={iconRunning || undefined}
+                aria-expanded={expanded}
+                onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
+              >
+                {roleIcon.element()}
+              </button>
+            )
+            : (
+              <span
+                className={clsx(css.roleIcon, css.chevron, iconRunning && css.iconRunning)}
+                data-role-icon={roleIcon.id}
+                data-icon-running={iconRunning || undefined}
+              >
+                {roleIcon.element()}
+              </span>
+            )}
         </span>
       )}
       <MarqueeText
