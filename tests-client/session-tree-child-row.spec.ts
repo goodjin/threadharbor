@@ -325,8 +325,11 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     expect(css).toContain('border-radius: var(--dsw-radius-md)')
     // The selection frame steps up one border token.
     expect(css).toContain('.rowBox.selected')
-    // The row is a flex line [icon cell][box]; the box takes the remaining width.
-    expect(css).toMatch(/\.rowBox\s*\{[^}]*flex:\s*1/)
+    // The row is a flex line [icon cell][box]; v15: the box is content-sized
+    // (flex: 0 1 auto) so it hugs the title instead of filling the row, and it
+    // carries horizontal padding.
+    expect(css).toMatch(/\.rowBox\s*\{[^}]*flex:\s*0\s+1\s+auto/)
+    expect(css).toMatch(/\.rowBox\s*\{[^}]*padding-inline:\s*8px/)
     // The childBadge resets the UA button box — no border, no background fill.
     expect(css).toMatch(/\.childBadge\s*\{[^}]*border:\s*0/)
     expect(css).toMatch(/\.childBadge\s*\{[^}]*background:\s*none/)

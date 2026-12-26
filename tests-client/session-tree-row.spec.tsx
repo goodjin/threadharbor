@@ -225,9 +225,11 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(css).not.toContain('margin-inline-start: calc(-1')
     // Only rows that actually carry the role-icon cell tighten the title gap;
     // plain rows keep the original 12px label gap. The title now lives inside the
-    // framed box, so the selectors are scoped to `.rowBox`.
+    // framed box, so the selectors are scoped to `.rowBox`. v15: the box carries
+    // its own padding, so the icon-cell rows need no extra title leading gap.
     expect(css).toContain('.sessionRow:has(.roleIconCell) .rowBox .title')
     expect(css).toContain('.sessionRow .title')
+    expect(css).toContain('padding-inline: 8px')
     // The arrow glyph is bigger than the old 14px.
     expect(css).toContain('width: 16px')
     expect(css).toContain('height: 16px')
@@ -238,8 +240,12 @@ describe('父行展开标记（§4.7 / §8）', () => {
       new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
       'utf8',
     )
-    // Extract the `.rowBox { ... }` frame block (the hairline rule lives on the
-    // box since v12 — the role icon sits outside it).
+    // v15: the box is content-sized — it shrinks to its title instead of
+    // stretching across the whole row (it used to be `flex: 1`).
+    expect(css).toMatch(/\.rowBox\s*\{[^}]*flex:\s*0\s+1\s+auto/)
+    // v15: the box carries horizontal padding so the title keeps its breathing
+    // room now that the old full-width inset is gone.
+    expect(css).toMatch(/\.rowBox\s*\{[^}]*padding-inline:\s*8px/)
     const frameMatch = css.match(/\.rowBox\s*\{([^}]*)\}/)
     expect(frameMatch).not.toBeNull()
     const frame = frameMatch![1]
@@ -277,7 +283,7 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(css).not.toMatch(/\.sessionRow\s*{[^}]*background-color/)
   })
 
-  it('v12：角色图标在框外（.rowBox 之外），标题/徽标在框内；徽标无活跃小圆点', async () => {
+  it('v12/v15：角色图标在框外（.rowBox 之外），徽标移到框外（框之后）；徽标无活跃小圆点', async () => {
     const { container, root } = await mount({
       node: node(), treeState: 'collapsed', treeChildren: 3, treeDoneChildren: 1,
     })
@@ -288,9 +294,11 @@ describe('父行展开标记（§4.7 / §8）', () => {
     const icon = rowEl.querySelector('[data-role-icon]')!
     expect(icon).not.toBeNull()
     expect(box.contains(icon)).toBe(false)
-    // The collapsed-mode badge is a shortcut button, living inside the box.
-    const badge = box.querySelector<HTMLButtonElement>('button[data-child-count]')
+    // v15: the collapsed-mode badge is a shortcut button, now living OUTSIDE the
+    // box, as a sibling after it (the frame hugs the title only).
+    const badge = rowEl.querySelector<HTMLButtonElement>('button[data-child-count]')
     expect(badge).not.toBeNull()
+    expect(box.contains(badge)).toBe(false)
     // No active-child emphasis dot anywhere (the (已完成/总数) readout is pure numbers).
     expect(container.querySelector('[data-child-active]')).toBeNull()
     expect(container.querySelector('.childBadgeDot')).toBeNull()

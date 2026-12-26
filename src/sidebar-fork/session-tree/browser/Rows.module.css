@@ -16,18 +16,21 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* The framed box inside a session / child row (§4.7 v12): border + radius +
-   hover/selection fill + running wash all ride on this inner box, so the role
+/* The framed box inside a session / child row (§4.7 v12, v15): border + radius
+   + hover/selection fill + running wash all ride on this inner box, so the role
    icon outside it stays bare. A hairline 0.5px frame (the old two-layer
    1px + paint-inset pair read too thick, and even 1px on a HiDPI panel
    reads heavy); selection steps up one border token; the drag preview opts
    out. Establishes the offset parent for the running wash `::after` so it
    covers exactly the box (connectors still bleed past the row edges into
-   the gap). */
+   the gap). v15: the box shrinks to its content (flex: 0 1 auto — it used
+   to stretch and fill the whole row), and the badge + hover actions moved
+   out of it as row siblings, so the frame wraps only the title area. */
 .rowBox {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   height: 32px;
+  padding-inline: 8px;
   display: flex;
   align-items: center;
   gap: 0;
@@ -150,13 +153,16 @@
 }
 
 /* The title flexes inside the box; a small leading gap follows the role-icon
-   cell. Rows without an icon (blank, search) keep the original 12px label gap. */
+   cell. v15: the box carries its own horizontal padding (see `.rowBox`), so
+   the title only needs a small trailing gap after it, not the full 12px label
+   gap that used to stand in for the box's inset. Rows without an icon (blank,
+   search) keep the original 12px label gap. */
 .sessionRow .title {
-  margin: 0 12px 0 var(--dsh-sidebar-label-gap);
+  margin: 0 6px 0 0;
 }
 
 .sessionRow:has(.roleIconCell) .rowBox .title {
-  margin-left: 2px;
+  margin-left: 0;
 }
 
 .slot {
@@ -232,9 +238,13 @@
 /* Hovering a session row marquees a title wider than its cell: the shared
    hover marquee carries it at a constant speed to its far edge while the
    pointer rests on the row, holds it there, fades the edges that still hide
-   text, and returns it to the start in one step when the pointer leaves. */
+   text, and returns it to the start in one step when the pointer leaves.
+   v15: the title still flexes inside the box so a longer title claims the
+   box's spare width — but the box itself is content-sized (`flex: 0 1
+   auto`), so the flex only redistributes width inside the frame, it never
+   stretches the frame across the row. */
 .sessionRow .title {
-  flex: 1;
+  flex: 1 1 auto;
 }
 
 .meta {

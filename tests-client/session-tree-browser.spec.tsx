@@ -292,12 +292,16 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     // label on the row — exactly one icon per session, no status text remains.
     expect(parentRow!.querySelectorAll('[data-role-icon]').length).toBe(1)
     expect(parentRow!.textContent).not.toContain(t('status.subagentsRunning.other', { n: 2 }))
-    // v12: the role icon sits OUTSIDE the framed box (a sibling of `.rowBox`),
-    // and the subagent badge is a pure "(done/total)" readout with no active dot.
+    // v12/v15: the role icon sits OUTSIDE the framed box (a sibling of
+    // `.rowBox`), and the subagent badge moved out of the box too — it is now a
+    // row sibling AFTER the frame (the box hugs the title only). Both stay a
+    // pure "(done/total)" readout with no active dot.
     const parentBox = parentRow!.querySelector('[class*="rowBox"]')!
     expect(parentBox).not.toBeNull()
     expect(parentBox.contains(parentRow!.querySelector('[data-role-icon]')!)).toBe(false)
-    expect(parentBox.contains(badge!)).toBe(true)
+    expect(parentBox.contains(badge!)).toBe(false)
+    // The badge is a sibling after the box: the box precedes it in the row.
+    expect(parentRow!.contains(badge!)).toBe(true)
     expect(parentBox.querySelector('.childBadgeDot, [data-child-active]')).toBeNull()
 
     // Expand via the count badge (shortcut) → the marker flips to expanded and

@@ -2,13 +2,15 @@
  * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
  * 0.3.0-rc.2): tree integration — Router-subagent child rows nested under
  * parent session rows, one role icon per row (design §4.7 v9). The row is a
- * flex line [icon cell][box]: the role icon sits OUTSIDE the framed box —
- * in its own left cell, where the expand arrow and the state dot used to be —
- * and is itself the expand button when the row owns children; running
- * sessions animate the icon (breathing body + a rotating outer arc). The
- * thin frame, hover/selection fills, and the running wash all ride on the
- * inner `.rowBox` (§4.7 v12), so the icon never sits inside a bordered box.
- * Unrelated parts stay official-original.
+ * flex line [icon cell][box][trailing readout][hover actions]: the role icon
+ * sits OUTSIDE the framed box — in its own left cell, where the expand arrow
+ * and the state dot used to be — and is itself the expand button when the row
+ * owns children; running sessions animate the icon (breathing body + a
+ * rotating outer arc). The thin frame, hover/selection fills, and the running
+ * wash all ride on the inner `.rowBox` (§4.7 v12), and v15 made the box
+ * content-sized (`flex: 0 1 auto`) so it hugs the title instead of stretching
+ * across the row; the subagent badge and hover actions moved out of the frame
+ * as row siblings. Unrelated parts stay official-original.
  *
  * Workspace browser tree row components (figma Cell set 14:3080): pure presentational —
  * all data and callbacks arrive via props. Hover swaps (folder->chevron,
@@ -719,8 +721,11 @@ export function SessionNodeItem({
         </span>
       )}
       {/* The framed box: border + radius + hover/selection fill + running wash
-          all ride here (§4.7 v12), so the role icon outside it stays bare. It
-          holds the title, the trailing time/badge, and the row-end actions. */}
+          all ride here (§4.7 v12), so the role icon outside it stays bare.
+          v15: the box is content-sized (flex: 0 1 auto) and wraps only the
+          leading slot + title; the trailing readout (time / slot / badge /
+          pin) and the hover actions moved OUT of the frame as row siblings, so
+          the frame hugs the title instead of stretching across the whole row. */}
       <div className={clsx(css.rowBox, selected && css.selected, menuOpen && css.menuOpen, row.archived && css.archived)}>
         {!row.archived && !row.blank && renderSlot('sidebar.session.row.leading', { sessionId: node.id })}
         <MarqueeText
@@ -731,65 +736,72 @@ export function SessionNodeItem({
         >
           {title}
         </MarqueeText>
-        {/* Blank rows have no first prompt, so neither trailing details nor
-            actions for existing content are available. */}
-        {!row.blank && (
-          <span className={css.rowResting}>
-            <span
-              className={clsx(css.time, primaryStatus.trailingLabel === undefined && css.timestamp)}
-              aria-hidden={primaryStatus.trailingLabel === undefined ? undefined : true}
-            >
-              {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
-            </span>
-            {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
-            {/* Subagent progress badge (§4.6 v5, style 3; §4.7 v8, v12): "(done/total)"
-                — the reported-done direct children over all direct children,
-                pure data with no wording. Renders after the trailing slot so it
-                never displaces the official status/time area. In the collapsed
-                mode it is a shortcut that cycles the row open (the expand icon
-                is present too — the badge is never the only way in); in any
-                expanded mode it is a plain readout. v12: the "(已完成/总数)"
-                readout carries no active dot. */}
-            {treeChildren > 0 && (treeState === 'collapsed' ? (
-              <button
-                type="button"
-                className={css.childBadge}
-                data-child-count={treeChildren}
-                data-child-done={treeDoneChildren}
-                aria-label={treeT?.('tree.progressAria', { done: treeDoneChildren, total: treeChildren })}
-                onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
-              >
-                {treeT?.('tree.progress', { done: treeDoneChildren, total: treeChildren })}
-              </button>
-            ) : (
-              <span
-                className={css.childBadge}
-                data-child-count={treeChildren}
-                data-child-done={treeDoneChildren}
-              >
-                {treeT?.('tree.progress', { done: treeDoneChildren, total: treeChildren })}
-              </span>
-            ))}
-            {row.pinned && !row.archived && <PinnedIndicator t={t} />}
-          </span>
-        )}
-        {/* The strip's clicks stay in the strip: the trigger and every
-            row.action entry act without also opening the row, so an entry's
-            button needs no propagation handling of its own. */}
-        {!row.blank && (
-          <span className={css.rowActions} onClick={(e) => { e.stopPropagation() }}>
-            {renderFactorySlot('contextMenu.button', {
-              target: { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } },
-              label: t('actions.session.aria', { name: title }),
-              size: 'row',
-              opener: menuOpener,
-            })}
-            <span className={css.rowQuickActions}>
-              {renderSlot('sidebar.workspaces.session.row.action', { sessionId: node.id, displayTitle: row.title })}
-            </span>
-          </span>
-        )}
       </div>
+      {/* Trailing readout (§4.7 v15): time / status slot / subagent progress
+          badge / pinned marker, now a sibling AFTER the framed box rather than
+          inside it — the frame hugs the title and the badge rides outside it,
+          on the same line, vertically centred by the row's `align-items`.
+          Blank rows have no first prompt, so none of these render. */}
+      {!row.blank && (
+        <span className={css.rowResting}>
+          <span
+            className={clsx(css.time, primaryStatus.trailingLabel === undefined && css.timestamp)}
+            aria-hidden={primaryStatus.trailingLabel === undefined ? undefined : true}
+          >
+            {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
+          </span>
+          {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
+          {/* Subagent progress badge (§4.6 v5, style 3; §4.7 v8, v12, v15):
+              "(done/total)" — the reported-done direct children over all direct
+              children, pure data with no wording. v15: it sits OUTSIDE the
+              framed box (a row sibling after it), so the frame no longer wraps
+              the badge. Renders after the trailing slot so it never displaces
+              the official status/time area. In the collapsed mode it is a
+              shortcut that cycles the row open (the expand icon is present too
+              — the badge is never the only way in); in any expanded mode it is
+              a plain readout. v12: the "(已完成/总数)" readout carries no active
+              dot. */}
+          {treeChildren > 0 && (treeState === 'collapsed' ? (
+            <button
+              type="button"
+              className={css.childBadge}
+              data-child-count={treeChildren}
+              data-child-done={treeDoneChildren}
+              aria-label={treeT?.('tree.progressAria', { done: treeDoneChildren, total: treeChildren })}
+              onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
+            >
+              {treeT?.('tree.progress', { done: treeDoneChildren, total: treeChildren })}
+            </button>
+          ) : (
+            <span
+              className={css.childBadge}
+              data-child-count={treeChildren}
+              data-child-done={treeDoneChildren}
+            >
+              {treeT?.('tree.progress', { done: treeDoneChildren, total: treeChildren })}
+            </span>
+          ))}
+          {row.pinned && !row.archived && <PinnedIndicator t={t} />}
+        </span>
+      )}
+      {/* The strip's clicks stay in the strip: the trigger and every
+          row.action entry act without also opening the row, so an entry's
+          button needs no propagation handling of its own. v15: the actions
+          strip moved out of the framed box to the row's end (after the badge),
+          so hovering reveals it without resizing the frame. */}
+      {!row.blank && (
+        <span className={css.rowActions} onClick={(e) => { e.stopPropagation() }}>
+          {renderFactorySlot('contextMenu.button', {
+            target: { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } },
+            label: t('actions.session.aria', { name: title }),
+            size: 'row',
+            opener: menuOpener,
+          })}
+          <span className={css.rowQuickActions}>
+            {renderSlot('sidebar.workspaces.session.row.action', { sessionId: node.id, displayTitle: row.title })}
+          </span>
+        </span>
+      )}
     </div>
   )
   return (
