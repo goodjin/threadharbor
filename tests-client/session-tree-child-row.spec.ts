@@ -295,13 +295,35 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     expect(css).not.toMatch(/to bottom right/)
   })
 
-  it('v7：每行一个框 + 行间距（inset 1px 边框 + margin-block）', () => {
+  it('v7/v11：每行一个细框 + 行间距（单层 1px inset 边框 + margin-block）', () => {
     expect(css).toContain('margin-block: 2px')
-    expect(css).toContain('inset 0 0 0 1px')
+    // A single thin 1px rule; the old two-layer (1px + paint-inset) shadow pair
+    // is gone — the shared frame block's box-shadow has no second layer.
+    const frameMatch = css.match(/\.sessionRow,\s*\.routerChildRow\s*\{([^}]*)\}/)
+    expect(frameMatch).not.toBeNull()
+    const shadowDecl = frameMatch![1].match(/box-shadow:[^;]*/)![0]
+    expect(shadowDecl).toContain('inset 0 0 0 1px')
+    expect(shadowDecl.includes(',')).toBe(false)
+    expect(shadowDecl).not.toContain('paint-inset')
     expect(css).toContain('border-radius: var(--dsw-radius-md)')
     // The selected frame steps up one border token; the drag preview opts out.
     expect(css).toContain('.sessionRow.selected,')
     expect(css).toContain('.routerChildRow.selected')
     expect(css).toContain('.dragPreview')
+  })
+
+  it('v11：活跃子行加 data-row-running，CSS 有低对比背景规则', async () => {
+    const running = await mount({
+      childSessionId: 'child-run', title: '子会话', running: true, createdAt: 1,
+    })
+    expect(row(running.container).getAttribute('data-row-running')).toBe('true')
+    await act(async () => { running.root.unmount() })
+
+    const idle = await mount({ childSessionId: 'child-idle', title: '子会话', running: false, createdAt: 1 })
+    expect(row(idle.container).getAttribute('data-row-running')).toBeNull()
+    await act(async () => { idle.root.unmount() })
+
+    expect(css).toContain("[data-row-running='true']")
+    expect(css).toContain('--dsw-alias-state-business-primary')
   })
 })

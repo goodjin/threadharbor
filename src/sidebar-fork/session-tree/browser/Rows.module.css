@@ -641,9 +641,13 @@ button.roleIcon {
   }
 }
 
-/* Parent-row subagent progress badge (§4.6 style 3, §4.7 v8): "(done/total)"
+/* Parent-row subagent progress badge (§4.6 style 3, §4.7 v8, v11): "(done/total)"
    direct children, with an emphasis dot while any child is active. Small and
-   low-contrast so it never fights the official status/time area. */
+   low-contrast so it never fights the official status/time area. v11: the badge
+   is a plain number with no frame — the collapsed form is a `<button>`, so the
+   UA button box (border + default padding/background) is reset; both the button
+   and the expanded `<span>` read identically (just the number + the active dot).
+   A hover only deepens the text colour; no border or fill block ever appears. */
 .childBadge {
   flex: none;
   display: inline-flex;
@@ -653,6 +657,17 @@ button.roleIcon {
   line-height: 14px;
   color: var(--dsw-alias-label-tertiary);
   white-space: nowrap;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  button.childBadge:hover {
+    color: var(--dsw-alias-label-secondary);
+  }
 }
 
 .childBadgeDot {
@@ -740,30 +755,75 @@ button.roleIcon {
   height: calc(var(--dsh-router-elbow-y) + 2px);
 }
 
-/* Row frame and gap (design §4.7 v7): every session row — top-level and child —
-   carries a visible 1px low-contrast frame and the rows keep a small gap so the
-   list reads as separate items rather than one continuous stripe. The frame
+/* Row frame and gap (design §4.7 v11): every session row — top-level and child —
+   carries a single thin 1px low-contrast frame and the rows keep a small gap so
+   the list reads as separate items rather than one continuous stripe. The frame
    rides on `box-shadow: inset` so it paints under the hover/selection fill
    without a layout change and without needing overflow: hidden (connectors
-   bleed past the row edges into the gap). */
+   bleed past the row edges into the gap). v11: a single 1px rule (was a 1px +
+   paint-inset pair that read too thick), resting one step lighter (l3) with the
+   selection stepping up to l4; the drag preview opts out. */
 .sessionRow,
 .routerChildRow {
   margin-block: 2px;
-  box-shadow:
-    inset 0 0 0 1px var(--dsw-alias-border-l4),
-    inset 0 0 0 var(--dsh-sidebar-paint-inset) var(--dsw-alias-border-l4);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
   border-radius: var(--dsw-radius-md);
+  /* Establishes the offset parent for the running-tint `::after` so it covers
+     exactly the row box (connectors still bleed past the edges into the gap). */
+  position: relative;
 }
 
 .sessionRow.selected,
 .routerChildRow.selected {
-  box-shadow:
-    inset 0 0 0 1px var(--dsw-alias-border-l3),
-    inset 0 0 0 var(--dsh-sidebar-paint-inset) var(--dsw-alias-border-l3);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l4);
 }
 
 .dragPreview {
   box-shadow: none;
+}
+
+/* Running-row tint (design §4.7 v11): a running session — the parent row's own
+   running state or any running direct subagent, a child row's running state —
+   lays a faint state-colour wash over the row itself so an active session reads
+   as active at a glance. It paints on a `::after` above the row's own
+   background (so it layers over the selection/hover fill and stays visible when
+   they combine) but below the row content (`z-index: 1`), and it is a low-alpha
+   colour-mix that stays legible in both themes. Drop-target markers keep their
+   own `::before` / `::after`, so the tint steps aside while a row is a drop
+   target. */
+.sessionRow[data-row-running='true']:not(.dropBefore):not(.dropAfter)::after,
+.routerChildRow[data-row-running='true']:not(.dropBefore):not(.dropAfter)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent),
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent)
+  );
+}
+
+/* Workspace (project) header rows get the same thin 1px frame plus a low-contrast
+   fill so each workspace group reads as a titled bar rather than bare text
+   (design §4.7 v11). Hover deepens the fill; the row keeps its 32px height and
+   radius. Only workspace rows are affected — session rows carry their own rules
+   above and are not touched here. */
+.projectRow {
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
+  background-color: var(--dsw-alias-bg-layer-1);
+}
+
+@media (hover: hover) {
+  .projectRow:hover {
+    background-color: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+/* An open workspace menu keeps its hover fill while the dropdown is up. */
+.projectRow.menuOpen {
+  background-color: var(--dsw-alias-interactive-bg-hover);
 }
 
 /* Row content rides above the connector layers. */

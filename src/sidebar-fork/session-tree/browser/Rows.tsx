@@ -642,6 +642,7 @@ export function SessionNodeItem({
       role="treeitem"
       aria-selected={selected}
       aria-description={row.archived ? t('toast.archivedNotOpenable') : undefined}
+      data-row-running={iconRunning || undefined}
       tabIndex={0}
 
       onClick={() => { onOpen(node.id) }}

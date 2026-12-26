@@ -129,6 +129,9 @@ export function RouterChildRow({
       // middle siblings keep it running through (├) — the tree connectors.
       data-tree-last={isLast || undefined}
       data-active={isChildActive(child, now) || undefined}
+      // Running child lays a faint state-colour wash over the row itself
+      // (design §4.7 v11) so an active session reads as active at a glance.
+      data-row-running={running || undefined}
       role="treeitem"
       aria-selected={selected}
       aria-expanded={hasChildren ? expanded : undefined}

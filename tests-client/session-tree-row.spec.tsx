@@ -179,6 +179,35 @@ describe('父行展开标记（§4.7 / §8）', () => {
     await act(async () => { idle.root.unmount() })
   })
 
+  it('v11：活跃父行（自身 running 或有运行子会话）加 data-row-running，idle 不加', async () => {
+    // Own running, or running direct subagents, both mark the parent row.
+    const ownRunning = await mount({
+      node: node({ running: true, runningSubagentCount: 0 }), treeChildren: 2, treeState: 'all', expanded: true,
+    })
+    expect(ownRunning.container.querySelector('[data-row-key^="session:"]')?.getAttribute('data-row-running')).toBe('true')
+    await act(async () => { ownRunning.root.unmount() })
+
+    const subagentRunning = await mount({
+      node: node({ running: false, runningSubagentCount: 2 }), treeChildren: 2, treeState: 'all', expanded: true,
+    })
+    expect(subagentRunning.container.querySelector('[data-row-key^="session:"]')?.getAttribute('data-row-running')).toBe('true')
+    await act(async () => { subagentRunning.root.unmount() })
+
+    // Idle parent (no own running, no running subagents) carries no tint.
+    const idle = await mount({
+      node: node({ running: false, runningSubagentCount: 0 }), treeChildren: 2, treeState: 'all', expanded: true,
+    })
+    expect(idle.container.querySelector('[data-row-key^="session:"]')?.getAttribute('data-row-running')).toBeNull()
+    await act(async () => { idle.root.unmount() })
+
+    // The CSS carries the low-contrast running wash keyed on the attribute.
+    const css = readFileSync(
+      new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
+      'utf8',
+    )
+    expect(css).toContain("[data-row-running='true']")
+  })
+
   it('v7：箭头与状态点之间有间距（toggle cell 不再负 margin 贴住行首槽）', async () => {
     const css = readFileSync(
       new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
@@ -195,6 +224,43 @@ describe('父行展开标记（§4.7 / §8）', () => {
     // The arrow glyph is bigger than the old 14px.
     expect(css).toContain('width: 16px')
     expect(css).toContain('height: 16px')
+  })
+
+  it('v11：会话行框改细（单层 1px、无 paint-inset 第二层）；子会话徽标无外框', () => {
+    const css = readFileSync(
+      new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
+      'utf8',
+    )
+    // Extract the shared `.sessionRow, .routerChildRow { ... }` frame block.
+    const frameMatch = css.match(/\.sessionRow,\s*\.routerChildRow\s*\{([^}]*)\}/)
+    expect(frameMatch).not.toBeNull()
+    const frame = frameMatch![1]
+    // A single thin 1px rule — the old two-layer (1px + paint-inset) box-shadow
+    // pair is gone: no comma (a second layer) and no paint-inset in the shadow.
+    expect(frame).toContain('box-shadow: inset 0 0 0 1px')
+    const shadowDecl = frame.match(/box-shadow:[^;]*/)![0]
+    expect(shadowDecl.includes(',')).toBe(false)
+    expect(shadowDecl).not.toContain('paint-inset')
+    // Resting frame is the lighter l3; selection steps up to l4 (still single layer).
+    expect(css).toMatch(/\.sessionRow\.selected,\s*\.routerChildRow\.selected\s*{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--dsw-alias-border-l4\)/)
+    // childBadge resets the UA button box — no border, no background fill.
+    expect(css).toMatch(/\.childBadge\s*{[^}]*border:\s*0/)
+    expect(css).toMatch(/\.childBadge\s*{[^}]*background:\s*none/)
+    expect(css).toMatch(/\.childBadge\s*{[^}]*padding:\s*0/)
+  })
+
+  it('v11：工作区行加细框 + 低对比背景色', () => {
+    const css = readFileSync(
+      new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
+      'utf8',
+    )
+    // projectRow carries the thin frame and a low-contrast fill.
+    expect(css).toMatch(/\.projectRow\s*{[^}]*box-shadow:\s*inset 0 0 0 1px/)
+    expect(css).toMatch(/\.projectRow\s*{[^}]*background-color:\s*var\(--dsw-alias-bg-layer-1\)/)
+    // Hover deepens the fill.
+    expect(css).toMatch(/\.projectRow:hover\s*{[^}]*background-color:\s*var\(--dsw-alias-interactive-bg-hover\)/)
+    // Session rows are not given the projectRow background (only .projectRow is).
+    expect(css).not.toMatch(/\.sessionRow\s*{[^}]*background-color/)
   })
 
   it('折叠态：徽标可点（快捷方式），展开态：徽标是纯文本；两态都读 (已完成/总数)，无 +N 提示', async () => {
