@@ -314,12 +314,12 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     expect(css).not.toMatch(/to bottom right/)
   })
 
-  it('v7/v11：每行框在 .rowBox 上（单层 1px inset 边框 + margin-block）；角色图标在框外', () => {
-    // The thin frame rides on the inner `.rowBox` (§4.7 v12), not the row.
+  it('v7/v11：每行框在 .rowBox 上（单层 0.5px 发丝线 inset 边框 + margin-block）；角色图标在框外', () => {
+    // The hairline frame rides on the inner `.rowBox` (§4.7 v12), not the row.
     const frameMatch = css.match(/\.rowBox\s*\{([^}]*)\}/)
     expect(frameMatch).not.toBeNull()
     const shadowDecl = frameMatch![1].match(/box-shadow:[^;]*/)![0]
-    expect(shadowDecl).toContain('inset 0 0 0 1px')
+    expect(shadowDecl).toContain('inset 0 0 0 0.5px')
     expect(shadowDecl.includes(',')).toBe(false)
     expect(shadowDecl).not.toContain('paint-inset')
     expect(css).toContain('border-radius: var(--dsw-radius-md)')

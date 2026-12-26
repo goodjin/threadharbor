@@ -238,20 +238,21 @@ describe('父行展开标记（§4.7 / §8）', () => {
       new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
       'utf8',
     )
-    // Extract the `.rowBox { ... }` frame block (the thin 1px rule lives on the
+    // Extract the `.rowBox { ... }` frame block (the hairline rule lives on the
     // box since v12 — the role icon sits outside it).
     const frameMatch = css.match(/\.rowBox\s*\{([^}]*)\}/)
     expect(frameMatch).not.toBeNull()
     const frame = frameMatch![1]
-    // A single thin 1px rule — the old two-layer (1px + paint-inset) box-shadow
-    // pair is gone: no comma (a second layer) and no paint-inset in the shadow.
-    expect(frame).toContain('box-shadow: inset 0 0 0 1px')
+    // A single hairline 0.5px rule — the old two-layer (1px + paint-inset)
+    // box-shadow pair is gone, and 1px on a HiDPI panel read too heavy: no
+    // comma (a second layer) and no paint-inset in the shadow.
+    expect(frame).toContain('box-shadow: inset 0 0 0 0.5px')
     const shadowDecl = frame.match(/box-shadow:[^;]*/)![0]
     expect(shadowDecl.includes(',')).toBe(false)
     expect(shadowDecl).not.toContain('paint-inset')
     // Resting frame is the lighter l3; selection steps up to l4 (still single layer).
     expect(css).toContain('.rowBox.selected')
-    expect(css).toMatch(/\.rowBox\.selected\s*\{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--dsw-alias-border-l4\)/)
+    expect(css).toMatch(/\.rowBox\.selected\s*\{[^}]*box-shadow:\s*inset 0 0 0 0.5px var\(--dsw-alias-border-l4\)/)
     // The running wash now targets the box under a running row.
     expect(css).toMatch(/\.sessionRow\[data-row-running='true'\]\s*\.rowBox/)
     // childBadge resets the UA button box — no border, no background fill.
