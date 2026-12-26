@@ -549,11 +549,14 @@
   align-items: center;
   justify-content: center;
   position: relative;
+  /* A fixed 24px cell for every role icon — the expand-button form and the
+     plain span alike — so icon centres and framed boxes step exactly one
+     indent (2em) per depth. */
+  padding: 2px;
   color: var(--dsw-alias-label-caption);
 }
 
 button.roleIcon {
-  padding: 2px;
   border: 0;
   background: none;
   cursor: pointer;
@@ -723,9 +726,9 @@ button.roleIcon {
     + var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset)
     + 6px + 12px
   );
-  /* Elbow vertical centre: the row is 32px tall and rows centre their
-     content. */
-  --dsh-router-elbow-y: 16px;
+  /* Elbow vertical centre: the outer row is 36px tall (32px box + 2px
+     margin-block above and below), so the icon / box centre sits at 18px. */
+  --dsh-router-elbow-y: 18px;
   /* Elbow arm length: from the parent's icon column (the trunk) to this
      row's own icon centre — exactly one indent step (2em). */
   --dsh-router-arm-len: var(--dsh-router-indent-step);
