@@ -1,5 +1,6 @@
 .projectRow,
-.sessionRow {
+.sessionRow,
+.routerChildRow {
   display: flex;
   align-items: center;
   gap: var(--dsh-sidebar-label-gap);
@@ -13,6 +14,29 @@
   -webkit-user-select: none;
   user-select: none;
   color: var(--dsw-alias-label-primary);
+}
+
+/* The framed box inside a session / child row (§4.7 v12): border + radius +
+   hover/selection fill + running wash all ride on this inner box, so the role
+   icon outside it stays bare. A single thin 1px frame (the old two-layer
+   1px + paint-inset pair read too thick); selection steps up one border token;
+   the drag preview opts out. Establishes the offset parent for the running
+   wash `::after` so it covers exactly the box (connectors still bleed past the
+   row edges into the gap). */
+.rowBox {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  border-radius: var(--dsw-radius-md);
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
+  position: relative;
+}
+
+.rowBox.selected {
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l4);
 }
 
 @media (hover: hover) {
@@ -119,20 +143,18 @@
   height: 20px;
 }
 
-/* Session titles share the workspace icon slot and compact label gap. */
+/* Session titles share the box's compact label gap. */
 .sessionRow {
-  height: 32px;
-  gap: 0;
+  gap: 4px;
 }
 
+/* The title flexes inside the box; a small leading gap follows the role-icon
+   cell. Rows without an icon (blank, search) keep the original 12px label gap. */
 .sessionRow .title {
   margin: 0 12px 0 var(--dsh-sidebar-label-gap);
 }
 
-/* Parent rows carry the role-icon cell right after the status slot, so the
-   title keeps only a ~2-4px gap to the icon (design §4.7 v9). Rows without
-   the icon keep the original 12px label gap. */
-.sessionRow:has(.roleIconCell) .title {
+.sessionRow:has(.roleIconCell) .rowBox .title {
   margin-left: 2px;
 }
 
@@ -670,13 +692,6 @@ button.roleIcon {
   }
 }
 
-.childBadgeDot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-business-primary);
-}
-
 /* Child-row tree connectors (design §4.7 v10): the user asked for ONLY the
    "parent → its direct children" connector — the old cross-level ancestor
    trunks are gone. Each child row draws, behind the row fill
@@ -755,44 +770,33 @@ button.roleIcon {
   height: calc(var(--dsh-router-elbow-y) + 2px);
 }
 
-/* Row frame and gap (design §4.7 v11): every session row — top-level and child —
-   carries a single thin 1px low-contrast frame and the rows keep a small gap so
-   the list reads as separate items rather than one continuous stripe. The frame
-   rides on `box-shadow: inset` so it paints under the hover/selection fill
-   without a layout change and without needing overflow: hidden (connectors
-   bleed past the row edges into the gap). v11: a single 1px rule (was a 1px +
-   paint-inset pair that read too thick), resting one step lighter (l3) with the
-   selection stepping up to l4; the drag preview opts out. */
-.sessionRow,
-.routerChildRow {
+/* Row frame (design §4.7 v12): the thin 1px frame + the low-contrast fill ride
+   on the inner `.rowBox` of every session row and every child row — the role
+   icon sits outside the box (see `.roleIconCell`). The box carries `margin-
+   block` so the list reads as separate items; v11/v12: a single 1px rule (was a
+   1px + paint-inset pair that read too thick), resting one step lighter (l3)
+   with the selection stepping up to l4; the drag preview opts out. The box also
+   establishes the offset parent for the running-tint `::after` so it covers
+   exactly the box (connectors still bleed past the row edges into the gap). */
+.rowBox {
   margin-block: 2px;
-  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md);
-  /* Establishes the offset parent for the running-tint `::after` so it covers
-     exactly the row box (connectors still bleed past the edges into the gap). */
-  position: relative;
-}
-
-.sessionRow.selected,
-.routerChildRow.selected {
-  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l4);
 }
 
 .dragPreview {
   box-shadow: none;
 }
 
-/* Running-row tint (design §4.7 v11): a running session — the parent row's own
-   running state or any running direct subagent, a child row's running state —
-   lays a faint state-colour wash over the row itself so an active session reads
-   as active at a glance. It paints on a `::after` above the row's own
-   background (so it layers over the selection/hover fill and stays visible when
-   they combine) but below the row content (`z-index: 1`), and it is a low-alpha
-   colour-mix that stays legible in both themes. Drop-target markers keep their
-   own `::before` / `::after`, so the tint steps aside while a row is a drop
-   target. */
-.sessionRow[data-row-running='true']:not(.dropBefore):not(.dropAfter)::after,
-.routerChildRow[data-row-running='true']:not(.dropBefore):not(.dropAfter)::after {
+/* Running-row tint (design §4.7 v11, on the box since v12): a running session —
+   the parent row's own running state or any running direct subagent, a child
+   row's running state — lays a faint state-colour wash over the row box itself
+   so an active session reads as active at a glance. It paints on a `::after`
+   above the box's own background (so it layers over the selection/hover fill
+   and stays visible when they combine) but below the box content (`z-index: 1`),
+   and it is a low-alpha colour-mix that stays legible in both themes. Drop-
+   target markers keep their own `::before` / `::after`, so the tint steps aside
+   while a row is a drop target. */
+.sessionRow[data-row-running='true'] .rowBox:not(.dropBefore):not(.dropAfter)::after,
+.routerChildRow[data-row-running='true'] .rowBox:not(.dropBefore):not(.dropAfter)::after {
   content: '';
   position: absolute;
   inset: 0;

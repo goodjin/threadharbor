@@ -24,7 +24,10 @@
  * The leading cell is ONE role icon (§4.7 v9): mapped from the role name via
  * `resolveRoleIcon`; it is itself the expand button when the child owns
  * children of its own (three-state cycle, same store as the parent), a plain
- * decorative glyph otherwise. A running child animates the icon.
+ * decorative glyph otherwise. A running child animates the icon. The row is a
+ * flex line [icon cell][box] (§4.7 v12): the icon sits outside the framed
+ * box, which carries the thin frame, hover/selection fill, running wash, and
+ * the title / role tag / work label.
  */
 
 import clsx from 'clsx'
@@ -166,15 +169,17 @@ export function RouterChildRow({
             </span>
           )}
       </span>
-      <span className={css.title}>{child.title || child.roleName || child.childSessionId}</span>
-      {child.roleName !== undefined && (
-        <span className={css.routerChildRoleTag}>{child.roleName}</span>
-      )}
-      <span className={css.rowResting}>
-        {child.workLabel !== undefined
-          ? <span className={css.time}>{child.workLabel}</span>
-          : <span className={css.time}>{timeLabel(child.createdAt, now, t)}</span>}
-      </span>
+      <div className={clsx(css.rowBox, selected && css.selected)}>
+        <span className={css.title}>{child.title || child.roleName || child.childSessionId}</span>
+        {child.roleName !== undefined && (
+          <span className={css.routerChildRoleTag}>{child.roleName}</span>
+        )}
+        <span className={css.rowResting}>
+          {child.workLabel !== undefined
+            ? <span className={css.time}>{child.workLabel}</span>
+            : <span className={css.time}>{timeLabel(child.createdAt, now, t)}</span>}
+        </span>
+      </div>
     </div>
   )
 }

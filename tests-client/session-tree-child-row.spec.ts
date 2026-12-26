@@ -231,6 +231,25 @@ describe('子行渲染（设计 §4.7）', () => {
     await act(async () => { root.unmount() })
   })
 
+  it('v12：角色图标在框外（.rowBox 之外），标题/角色标签/工作标签在框内', async () => {
+    const { container, root } = await mount({
+      childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', workLabel: '进行中', running: false, createdAt: 1,
+    })
+    const el = row(container)
+    const box = el.querySelector('[class*="rowBox"]')!
+    expect(box).not.toBeNull()
+    // The icon is a direct child of the row, a sibling of the box — not inside it.
+    const icon = el.querySelector('[data-role-icon]')!
+    expect(icon).not.toBeNull()
+    expect(box.contains(icon)).toBe(false)
+    expect(el.firstElementChild?.contains(icon) ?? false).toBe(true)
+    // The title, the role tag, and the work label live inside the box.
+    expect(box.contains(el.querySelector('[class*="title"]')!)).toBe(true)
+    expect(box.contains(el.querySelector('[class*="roleTag"]')!)).toBe(true)
+    expect(box.textContent).toContain('进行中')
+    await act(async () => { root.unmount() })
+  })
+
   it('子行用到的键中英双语齐（时间桶与相对时间）', async () => {
     // 时间桶键：相对时间格式化用到的六个桶（词典键带 time. 前缀）。
     for (const key of ['time.now', 'time.minutes', 'time.hours', 'time.days', 'time.months', 'time.years']) {
@@ -295,21 +314,23 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     expect(css).not.toMatch(/to bottom right/)
   })
 
-  it('v7/v11：每行一个细框 + 行间距（单层 1px inset 边框 + margin-block）', () => {
-    expect(css).toContain('margin-block: 2px')
-    // A single thin 1px rule; the old two-layer (1px + paint-inset) shadow pair
-    // is gone — the shared frame block's box-shadow has no second layer.
-    const frameMatch = css.match(/\.sessionRow,\s*\.routerChildRow\s*\{([^}]*)\}/)
+  it('v7/v11：每行框在 .rowBox 上（单层 1px inset 边框 + margin-block）；角色图标在框外', () => {
+    // The thin frame rides on the inner `.rowBox` (§4.7 v12), not the row.
+    const frameMatch = css.match(/\.rowBox\s*\{([^}]*)\}/)
     expect(frameMatch).not.toBeNull()
     const shadowDecl = frameMatch![1].match(/box-shadow:[^;]*/)![0]
     expect(shadowDecl).toContain('inset 0 0 0 1px')
     expect(shadowDecl.includes(',')).toBe(false)
     expect(shadowDecl).not.toContain('paint-inset')
     expect(css).toContain('border-radius: var(--dsw-radius-md)')
-    // The selected frame steps up one border token; the drag preview opts out.
-    expect(css).toContain('.sessionRow.selected,')
-    expect(css).toContain('.routerChildRow.selected')
-    expect(css).toContain('.dragPreview')
+    // The selection frame steps up one border token.
+    expect(css).toContain('.rowBox.selected')
+    // The row is a flex line [icon cell][box]; the box takes the remaining width.
+    expect(css).toMatch(/\.rowBox\s*\{[^}]*flex:\s*1/)
+    // The childBadge resets the UA button box — no border, no background fill.
+    expect(css).toMatch(/\.childBadge\s*\{[^}]*border:\s*0/)
+    expect(css).toMatch(/\.childBadge\s*\{[^}]*background:\s*none/)
+    expect(css).toMatch(/\.childBadge\s*\{[^}]*padding:\s*0/)
   })
 
   it('v11：活跃子行加 data-row-running，CSS 有低对比背景规则', async () => {

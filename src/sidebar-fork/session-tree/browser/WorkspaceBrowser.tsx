@@ -907,8 +907,6 @@ function SessionTree({
           const parentMode = expansionStore.modeOf(node.id)
           const childEntries = routerChildEntries.get(node.id) ?? []
           const childExpanded = hasChildren && expansionStore.isExpanded(node.id)
-          const activeChildren = rawChildren.filter(node =>
-            node.childSessionId === selectedSessionId || expansionStore.childActiveAt(nodeActivityFor(node), now)).length
           return (
             <Fragment key={node.id}>
             <SessionNodeItem
@@ -929,7 +927,6 @@ function SessionTree({
               expanded={childExpanded}
               treeState={parentMode}
               treeChildren={rawChildren.length}
-              treeActiveChildren={activeChildren}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
               treeDoneChildren={doneChildrenByParent.get(node.id) ?? 0}
             />
@@ -1203,7 +1200,6 @@ function FlatList({
               expanded={childExpanded}
               treeState={expansionStore.modeOf(node.id)}
               treeChildren={rawChildren.length}
-              treeActiveChildren={0}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
               treeDoneChildren={doneChildrenByParent.get(node.id) ?? 0}
             />

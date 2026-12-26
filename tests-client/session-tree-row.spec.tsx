@@ -150,6 +150,12 @@ describe('父行展开标记（§4.7 / §8）', () => {
     const toggle = toggleButton(container)
     const leading = container.querySelector('[data-leading-entry]')!
     expect(toggle.parentElement).not.toBe(leading.parentElement)
+    // v12: the frame and the leading slot live on the inner box; the role icon
+    // stays outside it (a sibling of the box, not a descendant).
+    const box = container.querySelector('[class*="rowBox"]')!
+    expect(box).not.toBeNull()
+    expect(leading.closest('[class*="rowBox"]')).not.toBeNull()
+    expect(box.contains(toggle)).toBe(false)
     await act(async () => { root.unmount() })
   })
 
@@ -217,9 +223,10 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(css).toContain('margin-inline-start: 6px')
     // No negative margin pulling the arrow toward the status dot.
     expect(css).not.toContain('margin-inline-start: calc(-1')
-    // Only rows that actually carry the arrow cell tighten the title gap;
-    // plain rows keep the original 6px label gap.
-    expect(css).toContain('.sessionRow:has(.roleIconCell) .title')
+    // Only rows that actually carry the role-icon cell tighten the title gap;
+    // plain rows keep the original 12px label gap. The title now lives inside the
+    // framed box, so the selectors are scoped to `.rowBox`.
+    expect(css).toContain('.sessionRow:has(.roleIconCell) .rowBox .title')
     expect(css).toContain('.sessionRow .title')
     // The arrow glyph is bigger than the old 14px.
     expect(css).toContain('width: 16px')
@@ -231,8 +238,9 @@ describe('父行展开标记（§4.7 / §8）', () => {
       new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
       'utf8',
     )
-    // Extract the shared `.sessionRow, .routerChildRow { ... }` frame block.
-    const frameMatch = css.match(/\.sessionRow,\s*\.routerChildRow\s*\{([^}]*)\}/)
+    // Extract the `.rowBox { ... }` frame block (the thin 1px rule lives on the
+    // box since v12 — the role icon sits outside it).
+    const frameMatch = css.match(/\.rowBox\s*\{([^}]*)\}/)
     expect(frameMatch).not.toBeNull()
     const frame = frameMatch![1]
     // A single thin 1px rule — the old two-layer (1px + paint-inset) box-shadow
@@ -242,11 +250,16 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(shadowDecl.includes(',')).toBe(false)
     expect(shadowDecl).not.toContain('paint-inset')
     // Resting frame is the lighter l3; selection steps up to l4 (still single layer).
-    expect(css).toMatch(/\.sessionRow\.selected,\s*\.routerChildRow\.selected\s*{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--dsw-alias-border-l4\)/)
+    expect(css).toContain('.rowBox.selected')
+    expect(css).toMatch(/\.rowBox\.selected\s*\{[^}]*box-shadow:\s*inset 0 0 0 1px var\(--dsw-alias-border-l4\)/)
+    // The running wash now targets the box under a running row.
+    expect(css).toMatch(/\.sessionRow\[data-row-running='true'\]\s*\.rowBox/)
     // childBadge resets the UA button box — no border, no background fill.
     expect(css).toMatch(/\.childBadge\s*{[^}]*border:\s*0/)
     expect(css).toMatch(/\.childBadge\s*{[^}]*background:\s*none/)
     expect(css).toMatch(/\.childBadge\s*{[^}]*padding:\s*0/)
+    // The active-child emphasis dot is gone.
+    expect(css).not.toContain('.childBadgeDot')
   })
 
   it('v11：工作区行加细框 + 低对比背景色', () => {
@@ -263,6 +276,25 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(css).not.toMatch(/\.sessionRow\s*{[^}]*background-color/)
   })
 
+  it('v12：角色图标在框外（.rowBox 之外），标题/徽标在框内；徽标无活跃小圆点', async () => {
+    const { container, root } = await mount({
+      node: node(), treeState: 'collapsed', treeChildren: 3, treeDoneChildren: 1,
+    })
+    const rowEl = container.querySelector('[data-row-key^="session:"]')!
+    const box = rowEl.querySelector('[class*="rowBox"]')!
+        expect(box).not.toBeNull()
+    // The role icon is the row's first cell, a sibling of the box — not inside it.
+    const icon = rowEl.querySelector('[data-role-icon]')!
+    expect(icon).not.toBeNull()
+    expect(box.contains(icon)).toBe(false)
+    // The collapsed-mode badge is a shortcut button, living inside the box.
+    const badge = box.querySelector<HTMLButtonElement>('button[data-child-count]')
+    expect(badge).not.toBeNull()
+    // No active-child emphasis dot anywhere (the (已完成/总数) readout is pure numbers).
+    expect(container.querySelector('[data-child-active]')).toBeNull()
+    expect(container.querySelector('.childBadgeDot')).toBeNull()
+    await act(async () => { root.unmount() })
+  })
   it('折叠态：徽标可点（快捷方式），展开态：徽标是纯文本；两态都读 (已完成/总数)，无 +N 提示', async () => {
     // collapsed: badge is a button (shortcut), "(1/3)", no +N hint anywhere.
     const collapsed = await mount({
