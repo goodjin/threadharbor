@@ -737,30 +737,29 @@ export function SessionNodeItem({
           {title}
         </MarqueeText>
       </div>
-      {/* Trailing readout (§4.7 v15): time / status slot / subagent progress
-          badge / pinned marker, now a sibling AFTER the framed box rather than
-          inside it — the frame hugs the title and the badge rides outside it,
-          on the same line, vertically centred by the row's `align-items`.
-          Blank rows have no first prompt, so none of these render. */}
+      {/* Right-side readout group (§4.7 v15, v16): the time/status cluster
+          and the sub-session badge ride together at the FAR RIGHT of the row
+          (auto margin) — outside the framed box, which hugs the title on the
+          left. On hover the time cluster yields to the row actions while the
+          badge stays visible in place. Blank rows render none of this. */}
       {!row.blank && (
-        <span className={css.rowResting}>
-          <span
-            className={clsx(css.time, primaryStatus.trailingLabel === undefined && css.timestamp)}
-            aria-hidden={primaryStatus.trailingLabel === undefined ? undefined : true}
-          >
-            {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
+        <span className={css.rowMeta}>
+          <span className={css.rowResting}>
+            <span
+              className={clsx(css.time, primaryStatus.trailingLabel === undefined && css.timestamp)}
+              aria-hidden={primaryStatus.trailingLabel === undefined ? undefined : true}
+            >
+              {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
+            </span>
+            {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
+            {row.pinned && !row.archived && <PinnedIndicator t={t} />}
           </span>
-          {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
-          {/* Subagent progress badge (§4.6 v5, style 3; §4.7 v8, v12, v15):
+          {/* Subagent progress badge (§4.6 v5, style 3; §4.7 v8, v12, v15, v16):
               "(done/total)" — the reported-done direct children over all direct
-              children, pure data with no wording. v15: it sits OUTSIDE the
-              framed box (a row sibling after it), so the frame no longer wraps
-              the badge. Renders after the trailing slot so it never displaces
-              the official status/time area. In the collapsed mode it is a
-              shortcut that cycles the row open (the expand icon is present too
-              — the badge is never the only way in); in any expanded mode it is
-              a plain readout. v12: the "(已完成/总数)" readout carries no active
-              dot. */}
+              children, pure data with no wording. v16: it is the rightmost item
+              of the row (after the time cluster, before the hover actions) so
+              it stays visible while the time cluster yields on hover, and the
+              row reads [icon] [box: title] … [time] [(done/total)]. */}
           {treeChildren > 0 && (treeState === 'collapsed' ? (
             <button
               type="button"
@@ -781,7 +780,6 @@ export function SessionNodeItem({
               {treeT?.('tree.progress', { done: treeDoneChildren, total: treeChildren })}
             </span>
           ))}
-          {row.pinned && !row.archived && <PinnedIndicator t={t} />}
         </span>
       )}
       {/* The strip's clicks stay in the strip: the trigger and every

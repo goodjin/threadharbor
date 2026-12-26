@@ -304,6 +304,43 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(container.querySelector('.childBadgeDot')).toBeNull()
     await act(async () => { root.unmount() })
   })
+  it('v16：右端读数组分到行最右（rowMeta 自动外边距）；徽标是行内最右项、在框外；悬停/选中底色只落在框上', async () => {
+    const { container, root } = await mount({
+      node: node(), treeState: 'collapsed', treeChildren: 3, treeDoneChildren: 1,
+    })
+    const rowEl = container.querySelector('[data-row-key^="session:"]')!
+    const box = rowEl.querySelector('[class*="rowBox"]')!
+    const meta = rowEl.querySelector('[class*="rowMeta"]')!
+    expect(meta).not.toBeNull()
+    // The right-side group is a sibling AFTER the framed box (not inside it).
+    expect(box.contains(meta)).toBe(false)
+    expect(meta.previousElementSibling).toBe(box)
+    // It holds the time cluster and the badge; the badge is its last (rightmost) child.
+    expect(meta.querySelector('[class*="rowResting"]')).not.toBeNull()
+    const badge = meta.querySelector('[data-child-count]')!
+    expect(badge).not.toBeNull()
+    expect(meta.lastElementChild).toBe(badge)
+    // Nothing after the group except the hover actions strip.
+    const after = meta.nextElementSibling
+    expect(after === null || after.className.includes('rowActions')).toBe(true)
+    await act(async () => { root.unmount() })
+
+    const css = readFileSync(
+      new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
+      'utf8',
+    )
+    // The group pins itself to the far right with an auto inline margin.
+    expect(css).toMatch(/\.rowMeta\s*\{[^}]*margin-inline-start:\s*auto/)
+    // Hover / selection fills ride the framed box only — the bare icon outside
+    // it never sits inside a fill, and the row itself is not filled.
+    expect(css).toMatch(/\.sessionRow:hover\s+\.rowBox\s*\{[^}]*background-color:\s*var\(--dsw-alias-interactive-bg-hover\)/)
+    expect(css).not.toMatch(/\.sessionRow:hover\s*\{\s*background-color/)
+    expect(css).not.toMatch(/\.sessionRow\.selected\s*\{[^}]*background-color/)
+    expect(css).not.toMatch(/\.sessionRow\.menuOpen\s*\{[^}]*background-color/)
+    expect(css).toMatch(/\.sessionRow\.menuOpen\s+\.rowBox\s*\{[^}]*background-color/)
+    expect(css).toMatch(/\.rowBox\.selected\s*\{[^}]*background-color:\s*var\(--dsw-alias-interactive-bg-hover\)/)
+  })
+
   it('折叠态：徽标可点（快捷方式），展开态：徽标是纯文本；两态都读 (已完成/总数)，无 +N 提示', async () => {
     // collapsed: badge is a button (shortcut), "(1/3)", no +N hint anywhere.
     const collapsed = await mount({
