@@ -10,7 +10,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { buildRouterChildTree } from '../src/sidebar-fork/session-tree/browser/router-children.ts'
+import { buildRouterChildTree, sortChildNodesByActivity } from '../src/sidebar-fork/session-tree/browser/router-children.ts'
 
 // `useRouterChildIndex` is a React hook (needs a component context to run), so
 // its merge logic is exercised through the exported pure derivation plus the
@@ -95,5 +95,51 @@ describe('buildRouterChildTree', () => {
     ], () => [])
     const node = tree.childrenByParent.get('root-1')?.[0]
     expect(node).toMatchObject({ roleName: '前端程序员', workLabel: '进行中', running: true })
+  })
+})
+
+describe('sortChildNodesByActivity（展示顺序，§4.7 v13：活跃优先）', () => {
+  it('活跃子会话排前面、不活跃排后面；两组内部保持 createdAt 升序、再按 id', () => {
+    const tree = buildRouterChildTree([
+      { childSessionId: 'idle-early', parentSessionId: 'root-1', running: false, createdAt: 100 },
+      { childSessionId: 'busy-late', parentSessionId: 'root-1', running: true, createdAt: 500 },
+      { childSessionId: 'busy-early', parentSessionId: 'root-1', running: true, createdAt: 200 },
+      { childSessionId: 'idle-mid', parentSessionId: 'root-1', running: false, createdAt: 300 },
+    ], () => [])
+    const nodes = tree.childrenByParent.get('root-1') ?? []
+    // Derivation order is untouched (createdAt ascending).
+    expect(nodes.map(n => n.childSessionId)).toEqual(['idle-early', 'busy-early', 'idle-mid', 'busy-late'])
+    const sorted = sortChildNodesByActivity(nodes, node => node.running)
+    expect(sorted.map(n => n.childSessionId)).toEqual(['busy-early', 'busy-late', 'idle-early', 'idle-mid'])
+  })
+
+  it('10 分钟内的 lastActivity 也算活跃；不活跃按 createdAt 内部排序', () => {
+    const tree = buildRouterChildTree([
+      { childSessionId: 'a', parentSessionId: 'root-1', running: false, createdAt: 100, updatedAt: 9 * 60 * 1000 },
+      { childSessionId: 'b', parentSessionId: 'root-1', running: false, createdAt: 200, updatedAt: 11 * 60 * 1000 },
+    ], () => [])
+    const nodes = tree.childrenByParent.get('root-1') ?? []
+    const sorted = sortChildNodesByActivity(nodes, node => node.lastActivity !== undefined && node.lastActivity > 11 * 60 * 1000)
+    expect(sorted.map(n => n.childSessionId)).toEqual(['a', 'b'])
+  })
+
+  it('不改动入参数组（纯展示层）', () => {
+    const nodes = [
+      { childSessionId: 'b', running: false, createdAt: 2, depth: 1 },
+      { childSessionId: 'a', running: true, createdAt: 1, depth: 1 },
+    ] as never
+    const sorted = sortChildNodesByActivity(nodes, (node: never) => (node as { running: boolean }).running)
+    expect(sorted.map(n => n.childSessionId)).toEqual(['a', 'b'])
+    expect(nodes.map(n => n.childSessionId)).toEqual(['b', 'a'])
+  })
+
+  it('当前选中的子会话视为活跃（与「选中例外」口径一致），排在不活跃前面', () => {
+    const tree = buildRouterChildTree([
+      { childSessionId: 'idle-old', parentSessionId: 'root-1', running: false, createdAt: 100 },
+      { childSessionId: 'idle-new', parentSessionId: 'root-1', running: false, createdAt: 200 },
+    ], () => [])
+    const nodes = tree.childrenByParent.get('root-1') ?? []
+    const sorted = sortChildNodesByActivity(nodes, node => node.childSessionId === 'idle-new')
+    expect(sorted.map(n => n.childSessionId)).toEqual(['idle-new', 'idle-old'])
   })
 })

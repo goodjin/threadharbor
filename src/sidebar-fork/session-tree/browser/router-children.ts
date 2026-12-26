@@ -41,6 +41,25 @@ export interface RouterChildTree {
   readonly parentOf: ReadonlyMap<string, string>
 }
 
+/**
+ * Display order within a sibling group: active children first, inactive
+ * after; each group keeps the derivation's order (createdAt ascending, then
+ * id) — display only, `buildRouterChildTree`'s own order is unchanged.
+ */
+export function sortChildNodesByActivity(
+  nodes: readonly RouterChildNode[],
+  isActive: (node: RouterChildNode) => boolean,
+): RouterChildNode[] {
+  if (nodes.length < 2) return [...nodes]
+  return [...nodes].sort((a, b) => {
+    const aActive = isActive(a)
+    const bActive = isActive(b)
+    if (aActive !== bActive) return aActive ? -1 : 1
+    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt
+    return a.childSessionId < b.childSessionId ? -1 : a.childSessionId > b.childSessionId ? 1 : 0
+  })
+}
+
 export interface RouterIndexRow {
   readonly childSessionId: string
   readonly parentSessionId?: string

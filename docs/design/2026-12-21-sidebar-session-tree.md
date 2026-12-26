@@ -290,7 +290,8 @@ buildRouterChildTree(rows, childrenOf, maxDepth = 8)
 
   - 父会话的来源：优先用行里的 `parentSessionId`（Router 在派发时写入，§5.1）；行里没有时回退到会话目录 `childrenOf(sessionId)`（目录条目缺 `parentId` 时不算有父）。两条路都定不出父会话的行不进树，**不回退成自环**（`useRouterChildSources.ts`）。
   - 只保留在合并索引里的 id；非 Router 来源的子会话即使出现在目录里也不进树。
-  - 兄弟排序：按 `createdAt` 升序，再按 id（`createdAt` 只用于排序，不用于新子会话判定）。
+  - 兄弟排序：`buildRouterChildTree` 的基础排序仍按 `createdAt` 升序、再按 id（测试依赖它，不改）。
+  - **展示顺序（2026-12-26 补记 v13，用户要求「子会话列表里活跃的会话也要放前面」）**：同一父会话的直接子会话在界面上**活跃排前面、不活跃排后面**，两组内部保持基础排序（`createdAt` 升序、再按 id）。活跃口径与隐藏规则一致：实时状态表 running → 会话清单 running → 数据源行 running → workLabel「进行中」，或 `lastActivity` 距今 < 10 分钟；当前选中的子会话视为活跃（与「选中例外」一致）。只改展示顺序，不改数据推导与计数徽标；不活跃的行仍在 `all` 模式才显示。纯函数 `sortChildNodesByActivity(nodes, isActive)`（`router-children.ts`），`WorkspaceBrowser` 的两处展示 memo（SessionTree / FlatList 的 `routerChildEntries`）与递归组件 `RouterChildBranch` 都按它排序。
   - visited 集防环；深度超过 `maxDepth` 不再展开（Router 实际上限 2 层，8 只是保险）。
   - 同一子会话出现在两个父会话下时，按确定性顺序取第一个。
 - 子行显示口径（N4/N5）：
@@ -360,10 +361,10 @@ createTreeExpansionStore(): {
 | all / active 模式下点击展开按钮 | 回 collapsed，记 manualCollapse |
 | 选中的子会话不活跃 | 仍显示，保持祖先链展开（选中例外） |
 
-### 4.7 子行（v2 改主标题；v4 改多层递归与父行箭头位置；v5 改样式与父行徽标；v9 改角色图标；v10 改树线与缩进；v11 改行框/工作区底色/活跃底色；v12 改整行缩进/图标移到框外/徽标去活跃点）
+### 4.7 子行（v2 改主标题；v4 改多层递归与父行箭头位置；v5 改样式与父行徽标；v9 改角色图标；v10 改树线与缩进；v11 改行框/工作区底色/活跃底色；v12 改整行缩进/图标移到框外/徽标去活跃点；v13 改子会话列表活跃优先）
 
 - 新组件 `RouterChildRow.tsx`：子行自身有 Router 子会话时也显示展开箭头（`hasChildren` / `expanded` / `onCycleExpand`，与父行共用同一个 `expansionStore`，点箭头 `stopPropagation` 不打开会话）。`hasChildren` 由未过滤的推导结果（`allChildrenByParent`）判断，渲染用过滤后的可见集合，所以 `active` 模式下被隐藏的子行仍显示自己的展开箭头。子行不显示「+N」提示（该提示已随 v8 口径整体去掉）。
-- 多层递归：`WorkspaceBrowser` 的 `RouterChildBranch` 递归渲染子节点（SessionTree 与 FlatList 两处都走它），用 `allChildrenByParent.get(childSessionId)` 判断该子行是否有下一层、用 `expansionStore.isExpanded(childSessionId)` / `cycle(childSessionId)` 控制展开收起；每层有独立 `role="group"` 容器。
+- 多层递归：`WorkspaceBrowser` 的 `RouterChildBranch` 递归渲染子节点（SessionTree 与 FlatList 两处都走它），用 `allChildrenByParent.get(childSessionId)` 判断该子行是否有下一层、用 `expansionStore.isExpanded(childSessionId)` / `cycle(childSessionId)` 控制展开收起；每层有独立 `role="group"` 容器。**展示顺序**：递归渲染的子节点与顶层一样按「活跃优先」排序（同一父会话的直接子会话里活跃排前、不活跃排后，两组内部保持 `createdAt` 升序再按 id），即 `sortChildNodesByActivity` 递归路径同样生效。
 - 行上的内容：**主标题是会话标题**（`displayTitle`）；角色名作为小标签显示在主标题旁边；工作状态（`workLabel`）作为副文本；运行中显示状态点（与官方行首状态点同源）。运行判定顺序：官方实时状态表 `status?.running`（`useSessionStatus`，键为 childId）→ 会话清单 `sessions.byId[child].running` → 数据源行 `running` → `workLabel === '进行中'`。
 - 点击整行调 `injected.open(childSessionId)`（即 `ctx.uiWorkspace.openSession`）；选中态用官方行同一套类名。
 - 不挂拖拽、菜单、悬停卡片、行尾按钮，不进搜索。

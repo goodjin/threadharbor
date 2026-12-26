@@ -65,7 +65,7 @@ import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from './stores.ts'
 import { WorkspacePickFlow } from './WorkspacePicker.tsx'
 import { createTreeExpansionStore, type ChildEntry } from './expansion-store.ts'
 import { useRouterChildIndex, type RouterChildIndex } from './useRouterChildSources.ts'
-import type { RouterChildNode } from './router-children.ts'
+import { sortChildNodesByActivity, type RouterChildNode } from './router-children.ts'
 import { SESSION_TREE_SOURCE_ID, type SessionTreeSourceRow } from '../sources.ts'
 import css from './WorkspaceBrowser.module.css'
 
@@ -422,6 +422,7 @@ function RouterChildBranch({
   t,
   treeT,
   rowFilter,
+  childIsActive,
 }: {
   parentId: string
   childrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>
@@ -437,14 +438,21 @@ function RouterChildBranch({
   treeT: WorkspaceBrowserProps['treeT']
   /** Per-parent activity predicate used by `active` mode filtering. */
   rowFilter?: ((node: RouterChildNode) => boolean) | undefined
+  /** Activity predicate for the display sort (§4.7 v13). */
+  childIsActive: (node: RouterChildNode) => boolean
 }) {
   const rawEntries = childrenByParent.get(parentId) ?? []
   if (rawEntries.length === 0) return null
   const entries = rowFilter === undefined ? rawEntries : rawEntries.filter(rowFilter)
   if (entries.length === 0) return null
+  // Display order (§4.7 v13): active first, inactive after, each group
+  // keeping the derivation's createdAt/id order — same rule as the top-level
+  // rows. In `active` mode the filter already kept only active rows plus the
+  // selected one, so this stays a no-op there.
+  const ordered = sortChildNodesByActivity(entries, childIsActive)
   return (
     <>
-      {entries.map((child, index) => {
+      {ordered.map((child, index) => {
         const kids = allChildrenByParent.get(child.childSessionId) ?? []
         const hasChildren = kids.length > 0
         const expanded = hasChildren && expansionStore.isExpanded(child.childSessionId)
@@ -469,7 +477,7 @@ function RouterChildBranch({
               hasChildren={hasChildren}
               expanded={expanded}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(child.childSessionId) } : undefined}
-              isLast={index === entries.length - 1}
+              isLast={index === ordered.length - 1}
             />
             {expanded && (
               <div role="group">
@@ -485,6 +493,7 @@ function RouterChildBranch({
                   t={t}
                   treeT={treeT}
                   rowFilter={rowFilter}
+                  childIsActive={childIsActive}
                 />
               </div>
             )}
@@ -725,17 +734,12 @@ function SessionTree({
           return expansionStore.childActiveAt(nodeActivityFor(node), now)
         })
       if (visible.length === 0) continue
-      const list = byParent.get(parentId)
-      if (list === undefined) byParent.set(parentId, [...visible])
-      else list.push(...visible)
-    }
-    for (const list of byParent.values()) {
-      list.sort((a, b) => (a.createdAt !== b.createdAt
-        ? a.createdAt - b.createdAt
-        : a.childSessionId < b.childSessionId ? -1 : a.childSessionId > b.childSessionId ? 1 : 0))
+      byParent.set(parentId, sortChildNodesByActivity(visible, node =>
+        node.childSessionId === selectedSessionId
+        || expansionStore.childActiveAt(nodeActivityFor(node), now)))
     }
     return byParent
-  }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId])
+  }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
   // Per-child activity facts (running / last activity) for the inactive rule.
   // Total children per parent (unfiltered) for the count badge and the +N hint.
   const routerChildTotals = useMemo(() => {
@@ -948,6 +952,9 @@ function SessionTree({
                     : (node: RouterChildNode) =>
                         node.childSessionId === selectedSessionId
                         || expansionStore.childActiveAt(nodeActivityFor(node), now)}
+                  childIsActive={(node: RouterChildNode) =>
+                    node.childSessionId === selectedSessionId
+                    || expansionStore.childActiveAt(nodeActivityFor(node), now)}
                 />
               </div>
             )}
@@ -1106,7 +1113,9 @@ function FlatList({
         : nodes.filter(node => node.childSessionId === selectedSessionId
           || expansionStore.childActiveAt(nodeActivityFor(node), now))
       if (visible.length === 0) continue
-      byParent.set(parentId, [...visible])
+      byParent.set(parentId, sortChildNodesByActivity(visible, node =>
+        node.childSessionId === selectedSessionId
+        || expansionStore.childActiveAt(nodeActivityFor(node), now)))
     }
     return byParent
   }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
@@ -1216,6 +1225,9 @@ function FlatList({
                   childTitle={childTitle}
                   t={t}
                   treeT={treeT}
+                  childIsActive={(node: RouterChildNode) =>
+                    node.childSessionId === selectedSessionId
+                    || expansionStore.childActiveAt(nodeActivityFor(node), now)}
                 />
               </div>
             )}

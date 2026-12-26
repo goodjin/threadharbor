@@ -489,4 +489,74 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     expect(mounted.container.querySelector('button[data-tree-toggle]')).toBeNull()
     await act(async () => { mounted.root.unmount() })
   })
+
+  for (const groupBy of ['workspace', 'flat'] as const) {
+    it(`v13 展示顺序：展开 all 后活跃子行排前面、不活跃在后，组内仍 createdAt 升序（${groupBy}）`, async () => {
+      // child-1/child-2 are running (active); child-3/4/5 carry a lastActivity
+      // well past the 10-minute window (inactive). createdAt values are chosen
+      // so each group's intra-group order is observable: the active pair has
+      // child-2 (100) before child-1 (200); the idle triple is 300/400/500.
+      const rows: SessionTreeSourceRow[] = [
+        { childSessionId: 'child-3', parentSessionId: 'parent', roleName: '调研员', workLabel: '待处理', createdAt: 300, updatedAt: 301, running: false },
+        { childSessionId: 'child-4', parentSessionId: 'parent', roleName: '评审员', workLabel: '待处理', createdAt: 400, updatedAt: 401, running: false },
+        { childSessionId: 'child-1', parentSessionId: 'parent', roleName: '前端程序员', workLabel: '进行中', createdAt: 200 },
+        { childSessionId: 'child-2', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '进行中', createdAt: 100 },
+        { childSessionId: 'child-5', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '已报告', createdAt: 500, updatedAt: 501, running: false },
+      ]
+      const mounted = await mountBrowser({ sourceRows: rows, groupBy })
+      const parentRow = row(mounted.container, 'session:parent')!
+      await act(async () => {
+        parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
+          .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      await act(async () => { await Promise.resolve() })
+      const rendered = [...mounted.container.querySelectorAll('[data-row-key^="router-child:"]')]
+        .map(el => el.getAttribute('data-row-key')!)
+      // Active first (child-2 before child-1: intra-group createdAt 100 < 200),
+      // then inactive in createdAt order.
+      expect(rendered).toEqual([
+        'router-child:child-2',
+        'router-child:child-1',
+        'router-child:child-3',
+        'router-child:child-4',
+        'router-child:child-5',
+      ])
+      await act(async () => { mounted.root.unmount() })
+    })
+
+    it(`v13 多层：孙辈同样活跃优先（${groupBy}）`, async () => {
+      // child-1 has two grandchildren: g-idle (older, inactive — its
+      // lastActivity is well past the 10-minute window) and g-busy (newer,
+      // running). With parent + child-1 expanded, the grandchild rows must
+      // still put the active one first.
+      const rows: SessionTreeSourceRow[] = [
+        { childSessionId: 'child-1', parentSessionId: 'parent', roleName: '前端程序员', workLabel: '进行中', createdAt: 100 },
+        { childSessionId: 'g-idle', parentSessionId: 'child-1', roleName: '架构设计工程师', workLabel: '已完成', createdAt: 50, updatedAt: 100, running: false },
+        { childSessionId: 'g-busy', parentSessionId: 'child-1', roleName: '架构设计工程师', workLabel: '进行中', running: true, createdAt: 300 },
+      ]
+      const mounted = await mountBrowser({ sourceRows: rows, groupBy })
+      const parentRow = row(mounted.container, 'session:parent')!
+      expect(parentRow).not.toBeNull()
+      await act(async () => {
+        parentRow!.querySelector<HTMLButtonElement>('button[data-child-count]')!
+          .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      await act(async () => { await Promise.resolve() })
+      const child1 = row(mounted.container, 'router-child:child-1')
+      expect(child1).not.toBeNull()
+      await act(async () => {
+        child1!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!
+          .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      await act(async () => { await Promise.resolve() })
+      const grandKeys = [...mounted.container.querySelectorAll('[data-row-key^="router-child:g-"]')]
+        .map(el => el.getAttribute('data-row-key')!)
+      expect(grandKeys).toEqual(['router-child:g-busy', 'router-child:g-idle'])
+      // The active grandchild opens normally.
+      const gBusy = row(mounted.container, 'router-child:g-busy')!
+      await act(async () => { gBusy.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+      expect(mounted.open).toHaveBeenCalledWith('g-busy')
+      await act(async () => { mounted.root.unmount() })
+    })
+  }
 })
