@@ -756,16 +756,19 @@ button.roleIcon {
   /* Elbow vertical centre: the outer row is 36px tall (32px box + 2px
      margin-block above and below), so the icon / box centre sits at 18px. */
   --dsh-router-elbow-y: 18px;
-  /* Elbow arm length: from the parent's icon column (the trunk) to this
-     row's own icon centre — exactly one indent step (2em). */
-  --dsh-router-arm-len: var(--dsh-router-indent-step);
+  /* Elbow arm length: from the parent's icon column (the trunk) to just
+     before this row's own icon box. One indent step reaches the icon CENTRE
+     (2em); the 24px icon box is 12px wide on each side of that centre, so
+     stop 12px + a 2px gap short of it — the elbow ends beside the glyph
+     instead of running into the icon (v18). */
+  --dsh-router-arm-len: calc(var(--dsh-router-indent-step) - 12px - 2px);
   /* Each depth level indents two characters (2em) — depth 1 sits one step
      in from the top-level parent row. */
   --dsh-workspace-indent: calc(var(--dsh-router-indent-step) * var(--dsh-router-child-depth, 1));
   position: relative;
   /* Elbow's horizontal arm: a 2px rule at the elbow line from the trunk
-     column to the row's own icon centre, so trunk + arm read as the box
-     drawing ├ / └. */
+     column to just short of this row's icon box, so trunk + arm read as the
+     box drawing ├ / └ and still leave a gap before the role icon. */
   background-image: linear-gradient(var(--dsw-alias-label-caption), var(--dsw-alias-label-caption));
   background-size: var(--dsh-router-arm-len) 2px;
   background-position: var(--dsh-router-trunk-x) calc(var(--dsh-router-elbow-y) - 1px);

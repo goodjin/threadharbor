@@ -304,9 +304,11 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     expect(css).toContain('--dsh-router-indent-step: 2em')
     expect(css).toContain('--dsh-router-depth-offset')
     expect(css).toContain('--dsh-workspace-indent: calc(var(--dsh-router-indent-step) * var(--dsh-router-child-depth, 1))')
-    // The arm spans exactly one indent step: from the parent icon column to
-    // this row's own icon centre.
-    expect(css).toContain('--dsh-router-arm-len: var(--dsh-router-indent-step)')
+    // The arm runs from the parent icon column to just short of this row's
+    // icon box: one indent step (to the icon centre) minus half the 24px icon
+    // box (12px) minus a 2px gap — it stops beside the glyph, never runs into
+    // the icon.
+    expect(css).toContain('--dsh-router-arm-len: calc(var(--dsh-router-indent-step) - 12px - 2px)')
     // The trunk column is derived from the same variables (padding − paint
     // inset + the icon cell's margin and half the icon), never a bare pixel.
     expect(css).toMatch(/--dsh-router-trunk-x:[\s\S]*?--dsh-sidebar-row-padding/)
