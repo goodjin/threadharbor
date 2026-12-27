@@ -89,6 +89,9 @@ export function RouterChildRow({
   t,
   hasChildren = false,
   expanded = false,
+  treeChildren = 0,
+  treeDoneChildren,
+  treeState,
   onCycleExpand,
   isLast = true,
   treeT,
@@ -110,6 +113,15 @@ export function RouterChildRow({
   hasChildren?: boolean | undefined
   /** Whether this child's own children are currently shown. */
   expanded?: boolean | undefined
+  /**
+   * Recursive subtree progress (§4.7 v21): how many descendants this child has
+   * (children, grandchildren, …) and how many of them have stopped running —
+   * the badge reads "(done/total)". Zero → no badge.
+   */
+  treeChildren?: number | undefined
+  treeDoneChildren?: number | undefined
+  /** This child's own expansion mode; drives whether the badge is a button. */
+  treeState?: 'collapsed' | 'active' | 'all' | undefined
   /** Cycle this child's own mode; omitted for leaf rows. */
   onCycleExpand?: (() => void) | undefined
   /**
@@ -174,11 +186,37 @@ export function RouterChildRow({
       {/* v19: the child row reads like any other session row — the session
           title as the main title (role name moved to the icon's hover text,
           `title` on the role icon above), and just the relative time at the
-          right: no role tag and no work-label text after the title. */}
+          right: no role tag and no work-label text after the title.
+          v21: a child that owns descendants carries the same "(done/total)"
+          badge as a top-level row — the numbers count the whole subtree
+          (children, grandchildren, …). In the collapsed mode the badge is a
+          shortcut that cycles this child open; expanded modes read plain. */}
       <div className={clsx(css.rowBox, selected && css.selected)}>
         <span className={css.title}>{child.title || t('session.untitled')}</span>
-        <span className={css.rowResting}>
-          <span className={css.time}>{timeLabel(child.lastActivity ?? child.createdAt, now, t)}</span>
+        <span className={css.rowMeta}>
+          <span className={css.rowResting}>
+            <span className={css.time}>{timeLabel(child.lastActivity ?? child.createdAt, now, t)}</span>
+          </span>
+          {treeChildren > 0 && (treeState === 'collapsed' ? (
+            <button
+              type="button"
+              className={css.childBadge}
+              data-child-count={treeChildren}
+              data-child-done={treeDoneChildren}
+              aria-label={treeT('tree.progressAria', { done: treeDoneChildren, total: treeChildren })}
+              onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
+            >
+              {treeT('tree.progress', { done: treeDoneChildren, total: treeChildren })}
+            </button>
+          ) : (
+            <span
+              className={css.childBadge}
+              data-child-count={treeChildren}
+              data-child-done={treeDoneChildren}
+            >
+              {treeT('tree.progress', { done: treeDoneChildren, total: treeChildren })}
+            </span>
+          ))}
         </span>
       </div>
     </div>

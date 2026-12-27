@@ -132,6 +132,43 @@ function raiseWatermarks(
   return raised
 }
 
+/**
+ * Recursive progress for every parent in the Router child tree (§4.7 v21):
+ * how many descendants sit below it (direct children, grandchildren, …) and
+ * how many of those have STOPPED running (finished or failed alike). A row
+ * with any descendant shows the badge, and the numbers cover the whole
+ * subtree — not only the direct children. `isRunning` reads the same running
+ * state the rows' running icons use.
+ */
+export function descendantProgress(
+  childrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>,
+  isRunning: (node: RouterChildNode) => boolean,
+): Map<string, { total: number; done: number }> {
+  const out = new Map<string, { total: number; done: number }>()
+  const visiting = new Set<string>()
+  const visit = (parentId: string): { total: number; done: number } => {
+    const cached = out.get(parentId)
+    if (cached !== undefined) return cached
+    if (visiting.has(parentId)) return { total: 0, done: 0 } // defensive: the derivation is acyclic
+    visiting.add(parentId)
+    let total = 0
+    let done = 0
+    for (const child of childrenByParent.get(parentId) ?? []) {
+      total += 1
+      if (!isRunning(child)) done += 1
+      const below = visit(child.childSessionId)
+      total += below.total
+      done += below.done
+    }
+    visiting.delete(parentId)
+    const result = { total, done }
+    out.set(parentId, result)
+    return result
+  }
+  for (const parentId of childrenByParent.keys()) visit(parentId)
+  return out
+}
+
 /** Keep controlled input and RPC payload inside the session.search wire contract. */
 function sanitizeSearchQuery(value: string): string {
   const withoutNul = value.replaceAll('\0', '')
@@ -416,6 +453,7 @@ function RouterChildBranch({
   treeT,
   rowFilter,
   childIsActive,
+  progressOf,
 }: {
   parentId: string
   childrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>
@@ -433,6 +471,8 @@ function RouterChildBranch({
   rowFilter?: ((node: RouterChildNode) => boolean) | undefined
   /** Activity predicate for the display sort (§4.7 v13). */
   childIsActive: (node: RouterChildNode) => boolean
+  /** Recursive subtree progress for a session (§4.7 v21): badge `(done/total)`. */
+  progressOf: (sessionId: string) => { total: number; done: number }
 }) {
   // Child-row page size (§4.7 v20): like the official session list, a parent
   // shows a first batch of its children by default and the rest arrive through
@@ -480,6 +520,9 @@ function RouterChildBranch({
               treeT={treeT}
               hasChildren={hasChildren}
               expanded={expanded}
+              treeState={expansionStore.modeOf(child.childSessionId)}
+              treeChildren={progressOf(child.childSessionId).total}
+              treeDoneChildren={progressOf(child.childSessionId).done}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(child.childSessionId) } : undefined}
               isLast={index === ordered.length - 1}
             />
@@ -498,6 +541,7 @@ function RouterChildBranch({
                   treeT={treeT}
                   rowFilter={rowFilter}
                   childIsActive={childIsActive}
+                  progressOf={progressOf}
                 />
               </div>
             )}
@@ -770,21 +814,16 @@ function SessionTree({
     }
     return totals
   }, [routerChildrenByParent])
-  // Per-parent count of direct children that have STOPPED running — finished
-  // successfully or failed alike — the badge's numerator "(done/total)"
-  // (design §4.7 v8, v17). A child counts as done when its effective running
-  // state is false (live status → session list → source row → the workLabel
-  // 「进行中」 fallback, the same reading the row's running icon uses); the
-  // Router record's workLabel is no longer the source (it stays 「待处理」 even
-  // after a child has stopped, which read as 0 for most parents).
-  const doneChildrenByParent = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const [parentId, nodes] of routerChildrenByParent) {
-      const done = nodes.filter(node => !nodeActivityFor(node).running).length
-      if (done > 0) counts.set(parentId, done)
-    }
-    return counts
-  }, [routerChildrenByParent, nodeActivityFor])
+  // Recursive progress per parent (§4.7 v21): total descendants (children,
+  // grandchildren, …) and how many of them have STOPPED running — finished or
+  // failed alike; the badge's "(done/total)" covers the whole subtree, not just
+  // the direct children. "Stopped" reads the same effective running state as
+  // the rows' running icons (live status → session list → source row → the
+  // workLabel 「进行中」 fallback).
+  const descendantCounts = useMemo(
+    () => descendantProgress(routerChildrenByParent, node => nodeActivityFor(node).running),
+    [routerChildrenByParent, nodeActivityFor],
+  )
   const rootGroups = childrenByParent.get(undefined) ?? []
   const workspaceDropAtListStart = rootGroups[0]?.workspaceId !== undefined
     && workspaceDrag?.over?.id === rootGroups[0].workspaceId
@@ -956,9 +995,9 @@ function SessionTree({
               treeT={treeT}
               expanded={childExpanded}
               treeState={parentMode}
-              treeChildren={rawChildren.length}
+              treeChildren={descendantCounts.get(node.id)?.total ?? 0}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
-              treeDoneChildren={doneChildrenByParent.get(node.id) ?? 0}
+              treeDoneChildren={descendantCounts.get(node.id)?.done ?? 0}
             />
             {childExpanded && (
               <div role="group">
@@ -981,6 +1020,7 @@ function SessionTree({
                   childIsActive={(node: RouterChildNode) =>
                     node.childSessionId === selectedSessionId
                     || expansionStore.childActiveAt(nodeActivityFor(node), now)}
+                  progressOf={(sessionId: string) => descendantCounts.get(sessionId) ?? { total: 0, done: 0 }}
                 />
               </div>
             )}
@@ -1147,21 +1187,16 @@ function FlatList({
     }
     return byParent
   }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
-  // Per-parent count of direct children that have STOPPED running — finished
-  // successfully or failed alike — the badge's numerator "(done/total)"
-  // (design §4.7 v8, v17). A child counts as done when its effective running
-  // state is false (live status → session list → source row → the workLabel
-  // 「进行中」 fallback, the same reading the row's running icon uses); the
-  // Router record's workLabel is no longer the source (it stays 「待处理」 even
-  // after a child has stopped, which read as 0 for most parents).
-  const doneChildrenByParent = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const [parentId, nodes] of routerChildrenByParent) {
-      const done = nodes.filter(node => !nodeActivityFor(node).running).length
-      if (done > 0) counts.set(parentId, done)
-    }
-    return counts
-  }, [routerChildrenByParent, nodeActivityFor])
+  // Recursive progress per parent (§4.7 v21): total descendants (children,
+  // grandchildren, …) and how many of them have STOPPED running — finished or
+  // failed alike; the badge's "(done/total)" covers the whole subtree, not just
+  // the direct children. "Stopped" reads the same effective running state as
+  // the rows' running icons (live status → session list → source row → the
+  // workLabel 「进行中」 fallback).
+  const descendantCounts = useMemo(
+    () => descendantProgress(routerChildrenByParent, node => nodeActivityFor(node).running),
+    [routerChildrenByParent, nodeActivityFor],
+  )
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
@@ -1241,9 +1276,9 @@ function FlatList({
               treeT={treeT}
               expanded={childExpanded}
               treeState={expansionStore.modeOf(node.id)}
-              treeChildren={rawChildren.length}
+              treeChildren={descendantCounts.get(node.id)?.total ?? 0}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
-              treeDoneChildren={doneChildrenByParent.get(node.id) ?? 0}
+              treeDoneChildren={descendantCounts.get(node.id)?.done ?? 0}
             />
             {childExpanded && (
               <div role="group">
@@ -1261,6 +1296,7 @@ function FlatList({
                   childIsActive={(node: RouterChildNode) =>
                     node.childSessionId === selectedSessionId
                     || expansionStore.childActiveAt(nodeActivityFor(node), now)}
+                  progressOf={(sessionId: string) => descendantCounts.get(sessionId) ?? { total: 0, done: 0 }}
                 />
               </div>
             )}

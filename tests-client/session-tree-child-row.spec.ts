@@ -53,7 +53,16 @@ async function mount(child: {
   workLabel?: string
   running: boolean
   createdAt: number
-}, options: { currentId?: string; depth?: number; now?: number; dict?: typeof zh } = {}): Promise<Mounted> {
+}, options: {
+  currentId?: string
+  depth?: number
+  now?: number
+  dict?: typeof zh
+  treeChildren?: number
+  treeDoneChildren?: number
+  treeState?: 'collapsed' | 'active' | 'all'
+  onCycleExpand?: () => void
+} = {}): Promise<Mounted> {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -69,6 +78,10 @@ async function mount(child: {
       depth: options.depth ?? 1,
       t: localT,
       treeT: localT,
+      ...(options.treeChildren !== undefined ? { treeChildren: options.treeChildren } : {}),
+      ...(options.treeDoneChildren !== undefined ? { treeDoneChildren: options.treeDoneChildren } : {}),
+      ...(options.treeState !== undefined ? { treeState: options.treeState } : {}),
+      ...(options.onCycleExpand !== undefined ? { onCycleExpand: options.onCycleExpand } : {}),
     }))
   })
   return { container, root }
@@ -261,6 +274,40 @@ describe('子行渲染（设计 §4.7）', () => {
     expect(box.textContent).not.toContain('进行中')
     expect(icon.getAttribute('title')).toBe('前端程序员')
     await act(async () => { root.unmount() })
+  })
+
+  it('v21：有子孙会话的子行右侧带 (已完成/总数) 徽标；折叠态是循环展开的按钮，展开态是纯文本，叶子行不显示', async () => {
+    const onCycleExpand = vi.fn()
+    const collapsed = await mount({
+      childSessionId: 'child-1', title: '实现登录页', running: false, createdAt: 1_000_000,
+    }, { treeChildren: 3, treeDoneChildren: 2, treeState: 'collapsed', onCycleExpand })
+    const btn = collapsed.container.querySelector<HTMLButtonElement>('button[data-child-count]')!
+    expect(btn).not.toBeNull()
+    expect(btn.textContent).toBe('(2/3)')
+    expect(btn.getAttribute('data-child-count')).toBe('3')
+    expect(btn.getAttribute('data-child-done')).toBe('2')
+    expect(btn.getAttribute('aria-label')).toBe(fmt(zh, 'tree.progressAria', { done: 2, total: 3 }))
+    // Lives inside the framed box (in the right-hand readout group, after the time).
+    const box = collapsed.container.querySelector('[class*="rowBox"]')!
+    expect(box.contains(btn)).toBe(true)
+    expect(collapsed.container.querySelector('[class*="rowMeta"]')!.contains(btn)).toBe(true)
+    btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(onCycleExpand).toHaveBeenCalledOnce()
+    await act(async () => { collapsed.root.unmount() })
+
+    const expanded = await mount({
+      childSessionId: 'child-1', title: '实现登录页', running: false, createdAt: 1_000_000,
+    }, { treeChildren: 3, treeDoneChildren: 2, treeState: 'all' })
+    const plain = expanded.container.querySelector('[data-child-count]')!
+    expect(plain).not.toBeNull()
+    expect(plain.tagName).toBe('SPAN')
+    expect(plain.textContent).toBe('(2/3)')
+    await act(async () => { expanded.root.unmount() })
+
+    // A leaf child (no descendants) carries no badge.
+    const leaf = await mount({ childSessionId: 'child-2', title: 't', running: false, createdAt: 1_000_000 })
+    expect(leaf.container.querySelector('[data-child-count]')).toBeNull()
+    await act(async () => { leaf.root.unmount() })
   })
 
   it('子行用到的键中英双语齐（时间桶与相对时间）', async () => {

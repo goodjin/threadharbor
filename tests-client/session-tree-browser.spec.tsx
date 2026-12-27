@@ -405,6 +405,50 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     await act(async () => { mounted.root.unmount() })
   })
 
+  for (const groupBy of ['workspace', 'flat'] as const) {
+    it(`v21：有子会话的行都带 (已完成/总数) 徽标，数字涵盖整棵子树（${groupBy}）`, async () => {
+      // MULTI_LEVEL_ROWS: parent → child-1 (running) + child-2 (running);
+      // child-1 → grand-1 (stopped: absent from the list, workLabel 已完成).
+      // Subtree counts: parent = 3 total / 1 stopped → "(1/3)";
+      // child-1 = its own subtree: grand-1 → "(1/1)"; leaf rows carry none.
+      const mounted = await mountBrowser({ sourceRows: MULTI_LEVEL_ROWS, groupBy })
+      const parentRow = row(mounted.container, 'session:parent')!
+      const parentBadge = parentRow.querySelector('[data-child-count]')!
+      expect(parentBadge).not.toBeNull()
+      expect(parentBadge.textContent).toBe('(1/3)')
+      expect(parentBadge.getAttribute('data-child-count')).toBe('3')
+      expect(parentBadge.getAttribute('data-child-done')).toBe('1')
+
+      await act(async () => {
+        parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
+          .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      await act(async () => { await Promise.resolve() })
+      const child1 = row(mounted.container, 'router-child:child-1')!
+      const child2 = row(mounted.container, 'router-child:child-2')!
+      // child-1 owns grand-1 → its badge counts its own subtree, not the parent's.
+      const child1Badge = child1.querySelector('[data-child-count]')!
+      expect(child1Badge).not.toBeNull()
+      expect(child1Badge.textContent).toBe('(1/1)')
+      expect(child1Badge.getAttribute('data-child-count')).toBe('1')
+      expect(child1Badge.getAttribute('data-child-done')).toBe('1')
+      expect(child1.querySelector('[class*="rowBox"]')!.contains(child1Badge)).toBe(true)
+      // child-2 is a leaf → no badge.
+      expect(child2.querySelector('[data-child-count]')).toBeNull()
+
+      // Expand child-1 → grandchild renders; it is a leaf → no badge.
+      await act(async () => {
+        child1.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!
+          .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      await act(async () => { await Promise.resolve() })
+      const grand = row(mounted.container, 'router-child:grand-1')!
+      expect(grand).not.toBeNull()
+      expect(grand.querySelector('[data-child-count]')).toBeNull()
+      await act(async () => { mounted.root.unmount() })
+    })
+  }
+
   it('数据源缺席：整树平铺（父行无展开标记、无子行）', async () => {
     const mounted = await mountBrowser({ withSource: false })
     const parentRow = row(mounted.container, 'session:parent')
