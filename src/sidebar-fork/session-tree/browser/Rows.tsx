@@ -572,7 +572,7 @@ export function SessionNodeItem({
   treeState?: 'collapsed' | 'active' | 'all'
   /** Total Router-subagent children this parent owns (drives the progress badge). */
   treeChildren?: number
-  /** How many of those children are reported done (work label "已报告"); renders "(done/total)". */
+  /** How many of those children have stopped running (finished or failed); renders "(done/total)". */
   treeDoneChildren?: number
   /** Tree integration: the user pressed the expand button; the store cycles the mode. */
   onCycleExpand?: (() => void) | undefined

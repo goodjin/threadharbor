@@ -83,13 +83,6 @@ const SESSION_WATERMARK_BASE = 5
 /** Highest watermark that attention-bearing Sessions raise automatically; Show more and search reveals may exceed it. */
 const SESSION_WATERMARK_AUTO_MAX = 50
 
-/**
- * Work label a direct child carries when it is finished (the Router work
- * state "已报告"). The parent-row progress badge counts these as done:
- * "(done/total)" (design §4.7 v8).
- */
-const REPORTED_WORK_LABEL = '已报告'
-
 /** Show the blank row plus the first `watermark` non-blank rows, in list order. */
 function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
   rows: readonly SessionNode[]
@@ -749,16 +742,21 @@ function SessionTree({
     }
     return totals
   }, [routerChildrenByParent])
-  // Per-parent count of direct children already reported done — the badge's
-  // numerator "(done/total)" (design §4.7 v8).
+  // Per-parent count of direct children that have STOPPED running — finished
+  // successfully or failed alike — the badge's numerator "(done/total)"
+  // (design §4.7 v8, v17). A child counts as done when its effective running
+  // state is false (live status → session list → source row → the workLabel
+  // 「进行中」 fallback, the same reading the row's running icon uses); the
+  // Router record's workLabel is no longer the source (it stays 「待处理」 even
+  // after a child has stopped, which read as 0 for most parents).
   const doneChildrenByParent = useMemo(() => {
     const counts = new Map<string, number>()
     for (const [parentId, nodes] of routerChildrenByParent) {
-      const done = nodes.filter(node => node.workLabel === REPORTED_WORK_LABEL).length
+      const done = nodes.filter(node => !nodeActivityFor(node).running).length
       if (done > 0) counts.set(parentId, done)
     }
     return counts
-  }, [routerChildrenByParent])
+  }, [routerChildrenByParent, nodeActivityFor])
   const rootGroups = childrenByParent.get(undefined) ?? []
   const workspaceDropAtListStart = rootGroups[0]?.workspaceId !== undefined
     && workspaceDrag?.over?.id === rootGroups[0].workspaceId
@@ -1119,16 +1117,21 @@ function FlatList({
     }
     return byParent
   }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
-  // Per-parent count of direct children already reported done — the badge's
-  // numerator "(done/total)" (design §4.7 v8).
+  // Per-parent count of direct children that have STOPPED running — finished
+  // successfully or failed alike — the badge's numerator "(done/total)"
+  // (design §4.7 v8, v17). A child counts as done when its effective running
+  // state is false (live status → session list → source row → the workLabel
+  // 「进行中」 fallback, the same reading the row's running icon uses); the
+  // Router record's workLabel is no longer the source (it stays 「待处理」 even
+  // after a child has stopped, which read as 0 for most parents).
   const doneChildrenByParent = useMemo(() => {
     const counts = new Map<string, number>()
     for (const [parentId, nodes] of routerChildrenByParent) {
-      const done = nodes.filter(node => node.workLabel === REPORTED_WORK_LABEL).length
+      const done = nodes.filter(node => !nodeActivityFor(node).running).length
       if (done > 0) counts.set(parentId, done)
     }
     return counts
-  }, [routerChildrenByParent])
+  }, [routerChildrenByParent, nodeActivityFor])
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)

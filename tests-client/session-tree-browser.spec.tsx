@@ -120,7 +120,8 @@ const SOURCE_ROWS: SessionTreeSourceRow[] = [
   { childSessionId: 'child-3', parentSessionId: 'parent', roleName: '调研员', workLabel: '待处理', createdAt: 300 },
   // Not in the session list: running falls back to workLabel "进行中".
   { childSessionId: 'child-4', parentSessionId: 'parent', roleName: '评审员', workLabel: '进行中', createdAt: 400 },
-  // Not in the session list: reported done → counts in the badge numerator.
+  // Not in the session list, not running → stopped → counts in the badge
+  // numerator (v17: 「已完成」= 已停止运行，不论它记录的 workLabel 是什么).
   { childSessionId: 'child-5', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '已报告', createdAt: 500 },
 ]
 
@@ -274,13 +275,21 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     // "(done/total)" AND the expand marker (the marker is the only entry into
     // the block, so it renders even in the collapsed default). The badge is a
     // shortcut button here; neither has been clicked yet so no child rows
-    // render. 5 direct children, 1 reported done (child-5) → "(1/5)".
+    // render. v17: 「已完成」 counts the direct children that have STOPPED
+    // running (success or failure alike), read from the same running state as
+    // the rows — not from the record's workLabel. Here 5 direct children:
+    //   child-1 running (list summary)      → not done
+    //   child-2 running (list summary; workLabel 待处理) → not done
+    //   child-3 idle, not in the list       → done
+    //   child-4 workLabel 进行中, not in the list → running fallback → not done
+    //   child-5 idle (workLabel 已报告)      → done
+    // → stopped 2 of 5 → "(2/5)".
     const badge = parentRow!.querySelector('button[data-child-count]')
     expect(badge).not.toBeNull()
-    expect(badge!.textContent).toContain('(1/5)')
+    expect(badge!.textContent).toContain('(2/5)')
     expect(badge!.getAttribute('data-child-count')).toBe('5')
-    expect(badge!.getAttribute('data-child-done')).toBe('1')
-    expect(badge!.getAttribute('aria-label')).toBe('子会话：已完成 1，共 5 个')
+    expect(badge!.getAttribute('data-child-done')).toBe('2')
+    expect(badge!.getAttribute('aria-label')).toBe('子会话：已完成 2，共 5 个')
     const collapsedToggle = parentRow!.querySelector<HTMLButtonElement>('button[data-tree-toggle]')
     expect(collapsedToggle).not.toBeNull()
     expect(collapsedToggle!.getAttribute('aria-expanded')).toBe('false')
