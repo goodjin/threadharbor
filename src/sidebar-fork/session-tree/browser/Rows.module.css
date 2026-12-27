@@ -48,7 +48,7 @@
 
 @media (hover: hover) {
   .projectRow:hover {
-    background-color: var(--dsw-alias-interactive-bg-hover);
+    background-color: var(--dsh-workspace-row-fill-hover, var(--dsw-alias-interactive-bg-hover));
   }
 }
 
@@ -409,7 +409,7 @@
 /* An open row menu pins the hover affordances (figma: the row keeps its
    hover fill while its dropdown is up). */
 .projectRow.menuOpen {
-  background-color: var(--dsw-alias-interactive-bg-hover);
+  background-color: var(--dsh-workspace-row-fill-hover, var(--dsw-alias-interactive-bg-hover));
 }
 
 .sessionRow.menuOpen .rowBox {
@@ -835,25 +835,30 @@ button.roleIcon {
   );
 }
 
-/* Workspace (project) header rows get the same thin 1px frame plus a low-contrast
-   fill so each workspace group reads as a titled bar rather than bare text
-   (design §4.7 v11). Hover deepens the fill; the row keeps its 32px height and
-   radius. Only workspace rows are affected — session rows carry their own rules
-   above and are not touched here. */
+/* Workspace (project) header rows get the same thin 1px frame plus a soft
+   brand-tinted fill so each workspace group reads as a titled bar rather than
+   bare text (design §4.7 v11, v22). v22: the fill was bg-layer-1 (pure white
+   in the light theme, i.e. no colour at all) — now the business-primary accent
+   mixed 10% into the layer colour (hover / open menu: 16%), which gives a
+   gentle blue-grey tint in the light theme and a subtle blue-dark tint in the
+   dark theme. The row keeps its 32px height and radius; only workspace rows
+   are affected — session rows carry their own rules above. */
 .projectRow {
+  --dsh-workspace-row-fill: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, var(--dsw-alias-bg-layer-1));
+  --dsh-workspace-row-fill-hover: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, var(--dsw-alias-bg-layer-1));
   box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3);
-  background-color: var(--dsw-alias-bg-layer-1);
+  background-color: var(--dsh-workspace-row-fill);
 }
 
 @media (hover: hover) {
   .projectRow:hover {
-    background-color: var(--dsw-alias-interactive-bg-hover);
+    background-color: var(--dsh-workspace-row-fill-hover);
   }
 }
 
 /* An open workspace menu keeps its hover fill while the dropdown is up. */
 .projectRow.menuOpen {
-  background-color: var(--dsw-alias-interactive-bg-hover);
+  background-color: var(--dsh-workspace-row-fill-hover);
 }
 
 /* Row content rides above the connector layers. */

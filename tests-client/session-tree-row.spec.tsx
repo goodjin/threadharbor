@@ -276,9 +276,14 @@ describe('父行展开标记（§4.7 / §8）', () => {
     )
     // projectRow carries the thin frame and a low-contrast fill.
     expect(css).toMatch(/\.projectRow\s*{[^}]*box-shadow:\s*inset 0 0 0 1px/)
-    expect(css).toMatch(/\.projectRow\s*{[^}]*background-color:\s*var\(--dsw-alias-bg-layer-1\)/)
-    // Hover deepens the fill.
-    expect(css).toMatch(/\.projectRow:hover\s*{[^}]*background-color:\s*var\(--dsw-alias-interactive-bg-hover\)/)
+    // v22: the workspace fill is a soft brand tint — the accent mixed into the
+    // layer colour (10% resting, 16% on hover / open menu), not plain white.
+    expect(css).toMatch(/\.projectRow\s*{[^}]*--dsh-workspace-row-fill:\s*color-mix\(in srgb, var\(--dsw-alias-state-business-primary\) 10%, var\(--dsw-alias-bg-layer-1\)\)/)
+    expect(css).toMatch(/\.projectRow\s*{[^}]*background-color:\s*var\(--dsh-workspace-row-fill\)/)
+    expect(css).toMatch(/\.projectRow\s*{[^}]*--dsh-workspace-row-fill-hover:\s*color-mix\(in srgb, var\(--dsw-alias-state-business-primary\) 16%, var\(--dsw-alias-bg-layer-1\)\)/)
+    // Hover deepens the fill (tint stays, just stronger).
+    expect(css).toMatch(/\.projectRow:hover\s*{[^}]*background-color:\s*var\(--dsh-workspace-row-fill-hover\)/)
+    expect(css).toMatch(/\.projectRow\.menuOpen\s*{[^}]*background-color:\s*var\(--dsh-workspace-row-fill-hover\)/)
     // Session rows are not given the projectRow background (only .projectRow is).
     expect(css).not.toMatch(/\.sessionRow\s*{[^}]*background-color/)
   })
