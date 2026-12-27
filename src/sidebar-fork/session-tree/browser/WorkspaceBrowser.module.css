@@ -538,6 +538,16 @@
   }
 }
 
+/* Child-session "show more" button (§4.7 v20): the same quiet text button as
+   the workspace list's overflow control, indented to the child level it
+   belongs to (the button carries --dsh-router-child-depth). */
+.childOverflowButton {
+  padding-inline-start: calc(
+    var(--dsh-sidebar-row-padding) + 16px + var(--dsh-sidebar-label-gap)
+    + 2em * var(--dsh-router-child-depth, 1)
+  );
+}
+
 .empty {
   padding: 16px 12px;
   color: var(--dsw-alias-label-tertiary);

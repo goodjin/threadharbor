@@ -150,6 +150,8 @@ async function mountBrowser(options: {
   wide?: boolean
   sourceRows?: SessionTreeSourceRow[]
   groupBy?: 'workspace' | 'flat' | 'workspace-tree'
+  /** Replace the default session list snapshot (e.g. to mark a session running). */
+  listOverride?: SessionListState
 } = {}): Promise<Mounted> {
   const withSource = options.withSource ?? true
   const wide = options.wide ?? true
@@ -161,7 +163,7 @@ async function mountBrowser(options: {
   const viewStore = createWorkspaceViewStore('test.browser.view').create()
   if (options.groupBy !== undefined) viewStore.actions.setGroupBy(options.groupBy)
   const sourcesBridge = createSessionTreeSourcesStore()
-  const list = sessionList()
+  const list = options.listOverride ?? sessionList()
   const workspacesValue = {
     items: workspaces(),
     phase: 'ready',
@@ -504,6 +506,64 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
       await act(async () => { mounted.root.unmount() })
     })
   }
+
+  it('v20：活跃（运行中）会话自动排到所在列表的前面，其余顺序不变', async () => {
+    // Default workspace order is [parent, solo]; mark the last one running →
+    // it sorts itself to the front of the group without touching the others.
+    const base = sessionList()
+    const soloRunning = { ...(base.byId.solo as object), running: true } as never
+    const listOverride = {
+      ...base,
+      byId: { ...base.byId, solo: soloRunning },
+    } as SessionListState
+    const mounted = await mountBrowser({ listOverride })
+    const keys = [...mounted.container.querySelectorAll('[data-row-key^="session:"]')]
+      .map(el => el.getAttribute('data-row-key'))
+    expect(keys).toEqual(['session:solo', 'session:parent'])
+    await act(async () => { mounted.root.unmount() })
+
+    // Same rule in flat mode and for a live status running flag.
+    const flat = await mountBrowser({ listOverride, groupBy: 'flat' })
+    const flatKeys = [...flat.container.querySelectorAll('[data-row-key^="session:"]')]
+      .map(el => el.getAttribute('data-row-key'))
+    expect(flatKeys[0]).toBe('session:solo')
+    expect(flatKeys).toContain('session:parent')
+    await act(async () => { flat.root.unmount() })
+  })
+
+  it('v20：子会话多时默认只显示第一批，点「展开其余 N 个会话」再加载一批，不做一次性全展示', async () => {
+    const rows: SessionTreeSourceRow[] = Array.from({ length: 12 }, (_, i) => ({
+      childSessionId: `kid-${String(i + 1).padStart(2, '0')}`,
+      parentSessionId: 'parent',
+      roleName: '执行者',
+      workLabel: '待处理',
+      createdAt: 100 + i,
+    }))
+    const mounted = await mountBrowser({ sourceRows: rows })
+    const parentRow = row(mounted.container, 'session:parent')!
+    await act(async () => {
+      parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await act(async () => { await Promise.resolve() })
+    const childRows = (): Element[] => [...mounted.container.querySelectorAll('[data-row-key^="router-child:"]')]
+    // First batch: the official page size (5) — the remaining 7 wait behind the button.
+    expect(childRows().length).toBe(5)
+    let overflow = mounted.container.querySelector<HTMLButtonElement>('button[data-child-overflow]')
+    expect(overflow).not.toBeNull()
+    expect(overflow!.textContent).toContain('展开其余 7 个会话')
+    // First click: one more batch of 5 → 10 rows, 2 still hidden.
+    await act(async () => { overflow!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(childRows().length).toBe(10)
+    overflow = mounted.container.querySelector<HTMLButtonElement>('button[data-child-overflow]')
+    expect(overflow).not.toBeNull()
+    expect(overflow!.textContent).toContain('展开其余 2 个会话')
+    // Second click: the rest arrive and the button disappears.
+    await act(async () => { overflow!.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(childRows().length).toBe(12)
+    expect(mounted.container.querySelector('button[data-child-overflow]')).toBeNull()
+    await act(async () => { mounted.root.unmount() })
+  })
 
   it('窄轨（wide=false）：不渲染父行与子行', async () => {
     const mounted = await mountBrowser({ wide: false })

@@ -287,23 +287,28 @@ export interface SessionRowState {
 }
 
 /**
- * Keep the visible New Session placeholder first, then partition pinned and
- * ordinary rows without changing either partition's caller order.
+ * Keep the visible New Session placeholder first, then partition active
+ * (running) rows ahead of the rest, then pinned and ordinary rows — without
+ * changing any partition's caller order (§4.7 v20: an active Session sorts
+ * itself to the front of its list automatically).
  */
 function sectionMembers(
   members: readonly SessionSummary[],
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
+  statuses: SessionStatuses,
 ): SessionSummary[] {
   const placeholders: SessionSummary[] = []
+  const active: SessionSummary[] = []
   const leading: SessionSummary[] = []
   const rest: SessionSummary[] = []
   for (const member of members) {
     if (member.blank) placeholders.push(member)
+    else if ((statuses.get(member.id)?.running ?? member.running) === true) active.push(member)
     else if (!archived.has(member.id) && pinned.has(member.id)) leading.push(member)
     else rest.push(member)
   }
-  return [...placeholders, ...leading, ...rest]
+  return [...placeholders, ...active, ...leading, ...rest]
 }
 
 /**
@@ -502,7 +507,7 @@ export function deriveGroups(
       expanded,
       containsCurrent: g.key === currentGroup,
       sessions: expanded
-        ? sectionMembers(g.sessions, pinned, archived)
+        ? sectionMembers(g.sessions, pinned, archived, statuses)
           .map(session => sessionNode(session, list, statuses, pinned, archived))
         : [],
     })
@@ -563,7 +568,7 @@ export function deriveFlat(
       ? [session]
       : []
   })
-  return sectionMembers(members, pinned, archived)
+  return sectionMembers(members, pinned, archived, statuses)
     .map(session => sessionNode(session, list, statuses, pinned, archived))
 }
 

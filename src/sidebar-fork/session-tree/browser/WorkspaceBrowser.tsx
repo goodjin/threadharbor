@@ -434,6 +434,12 @@ function RouterChildBranch({
   /** Activity predicate for the display sort (§4.7 v13). */
   childIsActive: (node: RouterChildNode) => boolean
 }) {
+  // Child-row page size (§4.7 v20): like the official session list, a parent
+  // shows a first batch of its children by default and the rest arrive through
+  // the "show more" button one batch at a time — never all at once. The state
+  // lives with this branch instance (per parent); collapsing the parent
+  // unmounts it, so the next expand starts at the first batch again.
+  const [limit, setLimit] = useState(SESSION_WATERMARK_BASE)
   const rawEntries = childrenByParent.get(parentId) ?? []
   if (rawEntries.length === 0) return null
   const entries = rowFilter === undefined ? rawEntries : rawEntries.filter(rowFilter)
@@ -443,9 +449,14 @@ function RouterChildBranch({
   // rows. In `active` mode the filter already kept only active rows plus the
   // selected one, so this stays a no-op there.
   const ordered = sortChildNodesByActivity(entries, childIsActive)
+  // Never hide the selected child behind the page limit.
+  const selectedIndex = currentId === undefined ? -1 : ordered.findIndex(node => node.childSessionId === currentId)
+  const visibleCount = Math.min(ordered.length, Math.max(limit, selectedIndex + 1))
+  const visible = ordered.slice(0, visibleCount)
+  const hiddenChildren = ordered.length - visible.length
   return (
     <>
-      {ordered.map((child, index) => {
+      {visible.map((child, index) => {
         const kids = allChildrenByParent.get(child.childSessionId) ?? []
         const hasChildren = kids.length > 0
         const expanded = hasChildren && expansionStore.isExpanded(child.childSessionId)
@@ -493,6 +504,20 @@ function RouterChildBranch({
           </Fragment>
         )
       })}
+      {hiddenChildren > 0 && (
+        <button
+          type="button"
+          className={clsx(css.sessionOverflowButton, css.childOverflowButton)}
+          data-child-overflow={parentId}
+          style={{ '--dsh-router-child-depth': `${ordered[0]?.depth ?? 1}` } as React.CSSProperties}
+          onClick={(e) => {
+            e.stopPropagation()
+            setLimit(visibleCount + SESSION_WATERMARK_BASE)
+          }}
+        >
+          {t('sessions.expand', { n: hiddenChildren })}
+        </button>
+      )}
     </>
   )
 }
