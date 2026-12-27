@@ -301,15 +301,14 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     // label on the row — exactly one icon per session, no status text remains.
     expect(parentRow!.querySelectorAll('[data-role-icon]').length).toBe(1)
     expect(parentRow!.textContent).not.toContain(t('status.subagentsRunning.other', { n: 2 }))
-    // v12/v15: the role icon sits OUTSIDE the framed box (a sibling of
-    // `.rowBox`), and the subagent badge moved out of the box too — it is now a
-    // row sibling AFTER the frame (the box hugs the title only). Both stay a
-    // pure "(done/total)" readout with no active dot.
+    // v12/v19: the role icon sits OUTSIDE the framed box (a sibling of
+    // `.rowBox`); the box spans the whole remaining width (uniform, right
+    // aligned) and wraps the title, the badge and the hover actions. The badge
+    // stays a pure "(done/total)" readout with no active dot.
     const parentBox = parentRow!.querySelector('[class*="rowBox"]')!
     expect(parentBox).not.toBeNull()
     expect(parentBox.contains(parentRow!.querySelector('[data-role-icon]')!)).toBe(false)
-    expect(parentBox.contains(badge!)).toBe(false)
-    // The badge is a sibling after the box: the box precedes it in the row.
+    expect(parentBox.contains(badge!)).toBe(true)
     expect(parentRow!.contains(badge!)).toBe(true)
     expect(parentBox.querySelector('.childBadgeDot, [data-child-active]')).toBeNull()
 
@@ -327,25 +326,32 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     expect(child2).not.toBeNull()
     expect(child3).not.toBeNull()
     expect(child4).not.toBeNull()
-    // child-1: title, role tag, work label, running role icon (session list
-    // running=true → the role icon carries data-icon-running).
+    // child-1: the session title as the main title; the role name lives only
+    // on the icon's hover text (title attr) and the work label no longer
+    // renders — the trailing readout is the time, like any session row.
     expect(child1!.textContent).toContain('实现登录页')
-    expect(child1!.textContent).toContain('前端程序员')
-    expect(child1!.textContent).toContain('进行中')
+    expect(child1!.textContent).not.toContain('前端程序员')
+    expect(child1!.textContent).not.toContain('进行中')
     const child1Icon = child1!.querySelector('[data-role-icon]')
     expect(child1Icon).not.toBeNull()
     expect(child1Icon!.getAttribute('data-role-icon')).toBe('coder')
+    expect(child1Icon!.getAttribute('title')).toBe('前端程序员')
     expect(child1Icon!.getAttribute('data-icon-running')).toBe('true')
-    // child-2: untitled → role name fallback; work label verbatim; running from list.
-    expect(child2!.textContent).toContain('测试工程师')
-    expect(child2!.textContent).toContain('待处理')
-    expect(child2!.querySelector('[data-icon-running="true"]') ?? child2!.querySelector('[data-icon-running]')).not.toBeNull()
-    // child-3: absent from the session list → workLabel "待处理" means idle (no dot);
-    // no session title → role name is the title fallback.
-    expect(child3!.textContent).toContain('调研员')
-    expect(child3!.querySelector('[data-state-dot]')).toBeNull()
+    // child-2: an untitled session reads 「未命名」 (never the role name); role
+    // name on the icon's hover text; running from the session list summary.
+    expect(child2!.querySelector('[class*="title"]')!.textContent).toBe('未命名')
+    expect(child2!.textContent).not.toContain('测试工程师')
+    expect(child2!.textContent).not.toContain('待处理')
+    expect(child2!.querySelector('[data-role-icon]')!.getAttribute('title')).toBe('测试工程师')
+    expect(child2!.querySelector('[data-icon-running="true"]')).not.toBeNull()
+    // child-3: absent from the session list → the title falls back to its
+    // session id; idle (no running mark); role name on the icon's hover text.
+    expect(child3!.querySelector('[class*="title"]')!.textContent).toBe('child-3')
+    expect(child3!.querySelector('[data-role-icon]')!.getAttribute('title')).toBe('调研员')
+    expect(child3!.querySelector('[data-icon-running]')).toBeNull()
     // child-4: absent from the session list → workLabel "进行中" drives running.
-    expect(child4!.textContent).toContain('评审员')
+    expect(child4!.querySelector('[class*="title"]')!.textContent).toBe('child-4')
+    expect(child4!.querySelector('[data-role-icon]')!.getAttribute('title')).toBe('评审员')
     expect(child4!.querySelector('[data-icon-running]')).not.toBeNull()
 
     // Clicking the child row opens that child session.
@@ -486,7 +492,10 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
       // turns it into the per-level indent.
       expect(child1.style.getPropertyValue('--dsh-router-child-depth')).toBe('1')
       expect(grand.style.getPropertyValue('--dsh-router-child-depth')).toBe('2')
-      expect(grand.textContent).toContain('架构设计工程师')
+      // v19: grand-1 is absent from the session list → its title falls back to
+      // the session id; the role name is the icon's hover text only.
+      expect(grand.querySelector('[class*="title"]')!.textContent).toBe('grand-1')
+      expect(grand.querySelector('[data-role-icon]')!.getAttribute('title')).toBe('架构设计工程师')
       // Grandchild is a leaf: no expand marker of its own.
       expect(grand.querySelector('button[data-tree-toggle]')).toBeNull()
       // Clicking the grandchild opens it.

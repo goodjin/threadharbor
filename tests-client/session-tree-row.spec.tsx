@@ -240,11 +240,11 @@ describe('父行展开标记（§4.7 / §8）', () => {
       new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
       'utf8',
     )
-    // v15: the box is content-sized — it shrinks to its title instead of
-    // stretching across the whole row (it used to be `flex: 1`).
-    expect(css).toMatch(/\.rowBox\s*\{[^}]*flex:\s*0\s+1\s+auto/)
-    // v15: the box carries horizontal padding so the title keeps its breathing
-    // room now that the old full-width inset is gone.
+    // v19: the box stretches (flex: 1) so every row's frame is the same width
+    // and right-aligned — it never changes with the title length (v15's
+    // content-sized box left a ragged right edge).
+    expect(css).toMatch(/\.rowBox\s*\{[^}]*flex:\s*1\s*;/)
+    // The box carries horizontal padding so the title keeps its breathing room.
     expect(css).toMatch(/\.rowBox\s*\{[^}]*padding-inline:\s*8px/)
     const frameMatch = css.match(/\.rowBox\s*\{([^}]*)\}/)
     expect(frameMatch).not.toBeNull()
@@ -283,28 +283,30 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(css).not.toMatch(/\.sessionRow\s*{[^}]*background-color/)
   })
 
-  it('v12/v15：角色图标在框外（.rowBox 之外），徽标移到框外（框之后）；徽标无活跃小圆点', async () => {
+  it('v12/v19：角色图标在框外（.rowBox 之外）；标题、徽标与行尾操作都在同一个等宽框内；徽标无活跃小圆点', async () => {
     const { container, root } = await mount({
       node: node(), treeState: 'collapsed', treeChildren: 3, treeDoneChildren: 1,
     })
     const rowEl = container.querySelector('[data-row-key^="session:"]')!
     const box = rowEl.querySelector('[class*="rowBox"]')!
-        expect(box).not.toBeNull()
+    expect(box).not.toBeNull()
     // The role icon is the row's first cell, a sibling of the box — not inside it.
     const icon = rowEl.querySelector('[data-role-icon]')!
     expect(icon).not.toBeNull()
     expect(box.contains(icon)).toBe(false)
-    // v15: the collapsed-mode badge is a shortcut button, now living OUTSIDE the
-    // box, as a sibling after it (the frame hugs the title only).
+    // v19: the whole-width frame wraps the title, the badge and the hover
+    // actions — the box is the row's only framed element and right-aligned.
     const badge = rowEl.querySelector<HTMLButtonElement>('button[data-child-count]')
     expect(badge).not.toBeNull()
-    expect(box.contains(badge)).toBe(false)
+    expect(box.contains(badge)).toBe(true)
+    expect(box.contains(rowEl.querySelector('[class*="title"]')!)).toBe(true)
+    expect(box.contains(rowEl.querySelector('[class*="rowActions"]')!)).toBe(true)
     // No active-child emphasis dot anywhere (the (已完成/总数) readout is pure numbers).
     expect(container.querySelector('[data-child-active]')).toBeNull()
     expect(container.querySelector('.childBadgeDot')).toBeNull()
     await act(async () => { root.unmount() })
   })
-  it('v16：右端读数组分到行最右（rowMeta 自动外边距）；徽标是行内最右项、在框外；悬停/选中底色只落在框上', async () => {
+  it('v16/v19：右端读数（rowMeta）靠自动外边距贴到框的最右；徽标是读数里最右一项；框后紧跟悬停操作条；悬停/选中底色只落在框上', async () => {
     const { container, root } = await mount({
       node: node(), treeState: 'collapsed', treeChildren: 3, treeDoneChildren: 1,
     })
@@ -312,17 +314,20 @@ describe('父行展开标记（§4.7 / §8）', () => {
     const box = rowEl.querySelector('[class*="rowBox"]')!
     const meta = rowEl.querySelector('[class*="rowMeta"]')!
     expect(meta).not.toBeNull()
-    // The right-side group is a sibling AFTER the framed box (not inside it).
-    expect(box.contains(meta)).toBe(false)
-    expect(meta.previousElementSibling).toBe(box)
+    // v19: the right-side group lives INSIDE the uniform-width box, after the title.
+    expect(box.contains(meta)).toBe(true)
+    expect(meta.closest('[class*="rowMeta"]')).toBe(meta)
+    expect(meta.parentElement).toBe(box)
     // It holds the time cluster and the badge; the badge is its last (rightmost) child.
     expect(meta.querySelector('[class*="rowResting"]')).not.toBeNull()
     const badge = meta.querySelector('[data-child-count]')!
     expect(badge).not.toBeNull()
     expect(meta.lastElementChild).toBe(badge)
-    // Nothing after the group except the hover actions strip.
+    // The hover actions strip comes right after the readout group, inside the box.
     const after = meta.nextElementSibling
-    expect(after === null || after.className.includes('rowActions')).toBe(true)
+    expect(after).not.toBeNull()
+    expect(after!.className).toContain('rowActions')
+    expect(box.contains(after!)).toBe(true)
     await act(async () => { root.unmount() })
 
     const css = readFileSync(

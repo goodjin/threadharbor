@@ -16,18 +16,20 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* The framed box inside a session / child row (§4.7 v12, v15): border + radius
-   + hover/selection fill + running wash all ride on this inner box, so the role
-   icon outside it stays bare. A hairline 0.5px frame (the old two-layer
-   1px + paint-inset pair read too thick, and even 1px on a HiDPI panel
-   reads heavy); selection steps up one border token; the drag preview opts
-   out. Establishes the offset parent for the running wash `::after` so it
-   covers exactly the box (connectors still bleed past the row edges into
-   the gap). v15: the box shrinks to its content (flex: 0 1 auto — it used
-   to stretch and fill the whole row), and the badge + hover actions moved
-   out of it as row siblings, so the frame wraps only the title area. */
+/* The framed box inside a session / child row (§4.7 v12, v15, v19): border +
+   radius + hover/selection fill + running wash all ride on this inner box, so
+   the role icon outside it stays bare. A hairline 0.5px frame (the old
+   two-layer 1px + paint-inset pair read too thick, and even 1px on a HiDPI
+   panel reads heavy); selection steps up one border token; the drag preview
+   opts out. Establishes the offset parent for the running wash `::after` so
+   it covers exactly the box (connectors still bleed past the row edges into
+   the gap). v19: the box stretches to the row's right edge again (flex: 1) so
+   every row's frame has the same width and is right-aligned, never changing
+   with the title length; the right-hand readout (time / badge) and the hover
+   actions (rename / archive / more) live inside it at its end — hover swaps
+   the time cluster for the actions in place, with room to show. */
 .rowBox {
-  flex: 0 1 auto;
+  flex: 1;
   min-width: 0;
   height: 32px;
   padding-inline: 8px;
@@ -333,11 +335,11 @@
   margin-left: 0;
 }
 
-/* Right-side readout group (§4.7 v15, v16): time/status cluster + the
-   sub-session badge, pinned to the FAR RIGHT of the session row (auto margin)
-   while the framed box hugs the title on the left. On hover the time cluster
-   hides and the row actions appear — the group keeps its place at the right
-   so the badge never jumps. */
+/* Right-side readout group (§4.7 v15, v16, v19): time/status cluster + the
+   sub-session badge, pinned to the FAR RIGHT inside the uniform-width box
+   (auto margin). On hover the time cluster hides and the row actions appear
+   right after the badge (still inside the box) — the group keeps its place at
+   the right so the badge never jumps. */
 .rowMeta {
   flex: none;
   display: inline-flex;
@@ -537,15 +539,6 @@
   color: var(--dsw-alias-label-caption);
 }
 
-
-/* The role name beside a Router child row's title: one step quieter than
-   the title, never competing with it (design §4.7). */
-.routerChildRoleTag {
-  margin-inline-start: 8px;
-  font-size: 12px;
-  color: var(--dsw-alias-label-tertiary);
-  white-space: nowrap;
-}
 
 @media (prefers-reduced-motion: reduce) {
   .arrow {

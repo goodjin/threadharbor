@@ -722,10 +722,11 @@ export function SessionNodeItem({
       )}
       {/* The framed box: border + radius + hover/selection fill + running wash
           all ride here (§4.7 v12), so the role icon outside it stays bare.
-          v15: the box is content-sized (flex: 0 1 auto) and wraps only the
-          leading slot + title; the trailing readout (time / slot / badge /
-          pin) and the hover actions moved OUT of the frame as row siblings, so
-          the frame hugs the title instead of stretching across the whole row. */}
+          v19: the box stretches to the row's right edge again (flex: 1) so
+          every row's frame is the same width and right-aligned — never
+          changing with the title length; it wraps the title, the right-hand
+          readout (time / badge / pin) and the hover actions (rename /
+          archive / more) at its end. */}
       <div className={clsx(css.rowBox, selected && css.selected, menuOpen && css.menuOpen, row.archived && css.archived)}>
         {!row.archived && !row.blank && renderSlot('sidebar.session.row.leading', { sessionId: node.id })}
         <MarqueeText
@@ -736,12 +737,11 @@ export function SessionNodeItem({
         >
           {title}
         </MarqueeText>
-      </div>
-      {/* Right-side readout group (§4.7 v15, v16): the time/status cluster
-          and the sub-session badge ride together at the FAR RIGHT of the row
-          (auto margin) — outside the framed box, which hugs the title on the
-          left. On hover the time cluster yields to the row actions while the
-          badge stays visible in place. Blank rows render none of this. */}
+      {/* Right-side readout group (§4.7 v15, v16, v19): the time/status
+          cluster and the sub-session badge ride at the FAR RIGHT inside the
+          uniform-width box (auto margin). On hover the time cluster yields to
+          the row actions while the badge stays visible in place. Blank rows
+          render none of this. */}
       {!row.blank && (
         <span className={css.rowMeta}>
           <span className={css.rowResting}>
@@ -784,9 +784,10 @@ export function SessionNodeItem({
       )}
       {/* The strip's clicks stay in the strip: the trigger and every
           row.action entry act without also opening the row, so an entry's
-          button needs no propagation handling of its own. v15: the actions
-          strip moved out of the framed box to the row's end (after the badge),
-          so hovering reveals it without resizing the frame. */}
+          button needs no propagation handling of its own. v19: back inside
+          the box at the row's end (after the badge, where the time cluster
+          sits) so hover swaps the time for rename / archive / more without
+          leaving the row — the chip had pushed them past the clipped edge. */}
       {!row.blank && (
         <span className={css.rowActions} onClick={(e) => { e.stopPropagation() }}>
           {renderFactorySlot('contextMenu.button', {
@@ -800,6 +801,7 @@ export function SessionNodeItem({
           </span>
         </span>
       )}
+      </div>
     </div>
   )
   return (

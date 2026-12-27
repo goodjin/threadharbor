@@ -154,6 +154,7 @@ export function RouterChildRow({
               data-role-icon={roleIcon.id}
               data-icon-running={running || undefined}
               aria-expanded={expanded}
+              title={child.roleName}
               onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
             >
               {roleIcon.element()}
@@ -164,20 +165,20 @@ export function RouterChildRow({
               className={clsx(css.roleIcon, css.chevron, running && css.iconRunning)}
               data-role-icon={roleIcon.id}
               data-icon-running={running || undefined}
+              title={child.roleName}
             >
               {roleIcon.element()}
             </span>
           )}
       </span>
+      {/* v19: the child row reads like any other session row — the session
+          title as the main title (role name moved to the icon's hover text,
+          `title` on the role icon above), and just the relative time at the
+          right: no role tag and no work-label text after the title. */}
       <div className={clsx(css.rowBox, selected && css.selected)}>
-        <span className={css.title}>{child.title || child.roleName || child.childSessionId}</span>
-        {child.roleName !== undefined && (
-          <span className={css.routerChildRoleTag}>{child.roleName}</span>
-        )}
+        <span className={css.title}>{child.title || t('session.untitled')}</span>
         <span className={css.rowResting}>
-          {child.workLabel !== undefined
-            ? <span className={css.time}>{child.workLabel}</span>
-            : <span className={css.time}>{timeLabel(child.createdAt, now, t)}</span>}
+          <span className={css.time}>{timeLabel(child.lastActivity ?? child.createdAt, now, t)}</span>
         </span>
       </div>
     </div>

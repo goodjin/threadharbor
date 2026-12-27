@@ -91,66 +91,75 @@ describe('子行渲染（设计 §4.7）', () => {
     expect(el.querySelector('.sessionRowTitle, [class*="title"]')?.textContent).toContain('接入支付网关')
     await act(async () => { root.unmount() })
 
+    // v19: a child without a title reads the same 「未命名」 placeholder as any
+    // other untitled session row (never the role name, never the raw id).
     const blank = await mount({ childSessionId: 'child-2', title: '', running: false, createdAt: 1 })
-    expect(row(blank.container).textContent).toContain('child-2')
+    expect(row(blank.container).querySelector('[class*="title"]')!.textContent).toBe('未命名')
     await act(async () => { blank.root.unmount() })
   })
 
-  it('标题取不到时回退角色名，再回退会话 id（N4/N5）', async () => {
+  it('v19：缺标题显示「未命名」，不再拿角色名当标题；角色名在图标悬停提示上', async () => {
     const withRole = await mount({
       childSessionId: 'child-3', title: '', roleName: '前端程序员', running: false, createdAt: 1,
     })
     const el = row(withRole.container)
-    // 主标题位显示角色名（同时角色标签也在），不显示会话 id。
-    const titleEl = el.querySelector('[class*="title"]')!
-    expect(titleEl.textContent).toBe('前端程序员')
+    expect(el.querySelector('[class*="title"]')!.textContent).toBe('未命名')
+    // The role name is no longer row text — only the icon's hover title.
+    expect(el.textContent).not.toContain('前端程序员')
+    expect(el.querySelector('[data-role-icon]')!.getAttribute('title')).toBe('前端程序员')
     await act(async () => { withRole.root.unmount() })
 
     const noRole = await mount({ childSessionId: 'child-4', title: '', running: false, createdAt: 1 })
-    expect(row(noRole.container).querySelector('[class*="title"]')!.textContent).toBe('child-4')
+    expect(row(noRole.container).querySelector('[class*="title"]')!.textContent).toBe('未命名')
     await act(async () => { noRole.root.unmount() })
   })
 
-  it('角色名作小标签显示在标题旁', async () => {
+  it('v19：子行不再显示角色标签与工作状态文案；图标悬停提示角色名；右侧只显示相对时间', async () => {
+    const then = 1_000_000 - 5 * 60_000
     const { container, root } = await mount({
-      childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', running: false, createdAt: 1,
-    })
+      childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', workLabel: '待处理', running: false, createdAt: then,
+    }, { now: 1_000_000 })
     const el = row(container)
-    const tag = el.querySelector('[class*="roleTag"]')
-    expect(tag).not.toBeNull()
-    expect(tag!.textContent).toBe('前端程序员')
-    // 标签出现在标题之后。
-    expect(el.textContent!.indexOf('实现登录页')).toBeLessThan(el.textContent!.indexOf('前端程序员'))
+    expect(el.querySelector('[class*="roleTag"]')).toBeNull()
+    expect(el.textContent).toContain('实现登录页')
+    expect(el.textContent).not.toContain('前端程序员')
+    expect(el.textContent).not.toContain('待处理')
+    expect(el.querySelector('[data-role-icon]')!.getAttribute('title')).toBe('前端程序员')
+    // The trailing readout is the same relative time any session row shows.
+    expect(el.querySelector('[class*="rowResting"]')!.textContent).toBe(fmt(zh, 'time.minutes', { n: 5 }))
     await act(async () => { root.unmount() })
   })
 
-  it('角色名缺省时不画标签', async () => {
+  it('角色名缺省时图标无悬停提示', async () => {
     const { container, root } = await mount({
       childSessionId: 'child-1', title: '实现登录页', running: false, createdAt: 1,
     })
     expect(row(container).querySelector('[class*="roleTag"]')).toBeNull()
+    expect(row(container).querySelector('[data-role-icon]')!.getAttribute('title')).toBeNull()
     await act(async () => { root.unmount() })
   })
 
-  it('工作状态标签照常显示；角色图标按 roleName 渲染，运行中子行图标打 data-icon-running', async () => {
+  it('v19：角色图标按 roleName 渲染，运行中子行图标打 data-icon-running；不再显示工作状态文案', async () => {
     const running = await mount({
       childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', workLabel: '进行中', running: true, createdAt: 1,
     })
     const el = row(running.container)
-    expect(el.textContent).toContain('进行中')
+    // workLabel no longer renders in the row; the trailing readout is the time.
+    expect(el.textContent).not.toContain('进行中')
+    expect(el.querySelector('[class*="rowResting"]')!.textContent).not.toContain('进行中')
     // §4.7 v9: the leading cell is the role icon, not a state dot. A running
     // child marks the icon so the CSS animation applies.
     const icon = el.querySelector('[data-role-icon]')
     expect(icon).not.toBeNull()
     expect(icon!.querySelector('[data-state-dot]')).toBeNull()
     expect(icon!.getAttribute('data-icon-running')).toBe('true')
+    expect(icon!.getAttribute('title')).toBe('前端程序员')
     await act(async () => { running.root.unmount() })
 
     const idle = await mount({
       childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', running: false, createdAt: 1,
     })
     const idleEl = row(idle.container)
-    // 空闲无工作状态标签，回退到相对时间（createdAt 很旧 → 年桶）。
     expect(idleEl.textContent).not.toContain('进行中')
     expect(idleEl.querySelector('[data-icon-running]')).toBeNull()
     await act(async () => { idle.root.unmount() })
@@ -231,7 +240,7 @@ describe('子行渲染（设计 §4.7）', () => {
     await act(async () => { root.unmount() })
   })
 
-  it('v12：角色图标在框外（.rowBox 之外），标题/角色标签/工作标签在框内', async () => {
+  it('v12/v19：角色图标在框外（.rowBox 之外），标题与时间在框内；无角色标签/工作状态文案', async () => {
     const { container, root } = await mount({
       childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', workLabel: '进行中', running: false, createdAt: 1,
     })
@@ -243,10 +252,14 @@ describe('子行渲染（设计 §4.7）', () => {
     expect(icon).not.toBeNull()
     expect(box.contains(icon)).toBe(false)
     expect(el.firstElementChild?.contains(icon) ?? false).toBe(true)
-    // The title, the role tag, and the work label live inside the box.
+    // The title and the right-hand time live inside the box; the role name and
+    // the work label no longer render as text (role name is the icon's hover title).
     expect(box.contains(el.querySelector('[class*="title"]')!)).toBe(true)
-    expect(box.contains(el.querySelector('[class*="roleTag"]')!)).toBe(true)
-    expect(box.textContent).toContain('进行中')
+    expect(box.contains(el.querySelector('[class*="rowResting"]')!)).toBe(true)
+    expect(el.querySelector('[class*="roleTag"]')).toBeNull()
+    expect(box.textContent).not.toContain('前端程序员')
+    expect(box.textContent).not.toContain('进行中')
+    expect(icon.getAttribute('title')).toBe('前端程序员')
     await act(async () => { root.unmount() })
   })
 
@@ -330,7 +343,9 @@ describe('Rows.module.css — 子行引导线与缩进（§4.7 v7）', () => {
     // The row is a flex line [icon cell][box]; v15: the box is content-sized
     // (flex: 0 1 auto) so it hugs the title instead of filling the row, and it
     // carries horizontal padding.
-    expect(css).toMatch(/\.rowBox\s*\{[^}]*flex:\s*0\s+1\s+auto/)
+    // v19: the box stretches (flex: 1) so every row's frame is the same width
+    // and right-aligned — it no longer sizes to the title.
+    expect(css).toMatch(/\.rowBox\s*\{[^}]*flex:\s*1\s*;/)
     expect(css).toMatch(/\.rowBox\s*\{[^}]*padding-inline:\s*8px/)
     // The childBadge resets the UA button box — no border, no background fill.
     expect(css).toMatch(/\.childBadge\s*\{[^}]*border:\s*0/)

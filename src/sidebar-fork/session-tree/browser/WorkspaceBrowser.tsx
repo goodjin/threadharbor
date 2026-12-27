@@ -570,15 +570,18 @@ function SessionTree({
     })
     forceExpand(v => v + 1)
   }, [expansionStore, childEntries, parentOf, selectedSessionId, now, routerChildrenByParent, nodeActivityFor])
-  // Child row title (N4/N5): the session title when present, else the role
-  // name, else the session id — never the localized blank placeholder.
-  const childTitle = useCallback((childSessionId: string, roleName?: string): string => {
+  // Child row title (N4/N5, v19): shown like any other session row — the
+  // session's own title; a blank session reads the localized New Session
+  // label and an untitled one 「未命名」; a child absent from the list falls
+  // back to its session id. The role name is no longer used as a title — it
+  // moved to the role icon's hover text (§4.7 v19).
+  const childTitle = useCallback((childSessionId: string): string => {
     const node: SessionSummary | undefined = list.byId[childSessionId as SessionId]
-    const title = node?.blank === true ? '' : (node?.title?.trim() ?? '')
-    if (title !== '') return title
-    if (roleName !== undefined && roleName !== '') return roleName
-    return childSessionId
-  }, [list])
+    if (node === undefined) return childSessionId
+    if (node.blank === true) return t('session.new')
+    const title = node.title?.trim() ?? ''
+    return title !== '' ? title : t('session.untitled')
+  }, [list, t])
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
     : owningGroupKey(workspaces, revealSessionId)
@@ -1050,14 +1053,16 @@ function FlatList({
   const routerChildrenByParent = routerChildIndex.childrenByParent
   const parentOf = routerChildIndex.parentOf
   const [expansionStore] = useState(createTreeExpansionStore)
-  // Child row title (N4/N5): session title → role name → session id.
-  const childTitle = useCallback((childSessionId: string, roleName?: string): string => {
+  // Child row title (N4/N5, v19): the session's own title — blank → 「新会话」,
+  // untitled → 「未命名」, absent from the list → the session id. The role name
+  // moved to the role icon's hover text.
+  const childTitle = useCallback((childSessionId: string): string => {
     const node: SessionSummary | undefined = list.byId[childSessionId as SessionId]
-    const title = node?.blank === true ? '' : (node?.title?.trim() ?? '')
-    if (title !== '') return title
-    if (roleName !== undefined && roleName !== '') return roleName
-    return childSessionId
-  }, [list])
+    if (node === undefined) return childSessionId
+    if (node.blank === true) return t('session.new')
+    const title = node.title?.trim() ?? ''
+    return title !== '' ? title : t('session.untitled')
+  }, [list, t])
   const [, forceExpand] = useState(0)
   const [expandVersion, setExpandVersion] = useState(0)
   const currentId = panelActive
