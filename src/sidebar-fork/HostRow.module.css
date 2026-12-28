@@ -75,6 +75,23 @@
   background: var(--dsw-alias-label-caption, rgba(127, 127, 127, 0.45));
 }
 
+.hostNetwork {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.hostNetwork > svg,
+.hostNetwork > .dot {
+  grid-area: 1 / 1;
+}
+
+.hostNetwork > .dot {
+  width: 5px;
+  height: 5px;
+}
+
 .switchingText {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
