@@ -349,6 +349,8 @@ export function ForkSidebar({
         />}
       </>}
 
+      {!embedded && !viewing && wide && openBot && <BotList open={openBot} />}
+
       {/* threadharbor: the scrolling region (panel rows, then the browsing
           region) and the foot are expanded-state content; the settled rail
           keeps just the expand toggle. The panel rows are not drawn for the
@@ -360,7 +362,6 @@ export function ForkSidebar({
             className={css.scrollArea}
             data-sidebar-scrollport={wide ? '' : undefined}
           >
-            {!embedded && openBot && <BotList open={openBot} />}
             {!embedded && panels.length > 0 && (
               <nav className={css.panelList} aria-label={t('panels.label')}>
                 {panels.filter(({ id }) => id === FIXED_PANEL_ID || !hasEntryActions || !unpinned.includes(id)).map(({ id, label }) => (

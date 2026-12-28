@@ -40,6 +40,7 @@ function t(key: string, params?: Record<string, unknown>): string {
 }
 
 type MountOptions = {
+  openBot?: (id: string) => void
   collapsed?: boolean
   drawer?: boolean
   animating?: boolean
@@ -84,7 +85,7 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
   vi.stubGlobal('fetch', vi.fn(async () => ({
     ok: true,
     status: 200,
-    json: async () => ({ pageNodeId: 'alpha', nodes: [] }),
+    json: async () => ({ pageNodeId: 'alpha', nodes: [], bots: [], spaces: [] }),
   })))
   const render = async (next: MountOptions): Promise<void> => {
     const props = {
@@ -93,6 +94,7 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
       drawer: next.drawer ?? false,
       animating: next.animating ?? false,
       width: 284,
+      openBot: next.openBot,
       startSession: calls.startSession,
       toggleSidebar: calls.toggleSidebar,
       selectPanel: calls.selectPanel,
@@ -142,6 +144,18 @@ afterEach(() => {
 })
 
 describe('左栏外壳：threadharbor 的设计', () => {
+  it('Bot 入口固定在工作区滚动区域外，空列表仍能创建', async () => {
+    const mounted = await mount({ openBot: vi.fn() })
+    try {
+      const column = columnOf(mounted.container)
+      const bots = column.querySelector('section[aria-label="Bot"]')!
+      const port = column.querySelector('[data-sidebar-scrollport]')!
+      expect(bots.parentElement).toBe(column)
+      expect(bots.querySelector('[title="创建 Bot"]')).not.toBeNull()
+      expect(port.contains(bots)).toBe(false)
+      expect(bots.compareDocumentPosition(port) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    } finally { await mounted.unmount() }
+  })
   it('展开态：第一行是主机行，没有品牌行、没有新会话按钮、没有面板行', async () => {
     const mounted = await mount()
     const { container, calls } = mounted

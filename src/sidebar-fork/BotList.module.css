@@ -1,6 +1,9 @@
 .root {
-  grid-column: 2;
-  grid-row: 2;
+  flex: none;
+  max-height: 35%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-app-region: no-drag;
   min-width: 0;
   overflow-wrap: anywhere;
   padding: 4px 10px 8px;
@@ -11,6 +14,11 @@
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.root > .row:first-child {
+  position: sticky;
+  top: 0;
+  background: var(--dsw-specific-sidebar-fill);
 }
 .root button {
   color: inherit;
