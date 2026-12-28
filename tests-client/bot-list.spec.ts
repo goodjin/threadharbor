@@ -118,3 +118,49 @@ it('edits Feishu app info per Bot and sends it with the edit request', async () 
     vi.unstubAllGlobals()
   }
 })
+
+it('shows the default workspace as 默认工作区 and submits an empty selection for the server to default', async () => {
+  const div = document.createElement('div'),
+    root = createRoot(div)
+  const bot = {
+    id: 'bot-1', sid: 'main', name: '小智', duty: '', keep: 20, budget: 76000, peers: 1, paused: 0,
+    scope: ['dsh-default'], tasks: [],
+  }
+  const spaces = [
+    { id: 'dsh-default', title: 'default-workspace', path: '/Users/x/Documents/default-workspace' },
+    { id: 'w1', title: '项目', path: '/p' },
+  ]
+  const posts: Array<Record<string, unknown>> = []
+  vi.stubGlobal('fetch', async (_url: string, init?: { body?: string }) => {
+    if (init?.body) posts.push(JSON.parse(init.body) as Record<string, unknown>)
+    return { ok: true, status: 200, json: async () => ({ spaces, defaultSpaceId: 'dsh-default', bots: [bot], feishuAvailable: true }) }
+  })
+  try {
+    await act(async () => root.render(createElement(BotList, { open: vi.fn() })))
+    await flush()
+    await act(async () => {
+      ;(div.querySelector('[aria-label="管理 小智"]') as HTMLButtonElement).click()
+    })
+    const dialog = div.querySelector('dialog')!
+    await act(async () => {
+      ;(dialog.querySelectorAll('details')[0]!.querySelector('summary') as HTMLElement).click()
+    })
+    const details = dialog.querySelectorAll('details')[0]!
+    expect(details.textContent).toContain('默认工作区')
+    expect(details.textContent).not.toContain('default-workspace')
+    expect(details.textContent).toContain('没有勾选任何工作区时')
+    const field = (name: string) => dialog.querySelector(`[name="${name}"]`) as HTMLInputElement
+    // 取消「所有本机工作区」并全部取消勾选 → 提交空选择，由服务端给默认工作区
+    field('all').checked = false
+    for (const box of details.querySelectorAll<HTMLInputElement>('input[name="space"]')) box.checked = false
+    await act(async () => {
+      dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await flush()
+    expect(posts).toHaveLength(1)
+    expect(posts[0]!.scope).toEqual([])
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})

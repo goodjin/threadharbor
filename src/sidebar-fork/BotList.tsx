@@ -23,9 +23,13 @@ type Bot = {
 type Snapshot = {
   bots: Bot[]
   spaces: { id: string; title: string; path: string }[]
+  defaultSpaceId?: string | null
   feishuAvailable?: boolean
   error?: string
 }
+/** DSH 的默认工作区在界面里显示为「默认工作区」。 */
+const spaceTitle = (w: { title: string; path: string }): string =>
+  w.title === 'default-workspace' ? '默认工作区' : w.title || w.path
 const endpoint = '/dsh-bot/manage'
 
 /** 与服务端一致：404 表示 Bot 插件没装，其余错误在栏目里提示并继续重试。 */
@@ -417,15 +421,17 @@ export function BotList({ open }: { open: (id: string) => void }) {
               <summary className={css.summary}>
                 <span>工作区与上下文</span>
                 <span className={css.summaryHint}>
-                  {edit?.scope === null || edit === null
+                  {edit === null || edit.scope === null
                     ? '所有本机工作区'
-                    : `指定 ${edit.scope?.length ?? 0} 个`}
+                    : edit.scope.length === 0
+                      ? '默认工作区'
+                      : `指定 ${edit.scope.length} 个`}
                 </span>
               </summary>
               <div className={css.sectionBody}>
                 <label className={css.check}>
                   <input type="checkbox" name="all" defaultChecked={!edit?.scope} />
-                  <span>所有本机工作区（取消后仅限下方勾选项）</span>
+                  <span>所有本机工作区（取消后仅限下方勾选项；一个都不勾时用默认工作区）</span>
                 </label>
                 {snapshot && snapshot.spaces.length > 0 && (
                   <div className={css.spaceList}>
@@ -438,12 +444,15 @@ export function BotList({ open }: { open: (id: string) => void }) {
                           defaultChecked={!!edit?.scope?.includes(w.id)}
                         />
                         <span className={css.spaceName} title={w.path}>
-                          {w.title || w.path}
+                          {spaceTitle(w)}
                         </span>
                       </label>
                     ))}
                   </div>
                 )}
+                <p className={css.hint}>
+                  没有勾选任何工作区时，会自动使用「默认工作区」；派发任务没有指定工作区时也用它。
+                </p>
                 <div className={css.twoCols}>
                   <label className={css.field}>
                     <span className={css.fieldLabel}>最近保留轮数</span>
@@ -527,7 +536,11 @@ export function BotList({ open }: { open: (id: string) => void }) {
                         className={css.input}
                         type="password"
                         name="feishuSecret"
-                        placeholder={edit?.feishu ? '已保存，留空表示不修改' : '输入 App Secret；本机已有的应用可留空沿用'}
+                        placeholder={
+                          edit?.feishu
+                            ? '已保存，留空表示不修改'
+                            : '输入 App Secret；本机已有的应用可留空沿用'
+                        }
                         autoComplete="new-password"
                       />
                     </label>
@@ -554,7 +567,8 @@ export function BotList({ open }: { open: (id: string) => void }) {
                       />
                     </label>
                     <p className={css.hint}>
-                      只接收绑定用户的私聊文本。App Secret 交给飞书 CLI 保存，不会显示在这里，也不会写进 Bot 数据库；本机飞书 CLI 里已有的应用可留空 Secret 直接沿用原配置。
+                      只接收绑定用户的私聊文本。App Secret 交给飞书 CLI 保存，不会显示在这里，也不会写进 Bot
+                      数据库；本机飞书 CLI 里已有的应用可留空 Secret 直接沿用原配置。
                     </p>
                   </>
                 )}
