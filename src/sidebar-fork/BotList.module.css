@@ -1,4 +1,8 @@
 .root {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 4px 10px 8px;
   font-size: 13px;
   border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);

@@ -42,3 +42,14 @@ it('opens canonical Bot and task sessions, excludes only the Bot from ordinary r
   }
   expect(botSessions.snapshot().size).toBe(0)
 })
+it('shows create on empty lists and reports service errors instead of silently disappearing', async () => {
+  for (const status of [200, 503, 404]) {
+    const div = document.createElement('div'), root = createRoot(div)
+    vi.stubGlobal('fetch', async () => ({ ok: status === 200, status, json: async () => ({ spaces: [], bots: [] }) }))
+    try {
+      await act(async () => root.render(createElement(BotList, { open: vi.fn() })))
+      expect(!!div.querySelector('[title="创建 Bot"]')).toBe(status === 200)
+      expect(!!div.querySelector('[role="alert"]')).toBe(status === 503)
+    } finally { act(() => root.unmount()); vi.unstubAllGlobals() }
+  }
+})

@@ -69,7 +69,10 @@ export function BotList({ open }: { open: (id: string) => void }) {
   }, [snapshot])
   useEffect(() => () => publishBots([]), [])
   const [generation, reset] = useState(0)
-  if (!snapshot) return null
+  if (!snapshot) {
+    if (!error || error === 'Error: 未安装 Bot 服务') return null
+    return <section className={css.root} aria-label="Bot"><small role="alert">Bot 加载失败，正在重试：{error}</small></section>
+  }
   function show(b: Bot | null) {
     reset((v) => v + 1)
     setEdit(b)
