@@ -116,15 +116,22 @@ describe('子行渲染（设计 §4.7）', () => {
       childSessionId: 'child-3', title: '', roleName: '前端程序员', running: false, createdAt: 1,
     })
     const el = row(withRole.container)
+    // The row reads the pre-formatted title; the role-name suffix is applied
+    // upstream (WorkspaceBrowser `childTitle`, covered there) — the row still
+    // shows 「未命名」 when handed one, and the role name stays on the icon.
     expect(el.querySelector('[class*="title"]')!.textContent).toBe('未命名')
-    // The role name is no longer row text — only the icon's hover title.
-    expect(el.textContent).not.toContain('前端程序员')
     expect(el.querySelector('[data-role-icon]')!.getAttribute('title')).toBe('前端程序员')
     await act(async () => { withRole.root.unmount() })
 
     const noRole = await mount({ childSessionId: 'child-4', title: '', running: false, createdAt: 1 })
     expect(row(noRole.container).querySelector('[class*="title"]')!.textContent).toBe('未命名')
     await act(async () => { noRole.root.unmount() })
+  })
+
+  it('v23：标题已含角色名（新自动标题格式）时不重复追加', async () => {
+    const { withRoleSuffix } = await import('../src/sidebar-fork/session-tree/browser/WorkspaceBrowser.tsx')
+    expect(withRoleSuffix('修 #77 的真正根因（执行者）', '执行者')).toBe('修 #77 的真正根因（执行者）')
+    expect(withRoleSuffix('只有任务', '执行者')).toBe('只有任务（执行者）')
   })
 
   it('v19：子行不再显示角色标签与工作状态文案；图标悬停提示角色名；右侧只显示相对时间', async () => {

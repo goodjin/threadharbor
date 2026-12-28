@@ -43,10 +43,33 @@ function t(key: string, params?: Record<string, unknown>): string {
   return raw.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? `{${name}}`))
 }
 
+// v23: the role-name suffix helper — appended in fullwidth parentheses,
+// skipped when the title already contains the role name.
+import { withRoleSuffix } from '../src/sidebar-fork/session-tree/browser/WorkspaceBrowser.tsx'
+
+describe('withRoleSuffix (v23)', () => {
+  it('appends the role name in fullwidth parentheses', () => {
+    expect(withRoleSuffix('实现登录页', '前端程序员')).toBe('实现登录页（前端程序员）')
+  })
+  it('skips when the title already contains the role name (new auto-title format)', () => {
+    expect(withRoleSuffix('实现登录页（前端程序员）', '前端程序员')).toBe('实现登录页（前端程序员）')
+    expect(withRoleSuffix('把登录页样式改成暗色（前端程序员）', '前端程序员')).toBe('把登录页样式改成暗色（前端程序员）')
+  })
+  it('passes through without a role name', () => {
+    expect(withRoleSuffix('实现登录页')).toBe('实现登录页')
+    expect(withRoleSuffix('实现登录页', '  ')).toBe('实现登录页')
+  })
+  it('works on the untitled placeholder too', () => {
+    expect(withRoleSuffix('未命名', '评审员')).toBe('未命名（评审员）')
+  })
+})
+
 type Summary = {
   id: string
   title: string
   blank: boolean
+  displayTitle?: string
+  projectionValues?: { title?: string | null }
   pinned?: boolean
   archived?: boolean
   running: boolean
@@ -83,9 +106,14 @@ function sessionList(): SessionListState {
   const child1 = summary('child-1', {
     title: '实现登录页', origin: 'subagent', parentId: 'parent', running: true, updatedAt: 4_000,
   })
+  // child-2 (v23): the host projected the title after the row was first
+  // created without one — no `title` field, only `projectionValues.title` /
+  // `displayTitle`.
   const child2 = summary('child-2', {
     title: '', origin: 'subagent', parentId: 'parent', running: true, updatedAt: 3_000,
+    projectionValues: { title: '测试登录边界' },
   })
+  child2.displayTitle = '测试登录边界'
   const solo = summary('solo', { title: '独立会话', updatedAt: 2_000 })
   return {
     ids: ['parent', 'child-1', 'child-2', 'solo'] as SessionId[],
@@ -328,21 +356,20 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     expect(child2).not.toBeNull()
     expect(child3).not.toBeNull()
     expect(child4).not.toBeNull()
-    // child-1: the session title as the main title; the role name lives only
-    // on the icon's hover text (title attr) and the work label no longer
-    // renders — the trailing readout is the time, like any session row.
-    expect(child1!.textContent).toContain('实现登录页')
-    expect(child1!.textContent).not.toContain('前端程序员')
+    // child-1: the session title as the main title, suffixed with the role
+    // name in fullwidth parentheses (v23); the work label no longer renders —
+    // the trailing readout is the time, like any session row.
+    expect(child1!.querySelector('[class*="title"]')!.textContent).toBe('实现登录页（前端程序员）')
     expect(child1!.textContent).not.toContain('进行中')
     const child1Icon = child1!.querySelector('[data-role-icon]')
     expect(child1Icon).not.toBeNull()
     expect(child1Icon!.getAttribute('data-role-icon')).toBe('coder')
     expect(child1Icon!.getAttribute('title')).toBe('前端程序员')
     expect(child1Icon!.getAttribute('data-icon-running')).toBe('true')
-    // child-2: an untitled session reads 「未命名」 (never the role name); role
-    // name on the icon's hover text; running from the session list summary.
-    expect(child2!.querySelector('[class*="title"]')!.textContent).toBe('未命名')
-    expect(child2!.textContent).not.toContain('测试工程师')
+    // child-2 (v23): `title` is absent but `projectionValues.title` has the
+    // projected one → the projected title shows (not 「未命名」), suffixed with
+    // the role name; the work label stays off the row.
+    expect(child2!.querySelector('[class*="title"]')!.textContent).toBe('测试登录边界（测试工程师）')
     expect(child2!.textContent).not.toContain('待处理')
     expect(child2!.querySelector('[data-role-icon]')!.getAttribute('title')).toBe('测试工程师')
     expect(child2!.querySelector('[data-icon-running="true"]')).not.toBeNull()
