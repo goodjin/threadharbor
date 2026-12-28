@@ -527,7 +527,7 @@ export function BotList({ open }: { open: (id: string) => void }) {
                         className={css.input}
                         type="password"
                         name="feishuSecret"
-                        placeholder={edit?.feishu ? '已保存，留空表示不修改' : '输入应用 App Secret'}
+                        placeholder={edit?.feishu ? '已保存，留空表示不修改' : '输入 App Secret；本机已有的应用可留空沿用'}
                         autoComplete="new-password"
                       />
                     </label>
@@ -554,8 +554,7 @@ export function BotList({ open }: { open: (id: string) => void }) {
                       />
                     </label>
                     <p className={css.hint}>
-                      只接收绑定用户的私聊文本。App Secret 交给飞书 CLI 保存，不会显示在这里，也不会写进 Bot
-                      数据库。
+                      只接收绑定用户的私聊文本。App Secret 交给飞书 CLI 保存，不会显示在这里，也不会写进 Bot 数据库；本机飞书 CLI 里已有的应用可留空 Secret 直接沿用原配置。
                     </p>
                   </>
                 )}
