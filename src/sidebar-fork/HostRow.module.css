@@ -8,6 +8,21 @@
   flex: none;
 }
 
+/* 标题栏与主机列表同在一个分组框里：标题栏是框顶部的标题，展开的列表在框内。 */
+.box {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 6px;
+  border-radius: var(--dsw-radius-md, 8px);
+  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 5%, var(--dsw-alias-bg-layer-1, Canvas));
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.25));
+  overflow: hidden;
+}
+
+.box[data-open='true'] .triggerRow {
+  box-shadow: inset 0 -1px 0 var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.16));
+}
+
 .triggerRow {
   display: flex;
   align-items: center;
@@ -21,20 +36,21 @@
   gap: 8px;
   flex: 1;
   min-width: 0;
-  height: 40px;
-  margin: 0 0 2px;
+  height: 36px;
+  margin: 0;
   padding: 0 8px;
   border: none;
-  border-radius: var(--dsw-radius-md, 8px);
+  border-radius: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color 120ms var(--ds-ease-in-out, ease);
 }
 
 .trigger:hover {
-  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.14));
+  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 10%, var(--dsw-alias-bg-layer-1, Canvas));
 }
 
 .trigger:focus-visible {
@@ -118,9 +134,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: 2px 0 6px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.18));
+  padding: 4px 4px 6px;
 }
 
 .item {
@@ -129,7 +143,7 @@
   gap: 8px;
   width: 100%;
   height: 32px;
-  padding: 0 8px 0 16px;
+  padding: 0 8px 0 12px;
   border: none;
   border-radius: var(--dsw-radius-md, 8px);
   background: transparent;
@@ -200,9 +214,7 @@
 
 /* 本机改名：展开列表下方的一小块表单区。 */
 .titleEditor {
-  padding: 2px 8px 6px 16px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.18));
+  padding: 2px 8px 8px 16px;
 }
 
 .renameOpen {

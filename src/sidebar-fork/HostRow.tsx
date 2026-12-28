@@ -616,6 +616,7 @@ export function HostRow({ t, wide, fetchImpl, onViewingChange, localPage, traili
 
   return (
     <div className={css.wrap}>
+      <div className={css.box} data-open={expanded}>
       <div className={css.triggerRow}>
         <button
           type="button"
@@ -863,6 +864,7 @@ export function HostRow({ t, wide, fetchImpl, onViewingChange, localPage, traili
           )}
         </div>
       )}
+      </div>
 
       {frame && (
         <HostFrame

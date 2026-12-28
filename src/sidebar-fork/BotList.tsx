@@ -236,116 +236,118 @@ export function BotList({ open }: { open: (id: string) => void }) {
 
   return (
     <section className={css.root} aria-label="Bot">
-      <div className={css.header}>
-        <button
-          type="button"
-          className={css.headerMain}
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          <span className={css.headerIcon}>
-            <BotGlyph />
-          </span>
-          <span className={css.headerName}>Bot</span>
-          <span className={css.chevron} data-open={expanded}>
-            <ChevronGlyph />
-          </span>
-        </button>
-        <button
-          type="button"
-          className={css.addButton}
-          title="创建 Bot"
-          aria-label="创建 Bot"
-          onClick={() => show(null)}
-        >
-          <PlusGlyph />
-        </button>
-      </div>
-      {error && (
-        <p className={css.alert} role="alert">
-          Bot 加载失败，正在重试：{error}
-        </p>
-      )}
-      {snapshot && expanded && snapshot.bots.length > 0 && (
-        <div className={css.list} role="list">
-          {snapshot.bots.map((b) => {
-            const tasks = b.tasks.filter((t) => t.state !== '已归档')
-            const openTasks = selected === b.id
-            return (
-              <div key={b.id} className={css.botItem} role="listitem">
-                <div className={css.botRow} data-open={openTasks || undefined}>
-                  <button
-                    type="button"
-                    className={css.botMain}
-                    title={b.error || b.duty || b.name}
-                    onClick={() => open(b.sid)}
-                    onContextMenu={(e) => {
-                      e.preventDefault()
-                      show(b)
-                    }}
-                  >
-                    <span className={css.botGlyph}>
-                      <BotGlyph size={16} />
-                    </span>
-                    <span className={css.botName}>{b.name}</span>
-                    {b.paused ? <span className={css.tag}>已暂停</span> : null}
-                    {b.channel ? (
-                      <span
-                        className={css.channelDot}
-                        data-state={channelState(b.channel)}
-                        title={b.channel}
-                        aria-label={b.channel}
-                      />
-                    ) : null}
-                    {b.error ? (
-                      <span className={css.warn} title={b.error} aria-label={b.error}>
-                        !
-                      </span>
-                    ) : null}
-                  </button>
-                  {tasks.length > 0 && (
+      <div className={css.box} data-open={expanded}>
+        <div className={css.header}>
+          <button
+            type="button"
+            className={css.headerMain}
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            <span className={css.headerIcon}>
+              <BotGlyph />
+            </span>
+            <span className={css.headerName}>Bot</span>
+            <span className={css.chevron} data-open={expanded}>
+              <ChevronGlyph />
+            </span>
+          </button>
+          <button
+            type="button"
+            className={css.addButton}
+            title="创建 Bot"
+            aria-label="创建 Bot"
+            onClick={() => show(null)}
+          >
+            <PlusGlyph />
+          </button>
+        </div>
+        {error && (
+          <p className={css.alert} role="alert">
+            Bot 加载失败，正在重试：{error}
+          </p>
+        )}
+        {snapshot && expanded && snapshot.bots.length > 0 && (
+          <div className={css.list} role="list">
+            {snapshot.bots.map((b) => {
+              const tasks = b.tasks.filter((t) => t.state !== '已归档')
+              const openTasks = selected === b.id
+              return (
+                <div key={b.id} className={css.botItem} role="listitem">
+                  <div className={css.botRow} data-open={openTasks || undefined}>
                     <button
                       type="button"
-                      className={css.countButton}
-                      title="当前任务"
-                      aria-expanded={openTasks}
-                      onClick={() => setSelected(openTasks ? '' : b.id)}
+                      className={css.botMain}
+                      title={b.error || b.duty || b.name}
+                      onClick={() => open(b.sid)}
+                      onContextMenu={(e) => {
+                        e.preventDefault()
+                        show(b)
+                      }}
                     >
-                      {tasks.length}
+                      <span className={css.botGlyph}>
+                        <BotGlyph size={16} />
+                      </span>
+                      <span className={css.botName}>{b.name}</span>
+                      {b.paused ? <span className={css.tag}>已暂停</span> : null}
+                      {b.channel ? (
+                        <span
+                          className={css.channelDot}
+                          data-state={channelState(b.channel)}
+                          title={b.channel}
+                          aria-label={b.channel}
+                        />
+                      ) : null}
+                      {b.error ? (
+                        <span className={css.warn} title={b.error} aria-label={b.error}>
+                          !
+                        </span>
+                      ) : null}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className={css.moreButton}
-                    title="管理 Bot"
-                    aria-label={`管理 ${b.name}`}
-                    onClick={() => show(b)}
-                  >
-                    <MoreGlyph />
-                  </button>
-                </div>
-                {openTasks && tasks.length > 0 && (
-                  <div className={css.taskList}>
-                    {tasks.map((t) => (
+                    {tasks.length > 0 && (
                       <button
-                        className={css.taskRow}
                         type="button"
-                        key={t.id}
-                        disabled={!t.sid}
-                        onClick={() => t.sid && open(t.sid)}
-                        title={t.title}
+                        className={css.countButton}
+                        title="当前任务"
+                        aria-expanded={openTasks}
+                        onClick={() => setSelected(openTasks ? '' : b.id)}
                       >
-                        <span className={css.taskState}>{t.state}</span>
-                        <span className={css.taskTitle}>{t.title}</span>
+                        {tasks.length}
                       </button>
-                    ))}
+                    )}
+                    <button
+                      type="button"
+                      className={css.moreButton}
+                      title="管理 Bot"
+                      aria-label={`管理 ${b.name}`}
+                      onClick={() => show(b)}
+                    >
+                      <MoreGlyph />
+                    </button>
                   </div>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
+                  {openTasks && tasks.length > 0 && (
+                    <div className={css.taskList}>
+                      {tasks.map((t) => (
+                        <button
+                          className={css.taskRow}
+                          type="button"
+                          key={t.id}
+                          disabled={!t.sid}
+                          onClick={() => t.sid && open(t.sid)}
+                          title={t.title}
+                        >
+                          <span className={css.taskState}>{t.state}</span>
+                          <span className={css.taskTitle}>{t.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
       <dialog
         ref={dialog}
         className={css.dialog}

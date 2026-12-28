@@ -1,41 +1,48 @@
-/* Bot 栏目：标题条与工作区分组框同一套底色与描边，Bot 行与会话行同样用细框分隔。 */
+/* Bot 栏目：标题栏与 Bot 列表同在一个分组框里，标题栏是框顶部的标题。 */
 .root {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 35%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-app-region: no-drag;
   min-width: 0;
-  padding: 0 0 8px;
+  max-height: 35%;
+  padding: 0 0 6px;
   font-size: 13px;
+  -webkit-app-region: no-drag;
+}
+
+.box {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--dsw-radius-md, 8px);
+  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 5%, var(--dsw-alias-bg-layer-1, Canvas));
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.25));
+  overflow: hidden;
 }
 
 /* ---- 标题条 ---- */
 .header {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   flex: none;
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 32px;
+  height: 36px;
   box-sizing: border-box;
   padding: 0 4px 0 8px;
-  border-radius: var(--dsw-radius-md, 8px);
-  background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 10%, var(--dsw-alias-bg-layer-1, Canvas));
-  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.25));
   color: var(--dsw-alias-label-primary);
   transition: background-color 120ms var(--ds-ease-in-out, ease);
 }
 
 @media (hover: hover) {
   .header:hover {
-    background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 16%, var(--dsw-alias-bg-layer-1, Canvas));
+    background-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 10%, var(--dsw-alias-bg-layer-1, Canvas));
   }
+}
+
+.box[data-open='true'] .header {
+  box-shadow: inset 0 -1px 0 var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.16));
 }
 
 .headerMain {
@@ -111,7 +118,8 @@
 }
 
 .alert {
-  margin: 0 2px;
+  margin: 0;
+  padding: 4px 10px 8px;
   font-size: 12px;
   line-height: 17px;
   color: var(--dsw-alias-state-error-primary, #d93025);
@@ -120,11 +128,14 @@
 
 /* ---- Bot 列表 ---- */
 .list {
-  flex: none;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  padding: 6px;
 }
 
 .botItem {
@@ -143,7 +154,7 @@
   padding: 0 4px 0 8px;
   border-radius: var(--dsw-radius-md, 8px);
   box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.25));
-  background-color: transparent;
+  background-color: var(--dsw-alias-bg-layer-1, transparent);
   color: var(--dsw-alias-label-primary);
   transition: background-color 120ms var(--ds-ease-in-out, ease);
 }
