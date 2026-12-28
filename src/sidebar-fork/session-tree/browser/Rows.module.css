@@ -831,8 +831,8 @@ button.roleIcon {
    and it is a low-alpha colour-mix that stays legible in both themes. Drop-
    target markers keep their own `::before` / `::after`, so the tint steps aside
    while a row is a drop target. */
-.sessionRow[data-row-running='true'] .rowBox:not(.dropBefore):not(.dropAfter)::after,
-.routerChildRow[data-row-running='true'] .rowBox:not(.dropBefore):not(.dropAfter)::after {
+.sessionRow[data-row-running='true']:not([data-pending]) .rowBox:not(.dropBefore):not(.dropAfter)::after,
+.routerChildRow[data-row-running='true']:not([data-pending]) .rowBox:not(.dropBefore):not(.dropAfter)::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -843,6 +843,30 @@ button.roleIcon {
     color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent),
     color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent)
   );
+}
+
+/* Keep selection/hover underneath the amber wash. The inset stripe does not
+   change row width, and the badge stays outside the hover-only time slot. */
+.sessionRow[data-pending] .rowBox,
+.searchResultRow[data-pending] {
+  --pending-accent: var(--dsw-alias-state-warn-primary, #e69516);
+  --pending-fill: color-mix(in srgb, var(--pending-accent) 14%, transparent);
+  background-image: linear-gradient(var(--pending-fill), var(--pending-fill));
+  box-shadow: inset 3px 0 var(--pending-accent), inset 0 0 0 1px color-mix(in srgb, var(--pending-accent) 45%, transparent);
+}
+
+.pendingBadge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #ffc45c;
+  color: #492800;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
 }
 
 /* Workspace (project) header rows get the same thin 1px frame plus a soft

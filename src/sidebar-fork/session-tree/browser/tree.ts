@@ -401,7 +401,7 @@ function groupByWorkspace(
 }
 
 /** Keep navigation presentation independent from domain-owned interaction objects. */
-function visiblePendingKind(kind: string | undefined): SessionPendingInteractionStatus | undefined {
+export function visiblePendingKind(kind: string | undefined): SessionPendingInteractionStatus | undefined {
   switch (kind) {
     case 'approval':
     case 'plan-review':

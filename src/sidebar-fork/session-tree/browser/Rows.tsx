@@ -312,6 +312,32 @@ interface SessionStatus {
   trailingLabel?: string
 }
 
+export function pendingStatus(kind: SessionNode['pendingInteraction'], t: RowTranslate): SessionStatus | undefined {
+  switch (kind) {
+    case 'approval':
+      return {
+        state: 'warning',
+        label: t('status.waitingApproval'),
+        trailingLabel: t('status.compact.approval'),
+      }
+    case 'plan-review':
+      return {
+        state: 'warning',
+        label: t('status.planReview'),
+        trailingLabel: t('status.compact.planReview'),
+      }
+    case 'question':
+      return {
+        state: 'warning',
+        label: t('status.waitingAnswer'),
+        trailingLabel: t('status.compact.answer'),
+      }
+    case undefined: return undefined
+    /* v8 ignore next -- closed PendingInteractionStatus union */
+    default: return assertNever(kind)
+  }
+}
+
 /**
  * Session status presentation; pending interaction is primary and live activity
  * outranks completion reminders.
@@ -331,33 +357,7 @@ function sessionStatuses(
         { n: node.runningSubagentCount },
       ),
     }
-  let pending: SessionStatus | undefined
-  switch (node.pendingInteraction) {
-    case 'approval':
-      pending = {
-        state: 'warning',
-        label: t('status.waitingApproval'),
-        trailingLabel: t('status.compact.approval'),
-      }
-      break
-    case 'plan-review':
-      pending = {
-        state: 'warning',
-        label: t('status.planReview'),
-        trailingLabel: t('status.compact.planReview'),
-      }
-      break
-    case 'question':
-      pending = {
-        state: 'warning',
-        label: t('status.waitingAnswer'),
-        trailingLabel: t('status.compact.answer'),
-      }
-      break
-    case undefined: break
-    /* v8 ignore next -- closed PendingInteractionStatus union */
-    default: return assertNever(node.pendingInteraction)
-  }
+  const pending = pendingStatus(node.pendingInteraction, t)
   const completion: SessionStatus = node.failed
     ? { state: 'error', label: t('status.failed') }
     : { state: 'done', label: t('status.unread') }
@@ -468,6 +468,7 @@ export function SearchResultItem({
     <div
       className={clsx(css.searchResultRow, selected && css.selected, result.archived && css.archived)}
       role="treeitem"
+      data-pending={!result.archived && primaryStatus.trailingLabel !== undefined || undefined}
       aria-selected={selected}
       aria-description={result.archived ? t('toast.archivedNotOpenable') : undefined}
       onClick={() => { onOpen(result.id) }}
@@ -482,6 +483,9 @@ export function SearchResultItem({
           )}
         </span>
         <span className={css.searchResultTitle}>{result.title || t('session.untitled')}</span>
+        {!result.archived && primaryStatus.trailingLabel && (
+          <span className={css.pendingBadge} aria-hidden="true">{primaryStatus.trailingLabel}</span>
+        )}
         {result.archived && canUnarchive && (
           <span className={css.rowActions}>
             <Tooltip label={t('actions.unarchive')} side="bottom" align="end" delayMs={500} portal>
@@ -540,6 +544,7 @@ export function SessionNodeItem({
   expanded,
   treeT,
   treeState = 'collapsed',
+  descendantPending = false,
   treeChildren = 0,
   treeDoneChildren,
   onCycleExpand,
@@ -571,6 +576,7 @@ export function SessionNodeItem({
    */
   treeState?: 'collapsed' | 'active' | 'all'
   /** Total Router-subagent children this parent owns (drives the progress badge). */
+  descendantPending?: boolean
   treeChildren?: number
   /** How many of those children have stopped running (finished or failed); renders "(done/total)". */
   treeDoneChildren?: number
@@ -586,9 +592,8 @@ export function SessionNodeItem({
   const row = node
   const title = displayTitle(node, t)
   const selected = node.id === currentId
-  const statuses = sessionStatuses(node, t)
-  const primaryStatus = statuses[0]
-  const showStatus = primaryStatus.state !== 'idle'
+  const pendingLabel = row.archived ? undefined : pendingStatus(row.pendingInteraction, t)?.trailingLabel
+    ?? (descendantPending ? treeT?.('tree.pendingChild') : undefined)
   // One role icon per row (design §4.7 v9): the supervisor glyph when the row
   // owns Router children (a dispatch root), otherwise the default preset. The
   // running flag — the row's own running state OR running direct subagents
@@ -644,6 +649,7 @@ export function SessionNodeItem({
       role="treeitem"
       aria-selected={selected}
       aria-description={row.archived ? t('toast.archivedNotOpenable') : undefined}
+      data-pending={pendingLabel !== undefined || undefined}
       data-row-running={iconRunning || undefined}
       tabIndex={0}
 
@@ -742,15 +748,13 @@ export function SessionNodeItem({
           uniform-width box (auto margin). On hover the time cluster yields to
           the row actions while the badge stays visible in place. Blank rows
           render none of this. */}
-      {!row.blank && (
+      {(!row.blank || pendingLabel !== undefined) && (
         <span className={css.rowMeta}>
+          {pendingLabel && <span className={css.pendingBadge}>{pendingLabel}</span>}
           <span className={css.rowResting}>
-            <span
-              className={clsx(css.time, primaryStatus.trailingLabel === undefined && css.timestamp)}
-              aria-hidden={primaryStatus.trailingLabel === undefined ? undefined : true}
-            >
-              {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
-            </span>
+            {pendingLabel === undefined && (
+              <span className={clsx(css.time, css.timestamp)}>{timeLabel(row.updatedAt, now, t)}</span>
+            )}
             {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
             {row.pinned && !row.archived && <PinnedIndicator t={t} />}
           </span>

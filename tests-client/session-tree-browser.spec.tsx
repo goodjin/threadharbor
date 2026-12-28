@@ -160,7 +160,10 @@ const MULTI_LEVEL_ROWS: SessionTreeSourceRow[] = [
   { childSessionId: 'grand-1', parentSessionId: 'child-1', roleName: '架构设计工程师', workLabel: '已完成', createdAt: 50 },
 ]
 
+type TestStatuses = Map<string, { running: boolean; pendingInteraction?: { kind: string } }>
+
 type Mounted = {
+  setStatuses: (next: TestStatuses) => Promise<void>
   container: HTMLDivElement
   root: Root
   open: ReturnType<typeof vi.fn>
@@ -179,6 +182,7 @@ async function mountBrowser(options: {
   sourceRows?: SessionTreeSourceRow[]
   groupBy?: 'workspace' | 'flat' | 'workspace-tree'
   /** Replace the default session list snapshot (e.g. to mark a session running). */
+  statuses?: TestStatuses
   listOverride?: SessionListState
 } = {}): Promise<Mounted> {
   const withSource = options.withSource ?? true
@@ -205,7 +209,7 @@ async function mountBrowser(options: {
   const useStore = <V,>(selector: (snapshot: ReturnType<typeof viewStore.getSnapshot>) => V): V =>
     useSyncExternalStore(viewStore.subscribe, () => selector(viewStore.getSnapshot()))
   const useSessions = hookOf(list)
-  const useSessionStatus = hookOf(new Map())
+  const useSessionStatus = hookOf(options.statuses ?? new Map())
   const useWorkspaces = hookOf(workspacesValue)
   const useWorkspaceShortcuts = hookOf({ searchRequest: 0, addRequested: false, directoryBusy: false, renameTarget: null })
   const useHostInfo = hookOf({ home: '/home/test' })
@@ -276,7 +280,12 @@ async function mountBrowser(options: {
   })
   // The group expansion effect + data source publish settle in a follow-up act.
   await act(async () => { await Promise.resolve() })
-  return { container, root, open, get sourceProps() { return state.sourceProps }, sourcesBridge }
+  const setStatuses = async (next: TestStatuses) => {
+    await act(async () => {
+      root.render(createElement(WorkspaceBrowser, { ...props, useSessionStatus: hookOf(next) } as never))
+    })
+  }
+  return { container, root, open, setStatuses, get sourceProps() { return state.sourceProps }, sourcesBridge }
 }
 
 function row(container: HTMLElement, key: string): HTMLElement | null {
@@ -293,6 +302,33 @@ afterEach(() => {
 })
 
 describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）', () => {
+  it.each(['workspace', 'flat'] as const)('%s：待处理提示优先于运行时间，确认后清除', async groupBy => {
+    const mounted = await mountBrowser({ groupBy })
+    for (const [kind, label] of [['approval', '待审批'], ['plan-review', '计划待审'], ['question', '待回答']] as const) {
+      await mounted.setStatuses(new Map([['solo', { running: true, pendingInteraction: { kind } }]]))
+      const session = row(mounted.container, 'session:solo')!
+      expect(session.dataset.pending).toBe('true')
+      expect(session.textContent).toContain(label)
+    }
+    await mounted.setStatuses(new Map([['solo', { running: true }]]))
+    const session = row(mounted.container, 'session:solo')!
+    expect(session.hasAttribute('data-pending')).toBe(false)
+    expect(session.textContent).not.toContain('待回答')
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('折叠时在父行提示，展开后能找到等待回答的子行，处理完同时清除', async () => {
+    const mounted = await mountBrowser({ statuses: new Map([['child-2', { running: false, pendingInteraction: { kind: 'question' } }]]) })
+    const parent = row(mounted.container, 'session:parent')!
+    expect(parent.textContent).toContain('子会话待确认')
+    expect(row(mounted.container, 'router-child:child-2')).toBeNull()
+    await act(async () => { parent.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!.click() })
+    expect(row(mounted.container, 'router-child:child-2')?.textContent).toContain('待回答')
+    await mounted.setStatuses(new Map())
+    expect(mounted.container.querySelector('[data-pending]')).toBeNull()
+    await act(async () => { mounted.root.unmount() })
+  })
+
   it('父行出现展开标记、默认收起不渲染子行；展开后子行渲染且点击子行调用 open', async () => {
     const mounted = await mountBrowser()
     // The data-source hole received the { sourceId, publish } face.

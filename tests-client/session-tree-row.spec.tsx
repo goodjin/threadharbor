@@ -259,8 +259,9 @@ describe('父行展开标记（§4.7 / §8）', () => {
     // Resting frame is the lighter l3; selection steps up to l4 (still single layer).
     expect(css).toContain('.rowBox.selected')
     expect(css).toMatch(/\.rowBox\.selected\s*\{[^}]*box-shadow:\s*inset 0 0 0 0.5px var\(--dsw-alias-border-l4\)/)
-    // The running wash now targets the box under a running row.
-    expect(css).toMatch(/\.sessionRow\[data-row-running='true'\]\s*\.rowBox/)
+    // A pending interaction replaces the running wash on the same box.
+    expect(css).toMatch(/\.sessionRow\[data-row-running='true'\]:not\(\[data-pending\]\)\s*\.rowBox/)
+    expect(css).toMatch(/\.sessionRow\[data-pending\]\s*\.rowBox[^{]*\{[^}]*--pending-accent/)
     // childBadge resets the UA button box — no border, no background fill.
     expect(css).toMatch(/\.childBadge\s*{[^}]*border:\s*0/)
     expect(css).toMatch(/\.childBadge\s*{[^}]*background:\s*none/)
