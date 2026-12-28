@@ -27,6 +27,7 @@ export interface ChildEntry {
 
 /** One child's activity facts the state machine needs (§4.6 v5). */
 export interface ChildActivity {
+  readonly pending?: boolean
   readonly running: boolean
   /** Last activity time (ms); the derivation leaves it undefined when unknown. */
   readonly lastActivity?: number
@@ -103,7 +104,7 @@ export function createTreeExpansionStore() {
    * the state machine itself stays time-agnostic except for this predicate.
    */
   const childActiveAt = (child: ChildActivity, now: number): boolean => {
-    if (child.running) return true
+    if (child.pending || child.running) return true
     if (child.lastActivity === undefined) return true
     return now - child.lastActivity < 10 * 60 * 1000
   }

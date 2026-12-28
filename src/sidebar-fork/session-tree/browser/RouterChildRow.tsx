@@ -45,6 +45,7 @@ export interface RouterChildRowData {
   /** Coarse work label ("待处理" / "进行中" / "已完成" …). */
   workLabel?: string
   running: boolean
+  pendingLabel?: string | undefined
   /** Directory title of the child session; falls back to the raw id. */
   title: string
   createdAt: number
@@ -146,6 +147,7 @@ export function RouterChildRow({
       data-active={isChildActive(child, now) || undefined}
       // Running child lays a faint state-colour wash over the row itself
       // (design §4.7 v11) so an active session reads as active at a glance.
+      data-pending={child.pendingLabel !== undefined || undefined}
       data-row-running={running || undefined}
       role="treeitem"
       aria-selected={selected}
@@ -194,9 +196,11 @@ export function RouterChildRow({
       <div className={clsx(css.rowBox, selected && css.selected)}>
         <span className={css.title}>{child.title || t('session.untitled')}</span>
         <span className={css.rowMeta}>
-          <span className={css.rowResting}>
-            <span className={css.time}>{timeLabel(child.lastActivity ?? child.createdAt, now, t)}</span>
-          </span>
+          {child.pendingLabel ? <span className={css.pendingBadge}>{child.pendingLabel}</span> : (
+            <span className={css.rowResting}>
+              <span className={css.time}>{timeLabel(child.lastActivity ?? child.createdAt, now, t)}</span>
+            </span>
+          )}
           {treeChildren > 0 && (treeState === 'collapsed' ? (
             <button
               type="button"

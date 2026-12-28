@@ -52,19 +52,20 @@ import type {
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 // Vendored copy of a non-client subpath (see ../vendor/README.md).
 import { workspaceDisplayTitle } from '../vendor/default-workspace.ts'
+import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DirectoryFlowOwnerProps, WorkspaceBrowserProps } from './contract/slots.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from './tree.ts'
 import {
   currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
-  owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
+  owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY, visiblePendingKind,
 } from './tree.ts'
-import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
+import { pendingStatus, ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { RouterChildRow } from './RouterChildRow.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from './stores.ts'
 import { WorkspacePickFlow } from './WorkspacePicker.tsx'
-import { createTreeExpansionStore, type ChildEntry } from './expansion-store.ts'
+import { createTreeExpansionStore, type ChildActivity, type ChildEntry } from './expansion-store.ts'
 import { useRouterChildIndex, type RouterChildIndex } from './useRouterChildSources.ts'
 import { sortChildNodesByActivity, type RouterChildNode } from './router-children.ts'
 import { SESSION_TREE_SOURCE_ID, type SessionTreeSourceRow } from '../sources.ts'
@@ -447,6 +448,29 @@ Omit<ComponentProps<typeof ProjectRowItem>, 'group' | 'onToggle' | 'onCreate'> &
 }
 
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
+// Use the unfiltered tree so a collapsed branch still signals a waiting child.
+function usePendingBranches(
+  parentOf: RouterChildIndex['parentOf'], statuses: SessionStatusSnapshot,
+  t: WorkspaceBrowserProps['t'], treeT: WorkspaceBrowserProps['treeT'],
+) {
+  return useMemo(() => {
+    const labels = new Map<string, string>()
+    for (const id of parentOf.keys()) {
+      const kind = visiblePendingKind(statuses.get(id as SessionId)?.pendingInteraction?.kind)
+      const label = pendingStatus(kind, t)?.trailingLabel
+      if (!label) continue
+      labels.set(id, label)
+      // An already marked branch has already propagated to its ancestors.
+      let parent = parentOf.get(id)
+      while (parent !== undefined && !labels.has(parent)) {
+        labels.set(parent, treeT('tree.pendingChild'))
+        parent = parentOf.get(parent)
+      }
+    }
+    return labels
+  }, [parentOf, statuses, t, treeT])
+}
+
 /**
  * Recursively render one parent's Router-subagent descendants (multi-level
  * tree, design §4.7). Each child row carries its own expand toggle when it has
@@ -467,7 +491,9 @@ function RouterChildBranch({
   rowFilter,
   childIsActive,
   progressOf,
+  pendingBranches,
 }: {
+  pendingBranches: ReadonlyMap<string, string>
   parentId: string
   childrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>
   /** Unfiltered derivation — decides whether a child row shows its own toggle. */
@@ -502,6 +528,7 @@ function RouterChildBranch({
   // rows. In `active` mode the filter already kept only active rows plus the
   // selected one, so this stays a no-op there.
   const ordered = sortChildNodesByActivity(entries, childIsActive)
+    .sort((a, b) => Number(pendingBranches.has(b.childSessionId)) - Number(pendingBranches.has(a.childSessionId)))
   // Never hide the selected child behind the page limit.
   const selectedIndex = currentId === undefined ? -1 : ordered.findIndex(node => node.childSessionId === currentId)
   const visibleCount = Math.min(ordered.length, Math.max(limit, selectedIndex + 1))
@@ -519,6 +546,7 @@ function RouterChildBranch({
               child={{
                 childSessionId: child.childSessionId,
                 running: child.running,
+                pendingLabel: pendingBranches.get(child.childSessionId),
                 title: childTitle(child.childSessionId, child.roleName),
                 createdAt: child.createdAt,
                 ...(child.lastActivity !== undefined ? { lastActivity: child.lastActivity } : {}),
@@ -549,6 +577,7 @@ function RouterChildBranch({
                   currentId={currentId}
                   now={now}
                   open={open}
+                  pendingBranches={pendingBranches}
                   childTitle={childTitle}
                   t={t}
                   treeT={treeT}
@@ -603,6 +632,7 @@ function SessionTree({
   const [expansionStore] = useState(createTreeExpansionStore)
   const routerChildrenByParent = routerChildIndex.childrenByParent
   const parentOf = routerChildIndex.parentOf
+  const pendingBranches = usePendingBranches(parentOf, statuses, t, treeT)
   const selectedSessionId: string | undefined = current ?? revealSessionId
   // The state machine compares member identity only (N3), so hand it the
   // slim ChildEntry shape rather than the render node.
@@ -637,10 +667,14 @@ function SessionTree({
   const now = Date.now()
   // Per-child activity facts (running / last activity) for the inactive rule;
   // shared by the reconcile and the active-mode filter.
-  const nodeActivityFor = useCallback((node: RouterChildNode): { running: boolean; lastActivity?: number } => {
+  const nodeActivityFor = useCallback((node: RouterChildNode): ChildActivity => {
     const status = statuses.get(node.childSessionId as SessionId)
-    return { running: status?.running ?? node.running, ...(node.lastActivity === undefined ? {} : { lastActivity: node.lastActivity }) }
-  }, [statuses])
+    return {
+      running: status?.running ?? node.running,
+      pending: pendingBranches.has(node.childSessionId),
+      ...(node.lastActivity === undefined ? {} : { lastActivity: node.lastActivity }),
+    }
+  }, [statuses, pendingBranches])
   useEffect(() => {
     expansionStore.reconcile({
       selectedSessionId,
@@ -1017,6 +1051,7 @@ function SessionTree({
               treeT={treeT}
               expanded={childExpanded}
               treeState={parentMode}
+              descendantPending={pendingBranches.has(node.id)}
               treeChildren={descendantCounts.get(node.id)?.total ?? 0}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
               treeDoneChildren={descendantCounts.get(node.id)?.done ?? 0}
@@ -1031,6 +1066,7 @@ function SessionTree({
                   currentId={current ?? undefined}
                   now={now}
                   open={open}
+                  pendingBranches={pendingBranches}
                   childTitle={childTitle}
                   t={t}
                   treeT={treeT}
@@ -1139,6 +1175,7 @@ function FlatList({
   const routerChildIndex = useRouterChildIndex(list, sourceRows, statuses)
   const routerChildrenByParent = routerChildIndex.childrenByParent
   const parentOf = routerChildIndex.parentOf
+  const pendingBranches = usePendingBranches(parentOf, statuses, t, treeT)
   const [expansionStore] = useState(createTreeExpansionStore)
   // Child row title (N4/N5, v19; v23): the session's own title — blank → 「新会话」,
   // untitled → 「未命名」, absent from the list → the session id; a missing
@@ -1168,10 +1205,14 @@ function FlatList({
   )
   // Per-child activity facts (running / last activity) for the inactive rule;
   // shared by the reconcile and the active-mode filter.
-  const nodeActivityFor = useCallback((node: RouterChildNode): { running: boolean; lastActivity?: number } => {
+  const nodeActivityFor = useCallback((node: RouterChildNode): ChildActivity => {
     const status = statuses.get(node.childSessionId as SessionId)
-    return { running: status?.running ?? node.running, ...(node.lastActivity === undefined ? {} : { lastActivity: node.lastActivity }) }
-  }, [statuses])
+    return {
+      running: status?.running ?? node.running,
+      pending: pendingBranches.has(node.childSessionId),
+      ...(node.lastActivity === undefined ? {} : { lastActivity: node.lastActivity }),
+    }
+  }, [statuses, pendingBranches])
   // 30s tick drives the inactive rule (see SessionTree); cleared when no
   // Router-subagent children exist.
   const hasRouterChildren = routerChildrenByParent.size > 0
@@ -1303,6 +1344,7 @@ function FlatList({
               treeT={treeT}
               expanded={childExpanded}
               treeState={expansionStore.modeOf(node.id)}
+              descendantPending={pendingBranches.has(node.id)}
               treeChildren={descendantCounts.get(node.id)?.total ?? 0}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
               treeDoneChildren={descendantCounts.get(node.id)?.done ?? 0}
@@ -1317,6 +1359,7 @@ function FlatList({
                   currentId={currentId ?? undefined}
                   now={now}
                   open={open}
+                  pendingBranches={pendingBranches}
                   childTitle={childTitle}
                   t={t}
                   treeT={treeT}

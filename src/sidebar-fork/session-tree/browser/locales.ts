@@ -145,6 +145,7 @@ export const zh = {
   'time.ago': '{t}前',
   // Router subagent tree (design §4.6 v5).
   'tree.progress': '({done}/{total})',
+  'tree.pendingChild': '子会话待确认',
   'tree.progressAria': '子会话：已完成 {done}，共 {total} 个',
 } satisfies Record<string, string>
 
@@ -292,6 +293,7 @@ export const en = {
   'time.ago': '{t} ago',
   // Router subagent tree (design §4.6 v5).
   'tree.progress': '({done}/{total})',
+  'tree.pendingChild': 'Child pending',
   'tree.progressAria': 'Subagents: {done} done out of {total}',
 } satisfies Record<WorkspaceKey, string>
 
@@ -435,6 +437,7 @@ export const ja = {
   'time.years': '{n}年',
   'time.ago': '{t}前',
   'tree.progress': '({done}/{total})',
+  'tree.pendingChild': '子の確認待ち',
   'tree.progressAria': 'サブエージェント：完了 {done}、全 {total} 件',
 } satisfies Record<keyof typeof en, string>
 
@@ -578,6 +581,7 @@ export const es = {
   'time.years': '{n}y',
   'time.ago': 'Hace {t}',
   'tree.progress': '({done}/{total})',
+  'tree.pendingChild': 'Subagente pendiente',
   'tree.progressAria': 'Subagentes: {done} completados de {total}',
 } satisfies Record<keyof typeof en, string>
 
@@ -721,6 +725,7 @@ export const fr = {
   'time.years': '{n}y',
   'time.ago': 'Il y a {t}',
   'tree.progress': '({done}/{total})',
+  'tree.pendingChild': 'Sous-agent en attente',
   'tree.progressAria': 'Sous-agents : {done} terminés sur {total}',
 } satisfies Record<keyof typeof en, string>
 
@@ -864,6 +869,7 @@ export const de = {
   'time.years': '{n}y',
   'time.ago': 'Vor {t}',
   'tree.progress': '({done}/{total})',
+  'tree.pendingChild': 'Unteragent wartet',
   'tree.progressAria': 'Subagenten: {done} erledigt von {total}',
 } satisfies Record<keyof typeof en, string>
 
@@ -1007,6 +1013,7 @@ export const ru = {
   'time.years': '{n}y',
   'time.ago': '{t} назад',
   'tree.progress': '({done}/{total})',
+  'tree.pendingChild': 'Ждёт подагент',
   'tree.progressAria': 'Субагентов: завершено {done} из {total}',
 } satisfies Record<keyof typeof en, string>
 
@@ -1150,5 +1157,6 @@ export const pt = {
   'time.years': '{n}s',
   'time.ago': '{t} atrás',
   'tree.progress': '({done}/{total})',
+  'tree.pendingChild': 'Subagente pendente',
   'tree.progressAria': 'Subagentes: {done} concluídos de {total}',
 } satisfies Record<keyof typeof en, string>

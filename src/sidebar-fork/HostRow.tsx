@@ -633,7 +633,15 @@ export function HostRow({ t, wide, fetchImpl, onViewingChange, localPage, traili
             setExpanded(open => !open)
           }}
         >
-          <span className={css.dot} data-online={triggerOnline === null ? 'unknown' : String(triggerOnline)} aria-hidden="true" />
+          <span className={css.hostNetwork} aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <rect x="6" y="1" width="8" height="5" rx="1.25" />
+              <path d="M10 6v2M4.5 14v-3a1 1 0 0 1 1-1H8m4 0h2.5a1 1 0 0 1 1 1v3" />
+              <rect x="1" y="14" width="7" height="5" rx="1.25" />
+              <rect x="12" y="14" width="7" height="5" rx="1.25" />
+            </svg>
+            <span className={css.dot} data-online={triggerOnline === null ? 'unknown' : String(triggerOnline)} aria-hidden="true" />
+          </span>
           <span className={css.name}>{triggerName}</span>
           {switching && <span className={css.switchingText}>{t('hostRow.switching')}</span>}
           <span className={css.chevron} data-open={String(expanded)} aria-hidden="true">
