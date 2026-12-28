@@ -481,7 +481,7 @@ export function BotList({ open }: { open: (id: string) => void }) {
               <div className={css.sectionBody}>
                 {!bridgeReady && (
                   <p className={css.note}>
-                    未检测到飞书桥插件。安装并启用 dsh-feishu-bridge 后才能配置飞书应用。
+                    飞书服务尚未就绪。请确认已安装并启用飞书桥插件，并重启桌面版后再配置飞书应用。
                   </p>
                 )}
                 <label className={css.check}>
