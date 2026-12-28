@@ -1,10 +1,22 @@
 /** @vitest-environment jsdom */
-import { it, expect, vi } from 'vitest'
+import { beforeAll, it, expect, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BotList } from '../src/sidebar-fork/BotList.tsx'
 import { botSessions } from '../src/sidebar-fork/botSessions.ts'
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+
+// jsdom 不实现 <dialog> 的模态方法；这里只补测试所需的最小行为。
+beforeAll(() => {
+  const proto = ((globalThis as { HTMLDialogElement?: typeof HTMLElement }).HTMLDialogElement ?? HTMLElement).prototype as unknown as Record<string, unknown>
+  if (typeof proto.showModal !== 'function')
+    proto.showModal = function (this: HTMLElement) { this.setAttribute('open', '') }
+  if (typeof proto.close !== 'function')
+    proto.close = function (this: HTMLElement) { this.removeAttribute('open'); this.dispatchEvent(new Event('close')) }
+})
+
+const flush = () => act(async () => { await new Promise(resolve => { setTimeout(resolve, 0) }) })
+
 it('opens canonical Bot and task sessions, excludes only the Bot from ordinary rows', async () => {
   const div = document.createElement('div'),
     root = createRoot(div),
@@ -25,6 +37,7 @@ it('opens canonical Bot and task sessions, excludes only the Bot from ordinary r
   }))
   try {
     await act(async () => root.render(createElement(BotList, { open })))
+    await flush()
     expect([...botSessions.snapshot()]).toEqual(['main'])
     const click = (label: string) =>
       act(() => {
@@ -42,14 +55,66 @@ it('opens canonical Bot and task sessions, excludes only the Bot from ordinary r
   }
   expect(botSessions.snapshot().size).toBe(0)
 })
-it('shows create on empty lists and reports service errors instead of silently disappearing', async () => {
+
+it('shows create on empty lists, hides when Bot service is missing, reports other errors', async () => {
   for (const status of [200, 503, 404]) {
-    const div = document.createElement('div'), root = createRoot(div)
-    vi.stubGlobal('fetch', async () => ({ ok: status === 200, status, json: async () => ({ spaces: [], bots: [] }) }))
+    const div = document.createElement('div'),
+      root = createRoot(div)
+    vi.stubGlobal('fetch', async () => ({
+      ok: status === 200,
+      status,
+      json: async () => ({ spaces: [], bots: [] }),
+    }))
     try {
       await act(async () => root.render(createElement(BotList, { open: vi.fn() })))
-      expect(!!div.querySelector('[title="创建 Bot"]')).toBe(status === 200)
+      await flush()
+      expect(!!div.querySelector('[title="创建 Bot"]')).toBe(status !== 404)
       expect(!!div.querySelector('[role="alert"]')).toBe(status === 503)
-    } finally { act(() => root.unmount()); vi.unstubAllGlobals() }
+    } finally {
+      act(() => root.unmount())
+      vi.unstubAllGlobals()
+    }
+  }
+})
+
+it('edits Feishu app info per Bot and sends it with the edit request', async () => {
+  const div = document.createElement('div'),
+    root = createRoot(div)
+  const bot = {
+    id: 'bot-1', sid: 'main', name: '小智', duty: '助理', keep: 20, budget: 76000, peers: 1, paused: 0, scope: null,
+    feishu: { appId: 'cli_old123456', brand: 'feishu', sender: 'ou_me', chat: '' }, channel: '飞书在线', tasks: [],
+  }
+  const posts: Array<Record<string, unknown>> = []
+  vi.stubGlobal('fetch', async (_url: string, init?: { method?: string; body?: string }) => {
+    if (init?.body) posts.push(JSON.parse(init.body) as Record<string, unknown>)
+    return { ok: true, status: 200, json: async () => ({ spaces: [], bots: [bot], feishuAvailable: true }) }
+  })
+  try {
+    await act(async () => root.render(createElement(BotList, { open: vi.fn() })))
+    await flush()
+    await act(async () => {
+      ;(div.querySelector('[aria-label="管理 小智"]') as HTMLButtonElement).click()
+    })
+    const dialog = div.querySelector('dialog')!
+    expect(dialog.hasAttribute('open')).toBe(true)
+    const field = (name: string) => dialog.querySelector(`[name="${name}"]`) as HTMLInputElement
+    expect(field('feishuEnabled').checked).toBe(true)
+    expect(field('feishuAppId').value).toBe('cli_old123456')
+    expect(field('feishuSecret').type).toBe('password')
+    expect(field('feishuSecret').placeholder).toContain('留空')
+    // 修改允许用户；Secret 留空表示沿用
+    field('feishuSender').value = 'ou_other'
+    await act(async () => {
+      dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await flush()
+    expect(posts).toHaveLength(1)
+    expect(posts[0]!.action).toBe('edit')
+    expect(posts[0]!.feishu).toEqual({
+      appId: 'cli_old123456', appSecret: '', brand: 'feishu', sender: 'ou_other', chat: '',
+    })
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
   }
 })
