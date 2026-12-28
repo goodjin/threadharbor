@@ -1,3 +1,4 @@
+import { BotList } from './BotList.tsx'
 /**
  * Fork of DSH's sidebar shell: column geometry and global panel navigation.
  *
@@ -72,7 +73,7 @@ import css from './ForkSidebar.module.css'
  * sidecar's `sidebar` namespace, so the copy the shell still draws — panels,
  * More, drawer — is translated by this repo's locale table (design doc §7.3).
  */
-type ForkSidebarProps = Omit<SidebarRootComponentProps, 't'> & { t: RuntimeT }
+type ForkSidebarProps = Omit<SidebarRootComponentProps, 't'> & { t: RuntimeT; openBot?: (id: string) => void }
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
 const COLLAPSE_SETTLE_MS = 150
@@ -183,6 +184,7 @@ function PanelMoreMenu({ wide, label, entries, onOpen, onPinnedChange, trackEntr
  * @returns the sidebar element tree.
  */
 export function ForkSidebar({
+  openBot,
   collapsed,
   width,
   drawer,
@@ -358,6 +360,7 @@ export function ForkSidebar({
             className={css.scrollArea}
             data-sidebar-scrollport={wide ? '' : undefined}
           >
+            {!embedded && openBot && <BotList open={openBot} />}
             {!embedded && panels.length > 0 && (
               <nav className={css.panelList} aria-label={t('panels.label')}>
                 {panels.filter(({ id }) => id === FIXED_PANEL_ID || !hasEntryActions || !unpinned.includes(id)).map(({ id, label }) => (

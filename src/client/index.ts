@@ -568,7 +568,7 @@ function applyToClientPanel(ctx: ClientPanelContext): void {
  */
 function forkSidebarFace(ctx: ClientPanelContext, log: { info(message: string): void; warn(message: string): void }): ForkSidebarFace {
   const layout = readService(ctx, 'layout') as { toggleSidebar?: () => void; selectPanel?: (id: string) => void } | undefined
-  const workspaceNavigation = readService(ctx, 'uiWorkspace') as { startSession?: (workspaceId?: string) => void } | undefined
+  const workspaceNavigation = readService(ctx, 'uiWorkspace') as { openSession?: (id: string) => void; startSession?: (workspaceId?: string) => void } | undefined
   const analytics = readService(ctx, 'productAnalytics') as { track?: (name: string, props?: Record<string, unknown>) => void } | undefined
   const slotCore = ctx.slots as unknown as {
     entriesOfSlot?(key: string): readonly ForkSlotEntry[]
@@ -596,6 +596,7 @@ function forkSidebarFace(ctx: ClientPanelContext, log: { info(message: string): 
   }
   return {
     workspaceNavigation: workspaceNavigation === undefined ? undefined : {
+      openBot: id => { workspaceNavigation.openSession?.(id) },
       startSession: workspaceId => { workspaceNavigation.startSession?.(workspaceId) },
     },
     layout: {

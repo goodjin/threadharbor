@@ -161,7 +161,7 @@ export type ForkSlotHost = {
  */
 export type ForkSidebarFace = {
   /** `ctx.get('uiWorkspace')` — owns the New Session action (official wiring; the fork's shell draws no such control). */
-  workspaceNavigation?: { startSession(workspaceId?: string): void } | undefined
+  workspaceNavigation?: { openBot?(id: string): void; startSession(workspaceId?: string): void } | undefined
   /** `ctx.layout` — toggles the column and selects the main panel. */
   layout: { toggleSidebar(): void; selectPanel(id: string): void }
   /** `ctx.shortcuts?.catalog` — key hints; absent renders the controls without them. */
@@ -278,7 +278,8 @@ export function registerForkSidebar(slots: ForkSlotHost, face: ForkSidebarFace):
   }
 
   /** Upstream's inject face (`ui-sidebar/src/client/index.ts`, 0.3.0-rc.2). */
-  const injectProps = (): SidebarRootInjected => ({
+  const injectProps = (): SidebarRootInjected & { openBot?: (id: string) => void } => ({
+    ...(face.workspaceNavigation?.openBot ? { openBot: face.workspaceNavigation.openBot } : {}),
     startSession: workspaceId => { face.workspaceNavigation?.startSession(workspaceId) },
     toggleSidebar: () => { face.layout.toggleSidebar() },
     selectPanel: id => { face.layout.selectPanel(id) },

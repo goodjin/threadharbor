@@ -1,3 +1,4 @@
+import { botSessions } from '../../botSessions.ts'
 /**
  * LOCAL MODIFICATIONS (threadharbor fork, based on @deepseek-ai/ui-workspace
  * 0.3.0-rc.2): independent view-state key with first-seed from official,
@@ -1495,7 +1496,9 @@ export function WorkspaceBrowser({
   const addShortcut = shortcuts.find(row => row.id === 'workspace.add')
   const shortcutState = useWorkspaceShortcuts(state => state)
   // Ordering remains live while the rail or search replaces the list body.
-  const list = useSessions(state => state)
+  const originalList = useSessions(state => state)
+  const bots = useSyncExternalStore(botSessions.subscribe, botSessions.snapshot)
+  const list = useMemo(() => bots.size ? { ...originalList, ids: originalList.ids.filter(id => !bots.has(id)) } : originalList, [bots, originalList])
   // Router-subagent tree: the registration layer renders the
   // `threadharbor.sessionTree.sources` hole and hands each registered source
   // entry (e.g. dsh-router) the `{ sourceId, publish }` face; `publish` writes
