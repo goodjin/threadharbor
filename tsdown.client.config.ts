@@ -158,15 +158,22 @@ export default defineConfig([
         for (const [local, value] of exported) classes[local] = value.name
         const css = result.code.toString()
         const tag = `${id}/${basename(file)}`
+        // The host can replace a client factory without replacing the document.
+        // Keep the cascade position, but refresh the text of an existing module.
         return [
           `const css = ${JSON.stringify(css)};`,
           `const tag = ${JSON.stringify(tag)};`,
-          "if (typeof document !== 'undefined' && document.querySelector('style[data-plugin-css=' + JSON.stringify(tag) + ']') === null) {",
+          "if (typeof document !== 'undefined') {",
+          "  const previous = document.querySelector('style[data-plugin-css=' + JSON.stringify(tag) + ']');",
+          "  if (previous) {",
+          "    if (previous.textContent !== css) previous.textContent = css;",
+          "  } else {",
           "  const element = document.createElement('style');",
           `  element.dataset.plugin = ${JSON.stringify(id)};`,
           '  element.dataset.pluginCss = tag;',
           '  element.textContent = css;',
           '  document.head.appendChild(element);',
+          '  }',
           '}',
           `export default ${JSON.stringify(classes)};`,
         ].join('\n')
