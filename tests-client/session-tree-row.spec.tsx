@@ -288,6 +288,22 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(css).not.toMatch(/\.sessionRow\s*{[^}]*background-color/)
   })
 
+  it('v23：工作区栏悬停时前面的图标不隐藏、不位移（只变色）', () => {
+    const css = readFileSync(
+      new URL('./src/sidebar-fork/session-tree/browser/Rows.module.css', `file://${process.cwd()}/`),
+      'utf8',
+    )
+    // The old hover swap (chevron in, folder display:none) is gone — it hid the
+    // leading slot and shifted the workspace label left on hover.
+    expect(css).not.toMatch(/\.projectRow:hover\s+\.folder\s*\{[^}]*display:\s*none/)
+    expect(css).not.toMatch(/\.projectRow\s+\.chevron\s*\{[^}]*display:\s*none/)
+    // The folder keeps its slot and only its colour changes on hover.
+    expect(css).toMatch(/\.folder\s*\{[^}]*color:\s*var\(--dsw-alias-label-tertiary\)/)
+    expect(css).toMatch(/\.projectRow:hover\s+\.folder:not\(\.folderActive\)\s*\{[^}]*color:\s*var\(--dsw-alias-label-primary\)/)
+    // The current workspace keeps its brand colour (also on hover).
+    expect(css).toMatch(/\.folder\.folderActive\s*\{[^}]*color:\s*var\(--dsw-alias-state-business-primary\)/)
+  })
+
   it('v12/v19：角色图标在框外（.rowBox 之外）；标题、徽标与行尾操作都在同一个等宽框内；徽标无活跃小圆点', async () => {
     const { container, root } = await mount({
       node: node(), treeState: 'collapsed', treeChildren: 3, treeDoneChildren: 1,

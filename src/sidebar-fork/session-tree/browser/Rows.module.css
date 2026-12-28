@@ -183,17 +183,27 @@
   white-space: nowrap;
 }
 
-.folderActive {
+/* Current workspace's folder keeps the brand colour (and on hover too). */
+.folder.folderActive {
   color: var(--dsw-alias-state-business-primary);
 }
 
 
-/* Project leading slot: folder by default, expand arrow on row hover. */
-.projectRow .chevron { display: none; }
-@media (hover: hover) {
-  .projectRow:hover .chevron { display: inline-flex; }
+/* Project leading slot (§4.7 v23): the folder glyph stays put on hover. It
+   used to be swapped for a chevron that no longer exists in the workspace
+   row — the slot went display:none and the workspace label shifted left (a
+   jitter). Hover now only changes colours: the folder darkens (the current
+   workspace keeps its brand colour) and the row fill deepens (see
+   `.projectRow` below); nothing hides or moves. */
+.folder {
+  color: var(--dsw-alias-label-tertiary);
+  transition: color 120ms var(--ds-ease-in-out);
+}
 
-  .projectRow:hover .folder { display: none; }
+@media (hover: hover) {
+  .projectRow:hover .folder:not(.folderActive) {
+    color: var(--dsw-alias-label-primary);
+  }
 }
 
 /* Expand arrow (filled triangle): points right closed, rotates to point down open. */
