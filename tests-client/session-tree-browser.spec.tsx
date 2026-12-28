@@ -329,6 +329,24 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     await act(async () => { mounted.root.unmount() })
   })
 
+  it('v25：等待用户处理的子会话仍排在最前（不被运行中的挤下去）', async () => {
+    // child-1 runs; child-2 waits for the user. The waiting one keeps the
+    // very front — the v25 reordering must not regress that.
+    const mounted = await mountBrowser({
+      statuses: new Map([['child-2', { running: false, pendingInteraction: { kind: 'question' } }]]),
+    })
+    const parentRow = row(mounted.container, 'session:parent')!
+    await act(async () => {
+      parentRow.querySelector<HTMLButtonElement>('button[data-child-count]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await act(async () => { await Promise.resolve() })
+    const rendered = [...mounted.container.querySelectorAll('[data-row-key^="router-child:"]')]
+      .map(el => el.getAttribute('data-row-key')!)
+    expect(rendered[0]).toBe('router-child:child-2')
+    await act(async () => { mounted.root.unmount() })
+  })
+
   it('父行出现展开标记、默认收起不渲染子行；展开后子行渲染且点击子行调用 open', async () => {
     const mounted = await mountBrowser()
     // The data-source hole received the { sourceId, publish } face.
@@ -614,15 +632,18 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     })
   }
 
-  it('v20：活跃（运行中）会话自动排到所在列表的前面，其余顺序不变', async () => {
+  it('v20：运行中的会话自动排到所在列表的前面，其余顺序不变', async () => {
     // Default workspace order is [parent, solo]; mark the last one running →
     // it sorts itself to the front of the group without touching the others.
+    // The parent's own subagent catalog is cleared here so only `solo` counts
+    // as running (the parent-has-running-children case has its own test).
     const base = sessionList()
     const soloRunning = { ...(base.byId.solo as object), running: true } as never
     const listOverride = {
       ...base,
       byId: { ...base.byId, solo: soloRunning },
-    } as SessionListState
+      projectionsBySession: {},
+    } as unknown as SessionListState
     const mounted = await mountBrowser({ listOverride })
     const keys = [...mounted.container.querySelectorAll('[data-row-key^="session:"]')]
       .map(el => el.getAttribute('data-row-key'))
@@ -636,6 +657,73 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     expect(flatKeys[0]).toBe('session:solo')
     expect(flatKeys).toContain('session:parent')
     await act(async () => { flat.root.unmount() })
+  })
+
+  it('v25：父会话有运行中的子代理时，父会话也算运行中并排到前面', async () => {
+    // The base list gives `parent` a subagent catalog with two running
+    // children, so the parent row shows the running state — it therefore
+    // sorts to the front of its group even though `solo` is more recently
+    // updated (the recency order alone would put solo first).
+    const base = sessionList()
+    const listOverride = {
+      ...base,
+      byId: {
+        ...base.byId,
+        solo: { ...(base.byId.solo as object), updatedAt: 9_000 } as never,
+      },
+    } as unknown as SessionListState
+    const mounted = await mountBrowser({ listOverride })
+    const keys = [...mounted.container.querySelectorAll('[data-row-key^="session:"]')]
+      .map(el => el.getAttribute('data-row-key'))
+    expect(keys).toEqual(['session:parent', 'session:solo'])
+    await act(async () => { mounted.root.unmount() })
+  })
+
+  it('v25：同为运行中的会话按最近更新（最近活跃）排前面', async () => {
+    const base = sessionList()
+    const both = {
+      ...base,
+      byId: {
+        ...base.byId,
+        parent: { ...(base.byId.parent as object), running: true } as never,
+        solo: { ...(base.byId.solo as object), running: true } as never,
+      },
+    } as unknown as SessionListState
+    // parent.updatedAt (5000) > solo.updatedAt (2000) → parent leads.
+    const first = await mountBrowser({ listOverride: both })
+    const firstKeys = [...first.container.querySelectorAll('[data-row-key^="session:"]')]
+      .map(el => el.getAttribute('data-row-key'))
+    expect(firstKeys).toEqual(['session:parent', 'session:solo'])
+    await act(async () => { first.root.unmount() })
+
+    // Flip the update times → the more recently active one leads.
+    const flipped = {
+      ...base,
+      byId: {
+        ...base.byId,
+        parent: { ...(base.byId.parent as object), running: true, updatedAt: 1_000 } as never,
+        solo: { ...(base.byId.solo as object), running: true, updatedAt: 9_000 } as never,
+      },
+    } as unknown as SessionListState
+    const second = await mountBrowser({ listOverride: flipped })
+    const secondKeys = [...second.container.querySelectorAll('[data-row-key^="session:"]')]
+      .map(el => el.getAttribute('data-row-key'))
+    expect(secondKeys).toEqual(['session:solo', 'session:parent'])
+    await act(async () => { second.root.unmount() })
+  })
+
+  it('v25：都不运行的会话保持原有顺序（按更新时间倒序）', async () => {
+    const base = sessionList()
+    const listOverride = {
+      ...base,
+      projectionsBySession: {},
+    } as unknown as SessionListState
+    const mounted = await mountBrowser({ listOverride })
+    const keys = [...mounted.container.querySelectorAll('[data-row-key^="session:"]')]
+      .map(el => el.getAttribute('data-row-key'))
+    // parent.updatedAt 5000 > solo.updatedAt 2000 → recency order.
+    expect(keys).toEqual(['session:parent', 'session:solo'])
+    await act(async () => { mounted.root.unmount() })
   })
 
   it('v20：子会话多时默认只显示第一批，点「展开其余 N 个会话」再加载一批，不做一次性全展示', async () => {
@@ -680,17 +768,17 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
   })
 
   for (const groupBy of ['workspace', 'flat'] as const) {
-    it(`v13 展示顺序：展开 all 后活跃子行排前面、不活跃在后，组内仍 createdAt 升序（${groupBy}）`, async () => {
-      // child-1/child-2 are running (active); child-3/4/5 carry a lastActivity
-      // well past the 10-minute window (inactive). createdAt values are chosen
-      // so each group's intra-group order is observable: the active pair has
-      // child-2 (100) before child-1 (200); the idle triple is 300/400/500.
+    it(`v13/v25 展示顺序：展开 all 后运行中的子行排前面，其余按最近活跃倒序（${groupBy}）`, async () => {
+      // Two running children (kid-busy-new / kid-busy-old) and two idle ones
+      // (kid-idle-recent / kid-idle-old). The idle trio's most recent
+      // activity (900) is newer than the running pair's oldest (300), so the
+      // running group still leads — but inside each group the most recently
+      // active child comes first.
       const rows: SessionTreeSourceRow[] = [
-        { childSessionId: 'child-3', parentSessionId: 'parent', roleName: '调研员', workLabel: '待处理', createdAt: 300, updatedAt: 301, running: false },
-        { childSessionId: 'child-4', parentSessionId: 'parent', roleName: '评审员', workLabel: '待处理', createdAt: 400, updatedAt: 401, running: false },
-        { childSessionId: 'child-1', parentSessionId: 'parent', roleName: '前端程序员', workLabel: '进行中', createdAt: 200 },
-        { childSessionId: 'child-2', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '进行中', createdAt: 100 },
-        { childSessionId: 'child-5', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '已报告', createdAt: 500, updatedAt: 501, running: false },
+        { childSessionId: 'kid-idle-recent', parentSessionId: 'parent', roleName: '调研员', workLabel: '待处理', createdAt: 100, updatedAt: 900, running: false },
+        { childSessionId: 'kid-busy-old', parentSessionId: 'parent', roleName: '前端程序员', workLabel: '进行中', createdAt: 200, updatedAt: 300, running: true },
+        { childSessionId: 'kid-busy-new', parentSessionId: 'parent', roleName: '测试工程师', workLabel: '进行中', createdAt: 300, updatedAt: 800, running: true },
+        { childSessionId: 'kid-idle-old', parentSessionId: 'parent', roleName: '评审员', workLabel: '已报告', createdAt: 400, updatedAt: 500, running: false },
       ]
       const mounted = await mountBrowser({ sourceRows: rows, groupBy })
       const parentRow = row(mounted.container, 'session:parent')!
@@ -701,23 +789,21 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
       await act(async () => { await Promise.resolve() })
       const rendered = [...mounted.container.querySelectorAll('[data-row-key^="router-child:"]')]
         .map(el => el.getAttribute('data-row-key')!)
-      // Active first (child-2 before child-1: intra-group createdAt 100 < 200),
-      // then inactive in createdAt order.
+      // Running first (kid-busy-new 800 before kid-busy-old 300), then the idle
+      // ones by last activity (kid-idle-recent 900 before kid-idle-old 500).
       expect(rendered).toEqual([
-        'router-child:child-2',
-        'router-child:child-1',
-        'router-child:child-3',
-        'router-child:child-4',
-        'router-child:child-5',
+        'router-child:kid-busy-new',
+        'router-child:kid-busy-old',
+        'router-child:kid-idle-recent',
+        'router-child:kid-idle-old',
       ])
       await act(async () => { mounted.root.unmount() })
     })
 
-    it(`v13 多层：孙辈同样活跃优先（${groupBy}）`, async () => {
-      // child-1 has two grandchildren: g-idle (older, inactive — its
-      // lastActivity is well past the 10-minute window) and g-busy (newer,
-      // running). With parent + child-1 expanded, the grandchild rows must
-      // still put the active one first.
+    it(`v25 多层：孙辈同样运行中优先、组内最近活跃在前（${groupBy}）`, async () => {
+      // child-1 has two grandchildren: g-busy (running, lastActivity 300) and
+      // g-idle (idle, lastActivity 100). With parent + child-1 expanded, the
+      // grandchild rows must still put the running one first.
       const rows: SessionTreeSourceRow[] = [
         { childSessionId: 'child-1', parentSessionId: 'parent', roleName: '前端程序员', workLabel: '进行中', createdAt: 100 },
         { childSessionId: 'g-idle', parentSessionId: 'child-1', roleName: '架构设计工程师', workLabel: '已完成', createdAt: 50, updatedAt: 100, running: false },

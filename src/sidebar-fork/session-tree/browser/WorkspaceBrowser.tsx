@@ -489,7 +489,7 @@ function RouterChildBranch({
   t,
   treeT,
   rowFilter,
-  childIsActive,
+  childIsRunning,
   progressOf,
   pendingBranches,
 }: {
@@ -508,8 +508,8 @@ function RouterChildBranch({
   treeT: WorkspaceBrowserProps['treeT']
   /** Per-parent activity predicate used by `active` mode filtering. */
   rowFilter?: ((node: RouterChildNode) => boolean) | undefined
-  /** Activity predicate for the display sort (§4.7 v13). */
-  childIsActive: (node: RouterChildNode) => boolean
+  /** Running predicate for the display sort (§4.7 v13 / v25). */
+  childIsRunning: (node: RouterChildNode) => boolean
   /** Recursive subtree progress for a session (§4.7 v21): badge `(done/total)`. */
   progressOf: (sessionId: string) => { total: number; done: number }
 }) {
@@ -523,11 +523,10 @@ function RouterChildBranch({
   if (rawEntries.length === 0) return null
   const entries = rowFilter === undefined ? rawEntries : rawEntries.filter(rowFilter)
   if (entries.length === 0) return null
-  // Display order (§4.7 v13): active first, inactive after, each group
-  // keeping the derivation's createdAt/id order — same rule as the top-level
-  // rows. In `active` mode the filter already kept only active rows plus the
-  // selected one, so this stays a no-op there.
-  const ordered = sortChildNodesByActivity(entries, childIsActive)
+  // Display order (§4.7 v13 / v25): running children first, then the rest,
+  // each group by most recent activity (newest first). Branches waiting for
+  // the user keep the very front (§4.7 v13).
+  const ordered = sortChildNodesByActivity(entries, childIsRunning)
     .sort((a, b) => Number(pendingBranches.has(b.childSessionId)) - Number(pendingBranches.has(a.childSessionId)))
   // Never hide the selected child behind the page limit.
   const selectedIndex = currentId === undefined ? -1 : ordered.findIndex(node => node.childSessionId === currentId)
@@ -582,7 +581,7 @@ function RouterChildBranch({
                   t={t}
                   treeT={treeT}
                   rowFilter={rowFilter}
-                  childIsActive={childIsActive}
+                  childIsRunning={childIsRunning}
                   progressOf={progressOf}
                 />
               </div>
@@ -855,9 +854,7 @@ function SessionTree({
           return expansionStore.childActiveAt(nodeActivityFor(node), now)
         })
       if (visible.length === 0) continue
-      byParent.set(parentId, sortChildNodesByActivity(visible, node =>
-        node.childSessionId === selectedSessionId
-        || expansionStore.childActiveAt(nodeActivityFor(node), now)))
+      byParent.set(parentId, sortChildNodesByActivity(visible, node => nodeActivityFor(node).running))
     }
     return byParent
   }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
@@ -1075,9 +1072,7 @@ function SessionTree({
                     : (node: RouterChildNode) =>
                         node.childSessionId === selectedSessionId
                         || expansionStore.childActiveAt(nodeActivityFor(node), now)}
-                  childIsActive={(node: RouterChildNode) =>
-                    node.childSessionId === selectedSessionId
-                    || expansionStore.childActiveAt(nodeActivityFor(node), now)}
+                  childIsRunning={(node: RouterChildNode) => nodeActivityFor(node).running}
                   progressOf={(sessionId: string) => descendantCounts.get(sessionId) ?? { total: 0, done: 0 }}
                 />
               </div>
@@ -1249,9 +1244,7 @@ function FlatList({
         : nodes.filter(node => node.childSessionId === selectedSessionId
           || expansionStore.childActiveAt(nodeActivityFor(node), now))
       if (visible.length === 0) continue
-      byParent.set(parentId, sortChildNodesByActivity(visible, node =>
-        node.childSessionId === selectedSessionId
-        || expansionStore.childActiveAt(nodeActivityFor(node), now)))
+      byParent.set(parentId, sortChildNodesByActivity(visible, node => nodeActivityFor(node).running))
     }
     return byParent
   }, [expansionStore, expandVersion, now, routerChildrenByParent, selectedSessionId, nodeActivityFor])
@@ -1363,9 +1356,7 @@ function FlatList({
                   childTitle={childTitle}
                   t={t}
                   treeT={treeT}
-                  childIsActive={(node: RouterChildNode) =>
-                    node.childSessionId === selectedSessionId
-                    || expansionStore.childActiveAt(nodeActivityFor(node), now)}
+                  childIsRunning={(node: RouterChildNode) => nodeActivityFor(node).running}
                   progressOf={(sessionId: string) => descendantCounts.get(sessionId) ?? { total: 0, done: 0 }}
                 />
               </div>

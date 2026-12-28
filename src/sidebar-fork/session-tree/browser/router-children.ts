@@ -42,19 +42,33 @@ export interface RouterChildTree {
 }
 
 /**
- * Display order within a sibling group: active children first, inactive
- * after; each group keeps the derivation's order (createdAt ascending, then
- * id) — display only, `buildRouterChildTree`'s own order is unchanged.
+ * Display order within a sibling group (§4.7 v13, §4.7 v25): the running
+ * children come first, the rest follow; inside both groups the most recently
+ * active child comes first (its `lastActivity`, falling back to `createdAt`),
+ * ties break by `createdAt` ascending and then by child id.
+ *
+ * The caller supplies the running predicate so the live status table wins
+ * over the data-source row (the same reading the row's running dot uses).
+ * "Active within the last 10 minutes" is a visibility rule (§4.6 v5), not a
+ * sorting rule — it does not push an idle child above a running one.
+ *
+ * Display only: `buildRouterChildTree`'s own order is unchanged.
+ * @param nodes - sibling children in the derivation's order.
+ * @param isRunning - whether the child is running right now.
+ * @returns the children in display order (the input array is not mutated).
  */
 export function sortChildNodesByActivity(
   nodes: readonly RouterChildNode[],
-  isActive: (node: RouterChildNode) => boolean,
+  isRunning: (node: RouterChildNode) => boolean,
 ): RouterChildNode[] {
   if (nodes.length < 2) return [...nodes]
   return [...nodes].sort((a, b) => {
-    const aActive = isActive(a)
-    const bActive = isActive(b)
-    if (aActive !== bActive) return aActive ? -1 : 1
+    const aRunning = isRunning(a)
+    const bRunning = isRunning(b)
+    if (aRunning !== bRunning) return aRunning ? -1 : 1
+    const aActivity = a.lastActivity ?? a.createdAt
+    const bActivity = b.lastActivity ?? b.createdAt
+    if (aActivity !== bActivity) return bActivity - aActivity
     if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt
     return a.childSessionId < b.childSessionId ? -1 : a.childSessionId > b.childSessionId ? 1 : 0
   })

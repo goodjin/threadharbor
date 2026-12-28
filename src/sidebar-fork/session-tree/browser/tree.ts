@@ -287,16 +287,32 @@ export interface SessionRowState {
 }
 
 /**
- * Keep the visible New Session placeholder first, then partition active
- * (running) rows ahead of the rest, then pinned and ordinary rows — without
- * changing any partition's caller order (§4.7 v20: an active Session sorts
- * itself to the front of its list automatically).
+ * Whether a Session shows as running: its own live running state, or a
+ * running child agent in the loaded subagent catalog — the same reading the
+ * row's running icon uses (§4.7 v25).
+ */
+function sessionIsRunning(
+  member: SessionSummary,
+  list: SessionListState,
+  statuses: SessionStatuses,
+): boolean {
+  if ((statuses.get(member.id)?.running ?? member.running) === true) return true
+  return runningChildCount(list, member.id, statuses) > 0
+}
+
+/**
+ * Keep the visible New Session placeholder first, then the running rows
+ * (most recently updated first), then pinned and ordinary rows — the ordinary
+ * rows keep the caller's order (§4.7 v20 / v25: a running Session sorts
+ * itself to the front of its list automatically, and among the running ones
+ * the most recently active comes first).
  */
 function sectionMembers(
   members: readonly SessionSummary[],
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
   statuses: SessionStatuses,
+  list: SessionListState,
 ): SessionSummary[] {
   const placeholders: SessionSummary[] = []
   const active: SessionSummary[] = []
@@ -304,10 +320,14 @@ function sectionMembers(
   const rest: SessionSummary[] = []
   for (const member of members) {
     if (member.blank) placeholders.push(member)
-    else if ((statuses.get(member.id)?.running ?? member.running) === true) active.push(member)
+    else if (sessionIsRunning(member, list, statuses)) active.push(member)
     else if (!archived.has(member.id) && pinned.has(member.id)) leading.push(member)
     else rest.push(member)
   }
+  active.sort((a, b) => {
+    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  })
   return [...placeholders, ...active, ...leading, ...rest]
 }
 
@@ -507,7 +527,7 @@ export function deriveGroups(
       expanded,
       containsCurrent: g.key === currentGroup,
       sessions: expanded
-        ? sectionMembers(g.sessions, pinned, archived, statuses)
+        ? sectionMembers(g.sessions, pinned, archived, statuses, list)
           .map(session => sessionNode(session, list, statuses, pinned, archived))
         : [],
     })
@@ -568,7 +588,7 @@ export function deriveFlat(
       ? [session]
       : []
   })
-  return sectionMembers(members, pinned, archived, statuses)
+  return sectionMembers(members, pinned, archived, statuses, list)
     .map(session => sessionNode(session, list, statuses, pinned, archived))
 }
 
