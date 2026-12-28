@@ -382,6 +382,18 @@ type SessionTreeProps = Pick<
   onSessionRevealed: (sessionId: SessionId) => void
 }
 
+/**
+ * Append the role name in fullwidth parentheses to a child-row title (§4.7
+ * v23): `标题（角色名）`. Skipped when the role name is absent/blank or already
+ * contained in the title text (the new Router auto-title format already ends
+ * with `（角色名）`).
+ */
+export function withRoleSuffix(title: string, roleName?: string): string {
+  const role = roleName?.trim() ?? ''
+  if (role === '' || title.includes(role)) return title
+  return `${title}（${role}）`
+}
+
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
 function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreeProps, 'rowState' | 'onLeaveArchivedOnly' | 't'>) {
   const archivedOnly = rowState.archivedFilter === 'only'
@@ -639,17 +651,26 @@ function SessionTree({
     })
     forceExpand(v => v + 1)
   }, [expansionStore, childEntries, parentOf, selectedSessionId, now, routerChildrenByParent, nodeActivityFor])
-  // Child row title (N4/N5, v19): shown like any other session row — the
-  // session's own title; a blank session reads the localized New Session
-  // label and an untitled one 「未命名」; a child absent from the list falls
-  // back to its session id. The role name is no longer used as a title — it
-  // moved to the role icon's hover text (§4.7 v19).
-  const childTitle = useCallback((childSessionId: string): string => {
+  // Child row title (N4/N5, v19; v23): shown like any other session row — the
+  // session's own title, with a v23 addition: when `title` is absent (the host
+  // projects a subagent's title only into `displayTitle` /
+  // `projectionValues.title` after the row was first created without one), the
+  // projected title is used instead — read from `projectionValues.title`, not
+  // `displayTitle`, because the latter also carries the subagent-catalog
+  // `child.label` / session-id fallbacks which are not a title. A blank session
+  // still reads the localized
+  // New Session label and a truly untitled one 「未命名」; a child absent from
+  // the list falls back to its session id. When the row's role name is known
+  // and not already contained in the title text, it is appended in fullwidth
+  // parentheses — `标题（角色名）`.
+  const childTitle = useCallback((childSessionId: string, roleName?: string): string => {
     const node: SessionSummary | undefined = list.byId[childSessionId as SessionId]
     if (node === undefined) return childSessionId
     if (node.blank === true) return t('session.new')
-    const title = node.title?.trim() ?? ''
-    return title !== '' ? title : t('session.untitled')
+    const projected = node.projectionValues?.title
+    const title = ((node.title !== undefined && node.title.trim() !== '' ? node.title : '') ||
+      (typeof projected === 'string' ? projected : '')).trim()
+    return withRoleSuffix(title !== '' ? title : t('session.untitled'), roleName)
   }, [list, t])
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
@@ -1118,15 +1139,20 @@ function FlatList({
   const routerChildrenByParent = routerChildIndex.childrenByParent
   const parentOf = routerChildIndex.parentOf
   const [expansionStore] = useState(createTreeExpansionStore)
-  // Child row title (N4/N5, v19): the session's own title — blank → 「新会话」,
-  // untitled → 「未命名」, absent from the list → the session id. The role name
-  // moved to the role icon's hover text.
-  const childTitle = useCallback((childSessionId: string): string => {
+  // Child row title (N4/N5, v19; v23): the session's own title — blank → 「新会话」,
+  // untitled → 「未命名」, absent from the list → the session id; a missing
+  // `title` field reads the projected one (`projectionValues.title`, v23 —
+  // `displayTitle` would also carry the catalog `child.label` fallback, which
+  // is not a title). The role name is appended in parentheses when not already
+  // in the title text.
+  const childTitle = useCallback((childSessionId: string, roleName?: string): string => {
     const node: SessionSummary | undefined = list.byId[childSessionId as SessionId]
     if (node === undefined) return childSessionId
     if (node.blank === true) return t('session.new')
-    const title = node.title?.trim() ?? ''
-    return title !== '' ? title : t('session.untitled')
+    const projected = node.projectionValues?.title
+    const title = ((node.title !== undefined && node.title.trim() !== '' ? node.title : '') ||
+      (typeof projected === 'string' ? projected : '')).trim()
+    return withRoleSuffix(title !== '' ? title : t('session.untitled'), roleName)
   }, [list, t])
   const [, forceExpand] = useState(0)
   const [expandVersion, setExpandVersion] = useState(0)
