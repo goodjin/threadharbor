@@ -160,8 +160,7 @@ export function BotList({ open }: { open: (id: string) => void }) {
   }, [snapshot])
   useEffect(() => () => publishBots([]), [])
   const [generation, reset] = useState(0)
-  // 插件没装（404）时不占位置；其余错误保留栏目并提示，后台继续重试。
-  if (!snapshot && error === '未安装 Bot 服务') return null
+  // Bot 栏目始终占位：服务暂时不可用（重启中、热重载）时显示提示并继续重试，不整块消失。
   const bridgeReady = snapshot?.feishuAvailable !== false
 
   function show(b: Bot | null) {
@@ -241,8 +240,9 @@ export function BotList({ open }: { open: (id: string) => void }) {
           <button
             type="button"
             className={css.addButton}
-            title="创建 Bot"
+            title={snapshot ? '创建 Bot' : 'Bot 服务暂不可用'}
             aria-label="创建 Bot"
+            disabled={!snapshot}
             onClick={() => show(null)}
           >
             <PlusGlyph />
@@ -250,7 +250,7 @@ export function BotList({ open }: { open: (id: string) => void }) {
         </div>
         {error && (
           <p className={css.alert} role="alert">
-            Bot 加载失败，正在重试：{error}
+            Bot 服务暂不可用，正在重试：{error}
           </p>
         )}
         {snapshot && expanded && snapshot.bots.length > 0 && (

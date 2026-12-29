@@ -80,7 +80,7 @@ it('uses the two Bot dot presets and keeps the original action icons', async () 
   }
 })
 
-it('shows create on empty lists, hides when Bot service is missing, reports other errors', async () => {
+it('keeps the Bot column visible while the service is unavailable and enables create once it answers', async () => {
   for (const status of [200, 503, 404]) {
     const div = document.createElement('div'),
       root = createRoot(div)
@@ -92,8 +92,13 @@ it('shows create on empty lists, hides when Bot service is missing, reports othe
     try {
       await act(async () => root.render(createElement(BotList, { open: vi.fn() })))
       await flush()
-      expect(!!div.querySelector('[title="创建 Bot"]')).toBe(status !== 404)
-      expect(!!div.querySelector('[role="alert"]')).toBe(status === 503)
+      // 栏目始终在：标题行与创建按钮都在，只有服务可用时创建按钮可点、有提示可见
+      expect(div.querySelector('section[aria-label="Bot"]')).not.toBeNull()
+      const add = div.querySelector('[title="创建 Bot"], [aria-label="创建 Bot"]') as HTMLButtonElement
+      expect(add).not.toBeNull()
+      expect(add.disabled).toBe(status !== 200)
+      expect(!!div.querySelector('[role="alert"]')).toBe(status !== 200)
+      expect(div.querySelector('[role="list"]')).toBeNull()
     } finally {
       act(() => root.unmount())
       vi.unstubAllGlobals()
