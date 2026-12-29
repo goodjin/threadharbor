@@ -164,3 +164,23 @@ it('shows the default workspace as 默认工作区 and submits an empty selectio
     vi.unstubAllGlobals()
   }
 })
+
+it('hides Bot sessions from both the flat list and their workspace membership', async () => {
+  const { withoutBotSessions } = await import('../src/sidebar-fork/botSessions.ts')
+  const list = {
+    ids: ['a', 'bot', 'b'],
+    byId: { a: { id: 'a' }, bot: { id: 'bot' }, b: { id: 'b' } },
+    phase: 'ready',
+  } as const
+  const filtered = withoutBotSessions(list as never, new Set(['bot'])) as unknown as {
+    ids: string[]
+    byId: Record<string, unknown>
+    phase: string
+  }
+  expect(filtered.ids).toEqual(['a', 'b'])
+  expect(Object.keys(filtered.byId)).toEqual(['a', 'b'])
+  expect(filtered.phase).toBe('ready')
+  // 输入不被修改；没有 Bot 时原样返回
+  expect(list.ids).toEqual(['a', 'bot', 'b'])
+  expect(withoutBotSessions(list as never, new Set())).toBe(list)
+})
