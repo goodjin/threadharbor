@@ -2,7 +2,7 @@
 
 适用范围：会话树的 18 种角色、多主机管理入口和 Bot。组件契约与参考版本核对日期：2026-12-29。
 
-**轮廓表示身份，圆点的大小和浓淡表示前后，动效只表示运行状态。** 例如，主管是三个高点组成的冠形，多主机是三个节点围成的三角形；即使关闭动效、去掉状态色，两者仍应能分开。不要把所有角色都装进同一个圆框，再靠中心一两个点区分。
+**轮廓表示身份，圆点的大小和浓淡表示前后，会话的颜色、外弧和动效表示运行状态。** 例如，主管是三个高点组成的冠形，多主机是三个节点围成的三角形；即使关闭动效、去掉状态色，两者仍应能分开。不要把所有角色都装进同一个圆框，再靠中心一两个点区分。
 
 ## 从 Orbs 到静态 SVG
 
@@ -29,9 +29,59 @@
 | D | 1.56 | 1 | 瞳孔、节点、尖端等焦点，最多 3 个 |
 
 - **画布与留白：** `viewBox="0 0 20 20"`，原点左上，向右为 x 正向，向下为 y 正向。允许小数，勿取整吸附。算上半径，四边各留至少 1.2 个单位，任意两圆边缘间距至少 0.35。20 像素预设每图 12–24 圆，新增图形原则上不超过 40 个图元。保留中空、开口或方向差异，不能只换浓淡。
-- **颜色：** SVG 统一 `fill="currentColor"`，不描边；React 的圆用 `fillOpacity`，不在外层再压低透明度。`.roleIcon` 继承 `--dsw-alias-label-caption`；`.hostNetwork` 用 `--dsw-alias-label-secondary`；Bot 沿用 `.headerIcon`、`.botGlyph` 的文字色。亮底用主题深色，暗底用主题浅色。仅现有的在线点与运行弧线保留状态色，不把颜色写进图形。
+- **颜色：** SVG 统一 `fill="currentColor"`，不描边；React 的圆用 `fillOpacity`，不在外层再压低透明度。`.roleIcon` 空闲时用 `--dsw-alias-label-caption`，有活动时按下节着色；`.hostNetwork` 用 `--dsw-alias-label-secondary`；Bot 沿用 `.headerIcon`、`.botGlyph` 的文字色。亮底用主题深色，暗底用主题浅色。在线点独立着色；任何状态色都不写进点表。
 - **尺寸：** 角色、多主机和 Bot 栏头按 20×20 CSS px 显示。Bot 行用 16×16，仍用同一 viewBox 和半径表，但改用 `Bot16` 点集：去掉最淡档，轮廓减点，留出两眼间距，将嘴与下缘合并；13 点代替 17 点。最小点直径约 1.63 CSS px。不要把 64 像素构图直接缩小。
-- **动效：** 角色 SVG 自身静止，不在根 SVG 设置变换。沿用 `Rows.module.css`：运行时 SVG 在 1.6 秒内呼吸（缩放 0.94–1.06、透明度 0.72–1），外层 `::after` 的 26px 弧线每 1.4 秒转一圈。`prefers-reduced-motion: reduce` 关闭呼吸并隐藏弧线。无独立旋转粒子，不给主机、Bot 新增此动效。
+- **动效：** 不改点位或 SVG 内部属性。仅会话图标由 `Rows.module.css` 控制整幅 SVG 和外弧；主机、Bot 不跟随会话状态。
+
+## 运行状态
+
+**灰色无弧：空闲。蓝色连续半环：本行在运行。绿色两段相对的短弧：本行空闲，但下级在运行。** 即使树已折叠，也能从父行看出分支仍有活动。外弧形状不依赖颜色和动画。
+
+### 两个独立信号，三种外观
+
+- **自身运行**沿用原有口径。顶层会话看 `row.running` 或 `row.runningSubagentCount > 0`，后者由 `tree.ts` 按官方 `subagentCatalog` 统计，仍算本行活动。Router 子行看 `child.running`。这不是在统计 Router 后代。
+- **后代运行**只看 Router 树里本节点以下的有效运行态，直接子级、孙级及更深层均算，不含自己。没有后代或全部停止时为假。官方子代理计数不直接写入这个信号。
+
+图标控件指 `.roleIcon` 的 `button` 或 `span`，不是 SVG。下表中的“有”均表示属性值为字符串 `true` 且添加对应类；“无”表示属性和类都省略，不写 `false`。
+
+| 自身 | 后代 | 控件 `data-icon-running` / `.iconRunning` | 控件 `data-icon-descendant-running` / `.iconDescendantRunning` | 行 `data-row-running` | 显示 |
+| --- | --- | --- | --- | --- | --- |
+| 否 | 否 | 无 | 无 | 无 | 灰色，无弧 |
+| 是 | 否 | 有 | 无 | 有 | 蓝色，连续半环 |
+| 否 | 是 | 无 | 有 | 无 | 绿色，相对双弧 |
+| 是 | 是 | 有 | 有 | 有 | 蓝色，连续半环；自身停止后切换到绿色双弧 |
+
+两者同时为真时保留两组事实，**只显示自身运行样式**。自身规则用 `.roleIcon.iconRunning`，仅后代规则（含伪元素和减少动态效果的对应规则）限定为 `.roleIcon.iconDescendantRunning:not(.iconRunning)`，避免重叠或靠类名顺序决定优先级。行框 `.rowBox` 保持原 `data-row-running` 的 9% 业务色淡底及待处理、拖放时的例外；仅后代运行不染行框，不改变选中、悬停或焦点样式。
+
+### 配色和动效
+
+颜色只设在控件的 `color` 上，点阵与弧线共用 `currentColor`。按 sRGB 使用 `color-mix`。以下“正文色”指 `--dsw-alias-label-primary`，缺失时用系统色 `CanvasText`。亮主题的深正文色可压深强调色，暗主题的浅正文色可提亮强调色；不检测系统主题、不反相。
+
+| 外观 | 控件颜色与缺省值 | SVG | 控件 `::after` |
+| --- | --- | --- | --- |
+| 空闲 | `--dsw-alias-label-caption`；缺失时混合 58% `CanvasText` 与 42% `Canvas` | 原大小，静止 | 不生成 |
+| 自身运行 | 80% `--dsw-alias-state-business-primary`（缺省 `#4d6bfe`）+ 20% 正文色。延续业务强调色，表示正在执行 | 1.8 秒一轮，`ease-in-out`，绕中心从 0.96 放至 1.04 再回到 0.96 | 上、右两边同色，其余透明，形成连续 180° 弧；1.8 秒顺时针一圈 |
+| 仅后代运行 | 64% `--dsw-alias-state-success-primary`（缺省 `#3fb950`）+ 36% 正文色。借用在线色提示下级活动，不代表已完成 | 原大小，不呼吸 | 上、下两边同色，其余透明，形成相对的两段 90° 弧；5.6 秒逆时针一圈 |
+
+- 两种旋转均匀速、无限循环；呼吸也无限循环。SVG 整体与弧线透明度均保持 1，圆点仍按 A–D 档位着色，不再让淡点随呼吸变暗。外弧只用一个绝对定位的 `::after`，`::before` 不参与。以 24×24 控件为定位容器，四边各向外 1px，边框盒外径 26px，圆角 50%，实线边框宽 1px，居中旋转，不响应指针。不要在旋转关键帧中覆盖居中位移。外弧不占布局空间，28px 行高和点击区域不变；不要在控件上裁切。悬停只换按钮底色，不能把状态色改回灰色。
+- **减少动态效果：** `prefers-reduced-motion: reduce` 下停止 SVG 与 `::after` 的全部动画，恢复原大小、无旋转；保留颜色和弧线，不能隐藏伪元素。自身为上、右相连的静态半环，仅后代为上下分离的静态双弧，空闲仍无弧。
+- **对比检查：** 模拟亮底 `#f7f7f8` / 暗底 `#202124`、正文 `#202124` / `#efeff0`、caption `#adb2b8` / `#aaaab1`，两种活动色用上述缺省值。按相对亮度计算，空闲、自身、仅后代的实色与背景对比分别为亮底 1.99、5.28、4.43，暗底 6.97、4.93、8.38（均为与 1 之比）。亮底原 caption 对比偏低，按要求保留其安静外观；不要用灰度微差表示活动。以上是设计取样，不是宿主实测或每个半透明像素的对比保证。真实主题还需检查悬停、选中时的可读性，并确认即使看不清色差也能凭弧形区分。
+
+### 数据流与验证要求
+
+以下模块均在 `src/sidebar-fork/session-tree/browser/` 下。状态只改变会话图标，不改变角色选择、子树展开、进度计数或排序。
+
+1. `WorkspaceBrowser.tsx` 的分组 `SessionTree` 和平铺 `FlatList` 都复用 `descendantProgress`。它针对完整的 `routerChildrenByParent` 递归汇总，`total` 是后代数，`done` 是其中已停止运行的数量（包括失败）。因此 **`total > done` 就是有后代在运行**，缺记录按 0/0；不必再遍历一遍树。使用 `nodeActivityFor(node).running` 的有效值：实时状态优先，其次是会话清单、来源行的 `running`，最后才看工作标签是否为「进行中」（见 `useRouterChildSources.ts`）。明确的 `false` 不能被后续来源覆盖。
+2. 两条路径都从 `descendantCounts` 取当前父行的汇总，传给 `Rows.tsx` 的 `SessionNodeItem`。`RouterChildBranch` 通过 `progressOf` 取每个子行自己的后代汇总，再传给 `RouterChildRow.tsx`，不能把整支的标记传给所有子行。两种行组件新增同名布尔参数 `descendantRunning`，缺省为假，分别在按钮和普通图标分支按表设置属性与 CSS 模块类。不要把该信号合并进原 `iconRunning`、`running` 或 `descendantPending`。
+3. `routerChildEntries`、行过滤、分页和展开状态只决定显示哪些行，不参与上述计算。即使 `RouterChildBranch` 尚未挂载，父行也应立即反映后代启停。`Rows.module.css` 负责颜色、弧形、动作及减少动态效果。
+
+**自动测试矩阵（`tests-client/`）：**
+
+| 测试位置 | 应覆盖的情况 |
+| --- | --- |
+| `session-tree-row.spec.tsx`、`session-tree-child-row.spec.ts` | 父行与中间子行的四种组合、叶子空闲和自身运行、仅官方子代理运行。断言两组属性和类的有无、旧 `data-row-running` / `data-icon-running` 语义、按钮与普通图标、角色名提示和展开行为。 |
+| `session-tree-browser.spec.tsx` | 分组与平铺均测：直接子级运行；仅孙级运行时父行和中间行都提示、兄弟行不提示；自身与后代同时运行及依次停止；实时 `false` 覆盖旧的「进行中」。在 `collapsed`、`active`、`all` 下结果相同，包括隐藏分支、无后代或全部停止。 |
+| 行样式检查 | 检查 CSS 选择器、颜色来源、弧形、动画方向、两类同在时自身优先及减少动态效果的媒体查询。浏览器样页可进一步检查模拟亮暗主题下的计算样式、弧线位置与尺寸、减少动态效果时动画停止而弧线仍在。仅检查 CSS 文本或 DOM 属性不能证明视觉效果。 |
 
 ## 语义与构造
 
@@ -94,7 +144,7 @@ Bot16 B 6,6 10,6 14,6 3.6,8.6 16.4,8.6 3.6,12.3 16.4,12.3 6,15.4 14,15.4 C 10,15
 
 `src/sidebar-fork/DotIcon.tsx` 统一绘制图标。`DEPTH` 定义四档半径和透明度，`dots()` 把一组同档坐标转成 React 圆点元素。模块加载时，`PRESETS` 为每个预设生成一次圆点列表，之后由 `DotIcon` 按 `preset` 复用。组件只输出一个 `aria-hidden="true"` 的装饰性 SVG，`size` 默认 20。复用的是 React 元素，不是页面中的 DOM 节点。
 
-- **会话树：** `role-icons.ts`、`Rows.tsx`、`RouterChildRow.tsx` 和 `Rows.module.css` 都在 `src/sidebar-fork/session-tree/browser/` 下。`roleIcon(id)` 把角色 id 绑定到同名 `DotIcon` 预设，无参 `element()` 返回该角色共享的元素。`ICONS.default` 复用 `DEFAULT_ROLE_ICON`。父子行保留 `.roleIconCell`、`.roleIcon`、`data-role-icon` 和 `data-icon-running`；子行用 `title` 提示角色名。有子级时用 `button` 处理展开并设置 `aria-expanded`，否则用 `span`。点击和运行样式由行组件与样式表管理，不移入 SVG。
+- **会话树：** `role-icons.ts`、`Rows.tsx`、`RouterChildRow.tsx` 和 `Rows.module.css` 都在 `src/sidebar-fork/session-tree/browser/` 下。`roleIcon(id)` 把角色 id 绑定到同名 `DotIcon` 预设，无参 `element()` 返回该角色共享的元素。`ICONS.default` 复用 `DEFAULT_ROLE_ICON`。父子行保留 `.roleIconCell`、`.roleIcon` 和 `data-role-icon`，按「运行状态」分别标记自身与后代活动；子行用 `title` 提示角色名。有子级时用 `button` 处理展开并设置 `aria-expanded`，否则用 `span`。点击和运行样式由行组件与样式表管理，不移入 SVG。
 - **多主机：** `src/sidebar-fork/HostRow.tsx` 在触发行 `.hostNetwork` 内先放 `hostNetwork` 图标，再放独立的 `.dot`。同目录 `HostRow.module.css` 用 `grid-area: 1 / 1` 将两者居中叠放。触发行状态点直径 5px，菜单仍为 8px。`data-online="true"` 用 `--dsw-alias-state-success-primary`；`false` 和 `unknown` 都优先用 `--dsw-alias-label-caption`，因此可能同灰。只有缺少该变量时，两者才分别回退到透明度 0.60 和 0.45 的灰色。
 - **Bot：** `src/sidebar-fork/BotList.tsx` 的 `BotGlyph({ size = 20 })` 把 `size` 传给 `DotIcon` 设置宽高，`size === 16` 时选 `Bot16`，否则选 `BotGlyph`。加号、更多、关闭和箭头仍用原操作图标。
 
@@ -107,6 +157,6 @@ Bot16 B 6,6 10,6 14,6 3.6,8.6 16.4,8.6 3.6,12.3 16.4,12.3 6,15.4 14,15.4 C 10,15
 - `dot-icon.spec.tsx` 检查渲染后的 SVG 结构、尺寸、颜色、档位、圆数及 18 种角色的坐标集合互异（忽略深浅与顺序）。边距 `min(x,y,20−x,20−y)−r ≥ 1.2`，两圆中心距减两半径须至少 0.35。Bot 栏头和行分别为 17、13 圆，行内不用 A 档。主机只要求各圆心到 `(10,10)` 的距离减自身半径 **≥ 2.5**，即不覆盖状态点；本版实测最近圆边距中心约 3.90，扣除状态点半径后净空约 **1.40**，这不是测试下限。
 - `session-tree-browser.spec.tsx` 增补主管按钮和开发子行的圆点断言；`host-row.spec.ts` 检查三态下 SVG 与独立状态点的顺序和圆数；`bot-list.spec.ts` 检查两个尺寸及其他操作图标。沿用 `session-tree-row.spec.tsx`、`session-tree-child-row.spec.ts` 等对映射、提示、运行标记和展开行为的检查。
 
-**手动预览。** 以 100% 缩放在真实侧栏切换亮暗主题，比较尖括号与眼睛、双勾与扫帚、播放三角与中空指针。检查 Bot 两种尺寸的天线与眼睛、主机三态中心点、运行呼吸和弧线、减少动态效果、悬停与点击展开、行高和文字间距。本次用临时 Chrome 样页检查了模拟主题下的像素和计算样式，样张不入库；尚未在真实宿主中由人眼验收辨识度、主题对比和动效体验。
+**手动预览。** 以 100% 缩放在真实侧栏切换亮暗主题，比较尖括号与眼睛、双勾与扫帚、播放三角与中空指针。检查 Bot 两种尺寸的天线与眼睛、主机三态中心点、会话空闲与两种活动外观、折叠分支的提示、减少动态效果、悬停与点击展开、行高和文字间距。点阵与配色使用临时 Chrome 样页检查，样张不入库；尚未在真实宿主中由人眼验收辨识度、主题对比和动效体验。
 
 **构建与生效。** 改源码时按仓库守则在工作树完成类型检查、宿主和客户端测试及构建。合并后在主工作区再次运行 `npm run build`，客户端先编译到 `lib/types/`，再打包为 `lib/client.js`。仓库 `.gitignore` 排除 `/lib/`，这些产物不由 Git 跟踪。桌面界面加载构建产物，用户需退出并重开 DeepSeek Harness 才能看到更新。
