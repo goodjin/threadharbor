@@ -12,10 +12,8 @@ import { botSessions, withoutBotSessions } from '../../botSessions.ts'
  * derives a parent → children index keyed by the parent SESSION id. Child rows
  * render under their parent session rows (default collapsed; the selected
  * session's new members auto-expand by membership change, not timestamps);
- * clicking a child opens it. The child title falls back to the role name and
- * then the session id; the running dot follows the session list's running
- * state, falling back to the record's work state "进行中". Unrelated parts
- * stay official-original.
+ * clicking a child opens it. The role icon shows the row's own activity
+ * separately from activity below it, including hidden descendants.
  *
  * The workspace/session browsing region filling the sidebar shell's
  * `threadharbor.sidebar.sessionTree` hole: section header (title + view
@@ -139,8 +137,8 @@ function raiseWatermarks(
  * how many descendants sit below it (direct children, grandchildren, …) and
  * how many of those have STOPPED running (finished or failed alike). A row
  * with any descendant shows the badge, and the numbers cover the whole
- * subtree — not only the direct children. `isRunning` reads the same running
- * state the rows' running icons use.
+ * subtree — not only the direct children. `total > done` therefore signals
+ * activity below this row even when its branch is filtered or collapsed.
  */
 export function descendantProgress(
   childrenByParent: ReadonlyMap<string, readonly RouterChildNode[]>,
@@ -537,6 +535,7 @@ function RouterChildBranch({
     <>
       {visible.map((child, index) => {
         const kids = allChildrenByParent.get(child.childSessionId) ?? []
+        const { total, done } = progressOf(child.childSessionId)
         const hasChildren = kids.length > 0
         const expanded = hasChildren && expansionStore.isExpanded(child.childSessionId)
         return (
@@ -561,8 +560,9 @@ function RouterChildBranch({
               hasChildren={hasChildren}
               expanded={expanded}
               treeState={expansionStore.modeOf(child.childSessionId)}
-              treeChildren={progressOf(child.childSessionId).total}
-              treeDoneChildren={progressOf(child.childSessionId).done}
+              treeChildren={total}
+              treeDoneChildren={done}
+              descendantRunning={total > done}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(child.childSessionId) } : undefined}
               isLast={index === ordered.length - 1}
             />
@@ -1020,11 +1020,10 @@ function SessionTree({
             },
           }
           // Router-subagent children nest under their parent SESSION row,
-          // keyed by the session id `node.id` (a child session id is never
-          // itself a tree parent in this design). The expand button cycles the
-          // parent's mode (collapsed → all → collapsed); FlatList has the same
-          // wiring keyed off `row.id`.
+          // keyed by the session id `node.id`. As in FlatList, activity and
+          // progress come from the entire subtree, not the visible children.
           const rawChildren = routerChildrenByParent.get(node.id) ?? []
+          const { total, done } = descendantCounts.get(node.id) ?? { total: 0, done: 0 }
           const hasChildren = rawChildren.length > 0
           const parentMode = expansionStore.modeOf(node.id)
           const childEntries = routerChildEntries.get(node.id) ?? []
@@ -1049,9 +1048,10 @@ function SessionTree({
               expanded={childExpanded}
               treeState={parentMode}
               descendantPending={pendingBranches.has(node.id)}
-              treeChildren={descendantCounts.get(node.id)?.total ?? 0}
+              descendantRunning={total > done}
+              treeChildren={total}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
-              treeDoneChildren={descendantCounts.get(node.id)?.done ?? 0}
+              treeDoneChildren={done}
             />
             {childExpanded && (
               <div role="group">
@@ -1295,6 +1295,7 @@ function FlatList({
           // Flat mode nests Router subagents the same way grouped mode does,
           // keyed by the parent SESSION id.
           const rawChildren = routerChildrenByParent.get(node.id) ?? []
+          const { total, done } = descendantCounts.get(node.id) ?? { total: 0, done: 0 }
           const hasChildren = rawChildren.length > 0
           const childEntries = routerChildEntries.get(node.id) ?? []
           const childExpanded = hasChildren && expansionStore.isExpanded(node.id)
@@ -1338,9 +1339,10 @@ function FlatList({
               expanded={childExpanded}
               treeState={expansionStore.modeOf(node.id)}
               descendantPending={pendingBranches.has(node.id)}
-              treeChildren={descendantCounts.get(node.id)?.total ?? 0}
+              descendantRunning={total > done}
+              treeChildren={total}
               onCycleExpand={hasChildren ? () => { expansionStore.cycle(node.id) } : undefined}
-              treeDoneChildren={descendantCounts.get(node.id)?.done ?? 0}
+              treeDoneChildren={done}
             />
             {childExpanded && (
               <div role="group">

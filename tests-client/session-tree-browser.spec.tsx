@@ -10,10 +10,11 @@
  *
  * Covered:
  * - parent row shows the expand marker only when Router children exist;
- * - default collapsed; clicking the marker renders the child rows (title, role
- *   tag, work label, running dot, indentation);
+ * - default collapsed; clicking the marker renders child rows with a title,
+ *   role icon and depth-specific indentation;
  * - clicking a child row calls `open` with the child session id;
- * - the parent row's "n 个子智能体运行中" indicator is unchanged;
+ * - own activity (including official subagents) and Router descendant activity
+ *   are distinct even if the branch is hidden;
  * - the child-count badge reads "(done/total)" and there is no "+N" hint;
  * - without a data source the whole tree stays flat (no markers/child rows);
  * - the narrow rail renders neither parent nor child rows.
@@ -25,6 +26,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, useEffect, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
+import { expectRoleActivity } from './helpers/role-activity.ts'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -315,6 +317,69 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     expect(session.hasAttribute('data-pending')).toBe(false)
     expect(session.textContent).not.toContain('待回答')
     await act(async () => { mounted.root.unmount() })
+  })
+
+  it.each(['workspace', 'flat'] as const)('%s：折叠、过滤、展开都按完整子树反映实时启停', async groupBy => {
+    // No official subagent catalog: only Router activity should propagate.
+    const listOverride = { ...sessionList(), projectionsBySession: {} }
+    const statuses = (parent: boolean, child: boolean, grandchild: boolean): TestStatuses => new Map([
+      ['parent', { running: parent }], ['child-1', { running: child }],
+      ['child-2', { running: false }], ['grand-1', { running: grandchild }],
+    ])
+    const mounted = await mountBrowser({
+      groupBy, listOverride, sourceRows: MULTI_LEVEL_ROWS, statuses: statuses(false, true, false),
+    })
+    const parent = () => row(mounted.container, 'session:parent')!
+    const child = () => row(mounted.container, 'router-child:child-1')!
+    const grandchild = () => row(mounted.container, 'router-child:grand-1')
+    const toggle = async (el: Element) => {
+      await act(async () => { el.querySelector<HTMLButtonElement>('button[data-tree-toggle]')!.click() })
+    }
+    try {
+      expectRoleActivity(row(mounted.container, 'session:solo')!, false, false)
+      expect(expectRoleActivity(parent(), false, true).dataset.treeState).toBe('collapsed')
+      expect(child()).toBeNull()
+      // The live false overrides both a running summary and a stale 进行中 label.
+      await mounted.setStatuses(statuses(false, false, false))
+      expectRoleActivity(parent(), false, false)
+      await mounted.setStatuses(statuses(false, false, true))
+      expectRoleActivity(parent(), false, true)
+      // A new, idle sibling under the selected parent triggers active mode.
+      // The stopped intermediate child is filtered out; its running child still counts.
+      await act(async () => {
+        mounted.sourceProps!.publish([
+          { childSessionId: 'new', parentSessionId: 'parent', createdAt: 500, running: false },
+        ])
+      })
+      expect(expectRoleActivity(parent(), false, true).dataset.treeState).toBe('active')
+      expect(child()).toBeNull()
+      expectRoleActivity(row(mounted.container, 'router-child:new')!, false, false)
+      await toggle(parent())
+      expect(expectRoleActivity(parent(), false, true).dataset.treeState).toBe('all')
+      expectRoleActivity(child(), false, true)
+      expectRoleActivity(row(mounted.container, 'router-child:child-2')!, false, false)
+      expect(grandchild()).toBeNull()
+      await toggle(child())
+      expectRoleActivity(grandchild()!, true, false)
+      await mounted.setStatuses(statuses(true, true, true))
+      expectRoleActivity(parent(), true, true)
+      expectRoleActivity(child(), true, true)
+      await mounted.setStatuses(statuses(false, false, true))
+      expectRoleActivity(parent(), false, true)
+      expectRoleActivity(child(), false, true)
+      await mounted.setStatuses(statuses(false, true, false))
+      expectRoleActivity(parent(), false, true)
+      expectRoleActivity(child(), true, false)
+      expectRoleActivity(grandchild()!, false, false)
+      await mounted.setStatuses(statuses(true, false, false))
+      expectRoleActivity(parent(), true, false)
+      expectRoleActivity(child(), false, false)
+      await mounted.setStatuses(statuses(false, false, false))
+      expectRoleActivity(parent(), false, false)
+      expect(mounted.container.querySelector('[data-icon-running], [data-icon-descendant-running], [data-row-running]')).toBeNull()
+    } finally {
+      await act(async () => { mounted.root.unmount() })
+    }
   })
 
   it('折叠时在父行提示，展开后能找到等待回答的子行，处理完同时清除', async () => {

@@ -24,7 +24,8 @@
  * The leading cell is ONE role icon (§4.7 v9): mapped from the role name via
  * `resolveRoleIcon`; it is itself the expand button when the child owns
  * children of its own (three-state cycle, same store as the parent), a plain
- * decorative glyph otherwise. A running child animates the icon. The row is a
+ * decorative glyph otherwise. The icon distinguishes this child's own
+ * activity from its descendants' activity, even when collapsed. The row is a
  * flex line [icon cell][box] (§4.7 v12): the icon sits outside the framed
  * box, which carries the thin frame, hover/selection fill, running wash, and
  * the title / role tag / work label.
@@ -90,6 +91,7 @@ export function RouterChildRow({
   t,
   hasChildren = false,
   expanded = false,
+  descendantRunning = false,
   treeChildren = 0,
   treeDoneChildren,
   treeState,
@@ -114,6 +116,8 @@ export function RouterChildRow({
   hasChildren?: boolean | undefined
   /** Whether this child's own children are currently shown. */
   expanded?: boolean | undefined
+  /** Activity below this child, excluding the child itself. */
+  descendantRunning?: boolean
   /**
    * Recursive subtree progress (§4.7 v21): how many descendants this child has
    * (children, grandchildren, …) and how many of them have stopped running —
@@ -136,6 +140,16 @@ export function RouterChildRow({
   const selected = child.childSessionId === currentId
   const roleIcon = resolveRoleIcon(child.roleName)
   const running = child.running
+  const iconProps = {
+    className: clsx(
+      css.roleIcon, css.chevron,
+      running && css.iconRunning,
+      descendantRunning && css.iconDescendantRunning,
+    ),
+    'data-role-icon': roleIcon.id,
+    'data-icon-running': running || undefined,
+    'data-icon-descendant-running': descendantRunning || undefined,
+  }
   return (
     <div
       className={clsx(css.sessionRow, css.routerChildRow, selected && css.selected)}
@@ -162,11 +176,9 @@ export function RouterChildRow({
           ? (
             <button
               type="button"
-              className={clsx(css.roleIcon, css.chevron, running && css.iconRunning)}
+              {...iconProps}
               data-tree-open={expanded || undefined}
               data-tree-toggle
-              data-role-icon={roleIcon.id}
-              data-icon-running={running || undefined}
               aria-expanded={expanded}
               title={child.roleName}
               onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
@@ -175,12 +187,7 @@ export function RouterChildRow({
             </button>
           )
           : (
-            <span
-              className={clsx(css.roleIcon, css.chevron, running && css.iconRunning)}
-              data-role-icon={roleIcon.id}
-              data-icon-running={running || undefined}
-              title={child.roleName}
-            >
+            <span {...iconProps} title={child.roleName}>
               {roleIcon.element()}
             </span>
           )}

@@ -3,8 +3,8 @@
  *
  * Each session row shows ONE role icon that replaces both the expand arrow
  * and the state dot: the glyph is the session's role, the icon itself is the
- * expand button when the row owns Router children, and an active (running)
- * session animates the icon (breathing body + a rotating arc, CSS-only).
+ * expand button when the row owns Router children, and CSS distinguishes
+ * idle, own activity and descendant-only activity on that same control.
  *
  * Role names in real data carry suffixes ("执行者：全链启动＋基线测量",
  * "前端程序员(首派，无产出失败)", "调研员·取证复跑", "后端服务·agent-45" …),

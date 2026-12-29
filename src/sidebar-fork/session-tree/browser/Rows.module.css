@@ -570,10 +570,8 @@
   margin-inline-end: 2px;
 }
 
-/* The role icon itself (parent rows and child rows alike): ~20px glyph, label
-   grey that brightens on hover. When the row owns children the icon is a
-   button (the row's expand control); otherwise it is a decorative span. The
-   running state adds breathing + a rotating outer arc (see below). */
+/* Both the expand button and the plain span carry the same two signals.
+   Keep the 24px control and hit area independent of the outer arc. */
 .roleIcon {
   display: inline-flex;
   align-items: center;
@@ -583,7 +581,8 @@
      plain span alike — so icon centres and framed boxes step exactly one
      indent (2em) per depth. */
   padding: 2px;
-  color: var(--dsw-alias-label-caption);
+  overflow: visible;
+  color: var(--dsw-alias-label-caption, color-mix(in srgb, CanvasText 58%, Canvas 42%));
 }
 
 button.roleIcon {
@@ -605,13 +604,18 @@ button.roleIcon {
   }
 }
 
-/* Active (running) icon animation (design §4.7 v9): the glyph gently breathes
-   (scale + opacity, ~1.6s) while a thin arc circles just outside it (~1.4s
-   per turn). Both ride on pseudo-elements so the glyph's own hit area and
-   layout never change; `prefers-reduced-motion` stops both (static icon). */
+/* Own activity takes visual priority. Descendants alone never tint the row. */
+.roleIcon.iconRunning {
+  color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 80%, var(--dsw-alias-label-primary, CanvasText));
+}
+
+.roleIcon.iconDescendantRunning:not(.iconRunning) {
+  color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #3fb950) 64%, var(--dsw-alias-label-primary, CanvasText));
+}
+
 @keyframes roleIconBreathe {
-  0%, 100% { transform: scale(0.94); opacity: 0.72; }
-  50% { transform: scale(1.06); opacity: 1; }
+  0%, 100% { transform: scale(0.96); }
+  50% { transform: scale(1.04); }
 }
 
 @keyframes roleIconSpin {
@@ -619,29 +623,46 @@ button.roleIcon {
 }
 
 .roleIcon.iconRunning svg {
-  animation: roleIconBreathe 1.6s var(--ds-ease-in-out) infinite;
+  transform-origin: center;
+  animation: roleIconBreathe 1.8s ease-in-out infinite;
+}
+
+.roleIcon.iconDescendantRunning:not(.iconRunning) svg {
+  animation: none;
+}
+
+/* A 26px border box centred on the control, without a translation that
+   rotation could overwrite. Both arcs use the same colour as the dots. */
+.roleIcon.iconRunning::after,
+.roleIcon.iconDescendantRunning:not(.iconRunning)::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  border-top-color: currentColor;
+  pointer-events: none;
 }
 
 .roleIcon.iconRunning::after {
-  content: '';
-  position: absolute;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1.5px solid transparent;
-  border-top-color: var(--dsw-alias-state-business-primary);
-  border-inline-end-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
-  animation: roleIconSpin 1.4s linear infinite;
+  border-right-color: currentColor;
+  animation: roleIconSpin 1.8s linear infinite;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .roleIcon.iconRunning svg {
-    animation: none;
-  }
+.roleIcon.iconDescendantRunning:not(.iconRunning)::after {
+  border-bottom-color: currentColor;
+  animation: roleIconSpin 5.6s linear infinite reverse;
+}
 
-  .roleIcon.iconRunning::after {
+/* Retain the continuous half-ring vs two opposite arcs without motion. */
+@media (prefers-reduced-motion: reduce) {
+  .roleIcon.iconRunning svg,
+  .roleIcon.iconRunning::after,
+  .roleIcon.iconDescendantRunning:not(.iconRunning) svg,
+  .roleIcon.iconDescendantRunning:not(.iconRunning)::after {
     animation: none;
-    display: none;
+    transform: none;
   }
 }
 

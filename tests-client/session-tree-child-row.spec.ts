@@ -1,9 +1,8 @@
 /**
  * 子行渲染（RouterChildRow，设计 §4.7 / §8）。
  *
- * 钉住用户已定的子行展示口径：会话标题为主标题、角色名小标签、工作状态标签、
- * 运行点（running 时出现，idle 不画）、按层缩进（--dsh-workspace-indent，每
- * 层 12px）、点击行调用打开会话。子行不挂拖拽/菜单/置顶/归档——是叶子展示。
+ * 检查标题、角色名提示、自身和后代运行标记、按层缩进及点击打开会话。
+ * 有后代的子行用图标按钮展开，叶子行只显示图标。
  *
  * @vitest-environment jsdom
  */
@@ -13,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, Fragment } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
+import { expectRoleActivity } from './helpers/role-activity.ts'
 // The real `/client` entry self-bootstraps through `window.__ModuleLoader__.load`
 // and dies in node — mock it to the null-returning stub (same pattern as
 // session-tree-archived-sync.spec.ts), so the import resolves without the
@@ -58,6 +58,8 @@ async function mount(child: {
   depth?: number
   now?: number
   dict?: typeof zh
+  hasChildren?: boolean
+  descendantRunning?: boolean
   treeChildren?: number
   treeDoneChildren?: number
   treeState?: 'collapsed' | 'active' | 'all'
@@ -78,6 +80,8 @@ async function mount(child: {
       depth: options.depth ?? 1,
       t: localT,
       treeT: localT,
+      hasChildren: options.hasChildren,
+      descendantRunning: options.descendantRunning ?? false,
       ...(options.treeChildren !== undefined ? { treeChildren: options.treeChildren } : {}),
       ...(options.treeDoneChildren !== undefined ? { treeDoneChildren: options.treeDoneChildren } : {}),
       ...(options.treeState !== undefined ? { treeState: options.treeState } : {}),
@@ -158,6 +162,22 @@ describe('子行渲染（设计 §4.7）', () => {
     expect(row(container).querySelector('[data-role-icon]')!.getAttribute('title')).toBeNull()
     await act(async () => { root.unmount() })
   })
+
+  for (const tag of ['button', 'span']) {
+    it.each([[false, false], [true, false], [false, true], [true, true]])(
+      `子行 ${tag}：自身运行 %s，后代运行 %s`, async (running, descendantRunning) => {
+        const { container, root } = await mount({
+          childSessionId: 'child-1', title: '实现登录页', roleName: '前端程序员', running, createdAt: 1,
+        }, { hasChildren: tag === 'button', descendantRunning })
+        const icon = expectRoleActivity(row(container), running, descendantRunning)
+        expect(icon.localName).toBe(tag)
+        expect(icon.dataset.roleIcon).toBe('coder')
+        expect(icon.title).toBe('前端程序员')
+        expect(icon.getAttribute('aria-expanded')).toBe(tag === 'button' ? 'false' : null)
+        await act(async () => { root.unmount() })
+      },
+    )
+  }
 
   it('v19：角色图标按 roleName 渲染，运行中子行图标打 data-icon-running；不再显示工作状态文案', async () => {
     const running = await mount({

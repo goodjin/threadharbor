@@ -20,6 +20,7 @@ import { readFileSync } from 'node:fs'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Root } from 'react-dom/client'
+import { expectRoleActivity } from './helpers/role-activity.ts'
 import { SessionNodeItem } from '../src/sidebar-fork/session-tree/browser/Rows.tsx'
 import type { SessionNode } from '../src/sidebar-fork/session-tree/browser/tree.ts'
 // The real `/client` entry self-bootstraps through `window.__ModuleLoader__.load`
@@ -69,7 +70,7 @@ function treeT(key: string, params?: Record<string, unknown>): string {
   const raw = (treeZh[key as keyof typeof treeZh] ?? key) as string
   return raw.replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? `{${name}}`))
 }
-async function mount(props: Partial<SessionNodeItemProps> & { node: SessionNode }): Promise<Mounted> {
+async function mount(props: Partial<Parameters<typeof SessionNodeItem>[0]> & { node: SessionNode }): Promise<Mounted> {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -159,6 +160,20 @@ describe('父行展开标记（§4.7 / §8）', () => {
     await act(async () => { root.unmount() })
   })
 
+  for (const tag of ['button', 'span']) {
+    it.each([[false, false], [true, false], [false, true], [true, true]])(
+      `父行 ${tag}：自身运行 %s，后代运行 %s`, async (running, descendantRunning) => {
+        const { container, root } = await mount({
+          node: node({ running }), treeChildren: tag === 'button' ? 1 : 0, descendantRunning,
+        })
+        const icon = expectRoleActivity(container.querySelector('[data-row-key="session:s1"]')!, running, descendantRunning)
+        expect(icon.localName).toBe(tag)
+        expect(icon.dataset.roleIcon).toBe(tag === 'button' ? 'supervisor' : 'default')
+        await act(async () => { root.unmount() })
+      },
+    )
+  }
+
   it('v9：父行角色图标按运行状态打 data-icon-running（有子会话用主管图标，无子会话用默认图标）', async () => {
     // A parent row (children) renders the supervisor icon; running marks it.
     const parentRunning = await mount({ node: node({ running: true }), treeChildren: 2, treeState: 'all', expanded: true })
@@ -197,6 +212,7 @@ describe('父行展开标记（§4.7 / §8）', () => {
       node: node({ running: false, runningSubagentCount: 2 }), treeChildren: 2, treeState: 'all', expanded: true,
     })
     expect(subagentRunning.container.querySelector('[data-row-key^="session:"]')?.getAttribute('data-row-running')).toBe('true')
+    expectRoleActivity(subagentRunning.container.querySelector('[data-row-key="session:s1"]')!, true, false)
     await act(async () => { subagentRunning.root.unmount() })
 
     // Idle parent (no own running, no running subagents) carries no tint.
@@ -401,5 +417,73 @@ describe('父行展开标记（§4.7 / §8）', () => {
     expect(allBadge!.textContent).toContain('(0/2)')
     expect(all.container.querySelector('[data-tree-more]')).toBeNull()
     await act(async () => { all.root.unmount() })
+  })
+})
+
+describe('会话图标三态样式', () => {
+  const sheet = document.createElement('style')
+  sheet.textContent = readFileSync('src/sidebar-fork/session-tree/browser/Rows.module.css', 'utf8')
+  document.head.append(sheet)
+  const rules = Array.from(sheet.sheet!.cssRules)
+  sheet.remove()
+  const own = '.roleIcon.iconRunning'
+  const below = '.roleIcon.iconDescendantRunning:not(.iconRunning)'
+  const style = (selector: string) => rules.find((rule): rule is CSSStyleRule =>
+    rule instanceof CSSStyleRule && rule.selectorText === selector)!.style
+
+  it('空闲用次要文字色；自身和仅后代运行分别混入业务色和在线色', () => {
+    expect(style('.roleIcon').color).toBe('var(--dsw-alias-label-caption, color-mix(in srgb, CanvasText 58%, Canvas 42%))')
+    expect(style(own).color).toBe('color-mix(in srgb, var(--dsw-alias-state-business-primary, #4d6bfe) 80%, var(--dsw-alias-label-primary, CanvasText))')
+    expect(style(below).color).toBe('color-mix(in srgb, var(--dsw-alias-state-success-primary, #3fb950) 64%, var(--dsw-alias-label-primary, CanvasText))')
+    expect(sheet.textContent).not.toMatch(/\.iconDescendantRunning(?!:not\(\.iconRunning\))/)
+    expect(sheet.textContent).not.toContain('.roleIcon::after')
+  })
+
+  it('仅自身呼吸且只缩放；外弧保持居中，半环顺转、双弧慢速逆转', () => {
+    const keyframes = (name: string) => rules.find((rule): rule is CSSKeyframesRule =>
+      'name' in rule && rule.name === name)!
+    const breathe = keyframes('roleIconBreathe')
+    expect(Array.from(breathe.cssRules, frame => (frame as CSSKeyframeRule).style.transform))
+      .toEqual(['scale(0.96)', 'scale(1.04)'])
+    expect(breathe.cssText).not.toContain('opacity')
+    expect(keyframes('roleIconSpin').cssText).toContain('rotate(360deg)')
+    expect(style(`${own} svg`).animation).toBe('roleIconBreathe 1.8s ease-in-out infinite')
+    expect(style(`${below} svg`).animation).toBe('none')
+    expect(style('.roleIcon').position).toBe('relative')
+    expect(style('.roleIcon').overflow).toBe('visible')
+    expect(style('.roleIconCell').height).toBe('28px')
+    const arc = style(`${own}::after, ${below}::after`)
+    expect(arc.position).toBe('absolute')
+    expect(arc.inset).toBe('-1px')
+    expect(arc.boxSizing).toBe('border-box')
+    expect(arc.borderRadius).toBe('50%')
+    expect(arc.pointerEvents).toBe('none')
+    expect(arc.borderWidth).toBe('1px')
+    expect(arc.borderStyle).toBe('solid')
+    expect(arc.borderTopColor).toBe('currentcolor')
+    expect(arc.borderLeftColor).toBe('transparent')
+    expect(arc.borderRightColor).toBe('transparent')
+    expect(arc.borderBottomColor).toBe('transparent')
+    expect(style(`${own}::after`).borderRightColor).toBe('currentcolor')
+    expect(style(`${own}::after`).animation).toBe('roleIconSpin 1.8s linear infinite')
+    expect(style(`${below}::after`).borderBottomColor).toBe('currentcolor')
+    expect(style(`${below}::after`).animation).toBe('roleIconSpin 5.6s linear infinite reverse')
+  })
+
+  it('减少动态效果时两种活动图标都停止动画，保留原色与静态弧线', () => {
+    const reduced = rules.flatMap(rule => rule instanceof CSSMediaRule && rule.conditionText === '(prefers-reduced-motion: reduce)'
+      ? Array.from(rule.cssRules) : []).filter((rule): rule is CSSStyleRule =>
+        rule instanceof CSSStyleRule && rule.selectorText.includes('.roleIcon'))
+    for (const selector of [`${own} svg`, `${own}::after`, `${below} svg`, `${below}::after`]) {
+      const rule = reduced.find(r => r.selectorText.split(', ').includes(selector))!
+      expect(rule.style.animation).toBe('none')
+      expect(rule.style.transform).toBe('none')
+    }
+    for (const rule of reduced) {
+      expect(rule.style.display).not.toBe('none')
+      expect(rule.style.content).not.toBe('none')
+      expect(rule.style.opacity).not.toBe('0')
+      expect(rule.style.color).toBe('')
+    }
   })
 })

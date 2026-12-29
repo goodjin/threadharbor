@@ -5,8 +5,8 @@
  * flex line [icon cell][box][trailing readout][hover actions]: the role icon
  * sits OUTSIDE the framed box — in its own left cell, where the expand arrow
  * and the state dot used to be — and is itself the expand button when the row
- * owns children; running sessions animate the icon (breathing body + a
- * rotating outer arc). The thin frame, hover/selection fills, and the running
+ * owns children. The icon differentiates own and descendant activity;
+ * only the former tints the row. The frame, hover/selection fills and running
  * wash all ride on the inner `.rowBox` (§4.7 v12), and v15 made the box
  * content-sized (`flex: 0 1 auto`) so it hugs the title instead of stretching
  * across the row; the subagent badge and hover actions moved out of the frame
@@ -545,6 +545,7 @@ export function SessionNodeItem({
   treeT,
   treeState = 'collapsed',
   descendantPending = false,
+  descendantRunning = false,
   treeChildren = 0,
   treeDoneChildren,
   onCycleExpand,
@@ -575,8 +576,10 @@ export function SessionNodeItem({
    * parent still shows its button.
    */
   treeState?: 'collapsed' | 'active' | 'all'
-  /** Total Router-subagent children this parent owns (drives the progress badge). */
   descendantPending?: boolean
+  /** Any running Router descendant, independent of this row's own state. */
+  descendantRunning?: boolean
+  /** Total Router descendants (drives the progress badge). */
   treeChildren?: number
   /** How many of those children have stopped running (finished or failed); renders "(done/total)". */
   treeDoneChildren?: number
@@ -600,6 +603,16 @@ export function SessionNodeItem({
   // (the official live projection) — drives the icon's breathing animation.
   const roleIcon = parentRoleIcon(treeChildren > 0)
   const iconRunning = row.running || row.runningSubagentCount > 0
+  const iconProps = {
+    className: clsx(
+      css.roleIcon, css.chevron,
+      iconRunning && css.iconRunning,
+      descendantRunning && css.iconDescendantRunning,
+    ),
+    'data-role-icon': roleIcon.id,
+    'data-icon-running': iconRunning || undefined,
+    'data-icon-descendant-running': descendantRunning || undefined,
+  }
   // Archived rows hold their in-place grayed slot, so manual reorder cannot
   // move them. Pinned rows drag within the pinned block: the browser gates
   // their drop targets to fellow pinned rows.
@@ -695,20 +708,17 @@ export function SessionNodeItem({
           the framed box in its own left cell (§4.7 v12). It is the expand
           button when the row owns Router children (the icon itself carries
           data-tree-toggle / data-tree-state / data-tree-open and cycles the
-          three-state mode), otherwise a decorative default/session icon. The
-          running state animates the icon (breathing + outer arc). */}
+          three-state mode), otherwise a decorative default/session icon. */}
       {!row.blank && (
         <span className={css.roleIconCell}>
           {treeChildren > 0
             ? (
               <button
                 type="button"
-                className={clsx(css.roleIcon, css.chevron, iconRunning && css.iconRunning)}
+                {...iconProps}
                 data-tree-open={expanded || undefined}
                 data-tree-toggle
                 data-tree-state={treeState}
-                data-role-icon={roleIcon.id}
-                data-icon-running={iconRunning || undefined}
                 aria-expanded={expanded}
                 onClick={(e) => { e.stopPropagation(); onCycleExpand?.() }}
               >
@@ -716,11 +726,7 @@ export function SessionNodeItem({
               </button>
             )
             : (
-              <span
-                className={clsx(css.roleIcon, css.chevron, iconRunning && css.iconRunning)}
-                data-role-icon={roleIcon.id}
-                data-icon-running={iconRunning || undefined}
-              >
+              <span {...iconProps}>
                 {roleIcon.element()}
               </span>
             )}
