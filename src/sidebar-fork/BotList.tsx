@@ -1,6 +1,7 @@
 import { publishBots } from './botSessions.ts'
 import { useEffect, useState, useRef } from 'react'
 import type { FormEvent } from 'react'
+import { DotIcon } from './DotIcon.tsx'
 import css from './BotList.module.css'
 
 type Task = { id: string; sid: string | null; state: string; title: string; result: string }
@@ -48,26 +49,7 @@ async function request(input?: unknown): Promise<Snapshot> {
 }
 
 function BotGlyph({ size = 20 }: { size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 20 20"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M10 5.2V3.1" />
-      <circle cx="10" cy="2.4" r="0.9" fill="currentColor" stroke="none" />
-      <rect x="3.2" y="5.2" width="13.6" height="11.2" rx="3.4" />
-      <circle cx="7.4" cy="10.6" r="1.05" fill="currentColor" stroke="none" />
-      <circle cx="12.6" cy="10.6" r="1.05" fill="currentColor" stroke="none" />
-      <path d="M7.6 13.6h4.8" />
-    </svg>
-  )
+  return <DotIcon preset={size === 16 ? 'Bot16' : 'BotGlyph'} size={size} />
 }
 
 function ChevronGlyph() {

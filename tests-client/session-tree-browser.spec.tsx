@@ -550,6 +550,8 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     const parentIcon = parentRow.querySelector('[data-role-icon]')
     expect(parentIcon).not.toBeNull()
     expect(parentIcon!.getAttribute('data-role-icon')).toBe('supervisor')
+    expect(parentIcon!.matches('button[data-tree-toggle]')).toBe(true)
+    expect(parentIcon!.querySelectorAll('svg[fill="currentColor"] > circle[fill-opacity]')).toHaveLength(16)
     expect(parentRow.querySelector('[data-icon-running="true"]')).not.toBeNull()
     // Expand the parent so child rows render.
     await act(async () => {
@@ -560,6 +562,7 @@ describe('真实 WorkspaceBrowser 挂载（真实形状数据 + 数据源孔）'
     const child1 = row(mounted.container, 'router-child:child-1')!
     // 前端程序员 → coder icon, running.
     expect(child1.querySelector('[data-role-icon="coder"]')).not.toBeNull()
+    expect(child1.querySelectorAll('span[data-role-icon="coder"] > svg > circle[fill-opacity]')).toHaveLength(15)
     expect(child1.querySelector('[data-icon-running]')).not.toBeNull()
     // A plain (childless) session row renders the default preset icon.
     const solo = row(mounted.container, 'session:solo')!

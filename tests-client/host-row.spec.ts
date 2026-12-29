@@ -130,6 +130,19 @@ afterEach(() => {
 })
 
 describe('主机行：列表与当前页标记', () => {
+  it.each([
+    ['alpha', 'true'], ['gamma', 'false'], [undefined, 'unknown'],
+  ] as const)('触发图标在当前页 %s 保留独立的 %s 状态点', async (pageNodeId, online) => {
+    const { container, root } = await mount({ handler: () => reply({ ...NODES_BODY, pageNodeId }) })
+    const dot = trigger(container).querySelector('[data-online]')!
+    expect(dot.getAttribute('data-online')).toBe(online)
+    expect(dot.parentElement!.getAttribute('aria-hidden')).toBe('true')
+    const svg = dot.previousElementSibling!
+    expect(svg.matches('svg[width="20"][height="20"][fill="currentColor"]')).toBe(true)
+    expect(svg.querySelectorAll('circle[fill-opacity]')).toHaveLength(12)
+    await unmount(root)
+  })
+
   it('折叠时只有一行：按钮固定显示「多主机管理」+ 在线点 + 展开箭头；展开后列出全部主机', async () => {
     const { container, root, calls } = await mount({ handler: () => reply(NODES_BODY) })
 

@@ -15,16 +15,7 @@
  */
 
 import * as React from 'react'
-import {
-  IconAgentPresetOutlineRegular, IconArchiveOutlineRegular,
-  IconBrowseOutlineRegular, IconCodeOutlineRegular,
-  IconCompareSplitOutlineRegular, IconDataOutlineRegular, IconEyeOutlineRegular,
-  IconGaugeOutlineRegular, IconInspectOutlineRegular,
-  IconLayersOutlineRegular, IconLinkOutlineRegular,
-  IconSearchOutlineRegular, IconShieldOutlineRegular, IconSlidersTwoOutlineRegular,
-  IconSparkleRegular, IconTerminalOutlineRegular, IconUploadOutlineRegular,
-  IconUsersOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { DotIcon } from '../../DotIcon.tsx'
 
 /** The `data-role-icon` value carried on every session row. */
 export type RoleIconId =
@@ -39,8 +30,13 @@ export interface RoleIcon {
   readonly element: () => React.ReactElement
 }
 
+function roleIcon(id: RoleIconId): RoleIcon {
+  const glyph = React.createElement(DotIcon, { preset: id })
+  return { id, element: () => glyph }
+}
+
 /** The default (unrecognized role) icon — a neutral agent preset. */
-export const DEFAULT_ROLE_ICON: RoleIcon = { id: 'default', element: () => React.createElement(IconAgentPresetOutlineRegular) }
+export const DEFAULT_ROLE_ICON: RoleIcon = roleIcon('default')
 
 /**
  * Base-name separators: everything from the first of these onward is suffix.
@@ -95,29 +91,24 @@ const NAME_RULES: ReadonlyArray<{ match: (base: string) => boolean; id: RoleIcon
   { match: b => b.startsWith('MR审核') || b === 'MR审核' || b.startsWith('PR审查') || b === 'PR审查员' || b === 'PRD审核员' || b === '变更复核员' || b === 'Codex 代码审查员', id: 'reviewer' },
 ]
 
-/** Base-name → icon rules for the concrete coder / executor roles. */
-function supervisorIcon(): RoleIcon { return { id: 'supervisor', element: () => React.createElement(IconUsersOutlineRegular) } }
-function coderIcon(): RoleIcon { return { id: 'coder', element: () => React.createElement(IconCodeOutlineRegular) } }
-function executorIcon(): RoleIcon { return { id: 'executor', element: () => React.createElement(IconTerminalOutlineRegular) } }
-
 const ICONS: Record<RoleIconId, RoleIcon> = {
-  supervisor: supervisorIcon(),
-  coder: coderIcon(),
-  reviewer: { id: 'reviewer', element: () => React.createElement(IconCompareSplitOutlineRegular) },
-  finder: { id: 'finder', element: () => React.createElement(IconEyeOutlineRegular) },
-  research: { id: 'research', element: () => React.createElement(IconSearchOutlineRegular) },
-  architect: { id: 'architect', element: () => React.createElement(IconLayersOutlineRegular) },
-  executor: executorIcon(),
-  defect: { id: 'defect', element: () => React.createElement(IconInspectOutlineRegular) },
-  doc: { id: 'doc', element: () => React.createElement(IconArchiveOutlineRegular) },
-  deploy: { id: 'deploy', element: () => React.createElement(IconUploadOutlineRegular) },
-  security: { id: 'security', element: () => React.createElement(IconShieldOutlineRegular) },
-  perf: { id: 'perf', element: () => React.createElement(IconGaugeOutlineRegular) },
-  model: { id: 'model', element: () => React.createElement(IconDataOutlineRegular) },
-  contract: { id: 'contract', element: () => React.createElement(IconLinkOutlineRegular) },
-  browser: { id: 'browser', element: () => React.createElement(IconBrowseOutlineRegular) },
-  design: { id: 'design', element: () => React.createElement(IconSparkleRegular) },
-  cleanup: { id: 'cleanup', element: () => React.createElement(IconSlidersTwoOutlineRegular) },
+  supervisor: roleIcon('supervisor'),
+  coder: roleIcon('coder'),
+  reviewer: roleIcon('reviewer'),
+  finder: roleIcon('finder'),
+  research: roleIcon('research'),
+  architect: roleIcon('architect'),
+  executor: roleIcon('executor'),
+  defect: roleIcon('defect'),
+  doc: roleIcon('doc'),
+  deploy: roleIcon('deploy'),
+  security: roleIcon('security'),
+  perf: roleIcon('perf'),
+  model: roleIcon('model'),
+  contract: roleIcon('contract'),
+  browser: roleIcon('browser'),
+  design: roleIcon('design'),
+  cleanup: roleIcon('cleanup'),
   default: DEFAULT_ROLE_ICON,
 }
 

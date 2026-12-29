@@ -56,6 +56,30 @@ it('opens canonical Bot and task sessions, excludes only the Bot from ordinary r
   expect(botSessions.snapshot().size).toBe(0)
 })
 
+it('uses the two Bot dot presets and keeps the original action icons', async () => {
+  const div = document.createElement('div')
+  const root = createRoot(div)
+  vi.stubGlobal('fetch', async () => ({
+    ok: true,
+    json: async () => ({ spaces: [], bots: [{ id: 'bot', name: '小智', sid: 'main', tasks: [] }] }),
+  }))
+  try {
+    await act(async () => root.render(createElement(BotList, { open: vi.fn() })))
+    await flush()
+    const header = div.querySelector('button[aria-expanded]')!
+    const face = 'svg[aria-hidden="true"][viewBox="0 0 20 20"][fill="currentColor"]'
+    expect(header.querySelectorAll(`${face}[width="20"][height="20"] > circle[fill-opacity]`)).toHaveLength(17)
+    expect(div.querySelectorAll(`[role="listitem"] ${face}[width="16"][height="16"] > circle[fill-opacity]`)).toHaveLength(13)
+    expect(header.querySelector('svg[viewBox="0 0 16 16"] > path')).not.toBeNull()
+    expect(div.querySelector('[title="创建 Bot"] svg > path')).not.toBeNull()
+    expect(div.querySelector('[title="关闭"] svg > path')).not.toBeNull()
+    expect(div.querySelectorAll('[title="管理 Bot"] svg > circle')).toHaveLength(3)
+  } finally {
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
 it('shows create on empty lists, hides when Bot service is missing, reports other errors', async () => {
   for (const status of [200, 503, 404]) {
     const div = document.createElement('div'),
